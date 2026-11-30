@@ -373,23 +373,18 @@ class string_to_float {
       return;
     }
 
-    // 0 / -0.
-    if (digits == 0) {
-      remove_leading_whitespace();
-      if (_bpos < _blen) {
-        _valid  = false;
-        _except = true;
-      }
-
-      if (_warp_lane == 0) {
-        _out[_row] = sign >= 0 ? static_cast<double>(0) : -static_cast<double>(0);
-      }
+    // Validate suffixes and whitespace for zero and nonzero inputs alike.
+    check_trailing_bytes();
+    if (!_valid) {
       compute_validity(_valid, _except);
       return;
     }
 
-    check_trailing_bytes();
-    if (!_valid) {
+    // 0 / -0.
+    if (digits == 0) {
+      if (_warp_lane == 0) {
+        _out[_row] = sign >= 0 ? static_cast<double>(0) : -static_cast<double>(0);
+      }
       compute_validity(_valid, _except);
       return;
     }
