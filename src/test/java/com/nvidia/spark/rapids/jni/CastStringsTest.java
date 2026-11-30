@@ -208,6 +208,74 @@ public class CastStringsTest {
     }
   }
 
+  // Regression tests for https://github.com/NVIDIA/cudf-spark-jni/issues/5535.
+  @Test
+  void castSignedNaNMatchesSpark() {
+    List<String> inputs = new ArrayList<>();
+    for (String token : new String[] {"NaN", "+NaN", "-NaN", "nan", "naN", "nAn",
+        "nAN", "Nan", "NAn", "NAN"}) {
+      for (String prefix : new String[] {"", " ", "\t\r\n", "\u0000\u001f"}) {
+        for (String suffix : new String[] {"", " ", "\t\r\n", "\u001f\u0000"}) {
+          inputs.add(prefix + token + suffix);
+        }
+      }
+    }
+    inputs.add(null);
+    for (boolean ansiMode : new boolean[] {false, true}) {
+      for (DType outputType : new DType[] {DType.FLOAT32, DType.FLOAT64}) {
+        try (ColumnVector in = ColumnVector.fromStrings(inputs.toArray(new String[0]));
+             ColumnVector got = CastStrings.toFloat(in, ansiMode, outputType);
+             HostColumnVector hostGot = got.copyToHost()) {
+          for (int i = 0; i < inputs.size(); i++) {
+            String input = inputs.get(i);
+            if (input == null) {
+              assertTrue(hostGot.isNull(i));
+            } else {
+              assertFalse(hostGot.isNull(i), "input=" + input + " type=" + outputType);
+              // Spark first uses the JVM parser, then falls back to unsigned,
+              // case-insensitive NaN. A NaN's sign/payload is not part of this contract.
+              if (outputType == DType.FLOAT32) {
+                assertTrue(Float.isNaN(hostGot.getFloat(i)), "input=" + input);
+              } else {
+                assertTrue(Double.isNaN(hostGot.getDouble(i)), "input=" + input);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  @Test
+  void castSignedNaNRejectsInvalidSpellings() {
+    List<String> inputs = new ArrayList<>();
+    for (String sign : new String[] {"+", "-"}) {
+      for (String token : new String[] {"nan", "naN", "nAn", "nAN", "Nan", "NAn", "NAN",
+          " NaN", "+NaN", "-NaN", "NaNf", "NaNF", "NaNd", "NaND", "NaNx"}) {
+        inputs.add(sign + token);
+        inputs.add(" \t" + sign + token + "\r\n");
+      }
+    }
+    for (String input : inputs) {
+      Assertions.assertThrows(NumberFormatException.class, () -> Double.parseDouble(input));
+      Assertions.assertThrows(NumberFormatException.class, () -> Float.parseFloat(input));
+      for (DType outputType : new DType[] {DType.FLOAT32, DType.FLOAT64}) {
+        try (ColumnVector in = ColumnVector.fromStrings(input);
+             ColumnVector got = CastStrings.toFloat(in, false, outputType);
+             HostColumnVector hostGot = got.copyToHost()) {
+          assertTrue(hostGot.isNull(0), "input=" + input + " type=" + outputType);
+        }
+        try (ColumnVector in = ColumnVector.fromStrings(input)) {
+          Assertions.assertThrows(CastException.class, () -> {
+            try (ColumnVector ignored = CastStrings.toFloat(in, true, outputType)) {
+              // ANSI casts must reject signed noncanonical NaN and trailing garbage.
+            }
+          }, "input=" + input + " type=" + outputType);
+        }
+      }
+    }
+  }
+
   @Test
   void castToFloatsInfTest(){
     // The test data: Table.TestBuilder object with a column containing the string "inf"

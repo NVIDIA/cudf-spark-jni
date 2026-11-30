@@ -466,6 +466,13 @@ class string_to_float {
                                           (_warp_lane == 1 && (_c == 'A' || _c == 'a')) ||
                                           (_warp_lane == 2 && (_c == 'N' || _c == 'n')));
     if (nan_mask == 0x7) {
+      // Java accepts an optional sign only with the exact spelling "NaN". Spark's
+      // case-insensitive fallback accepts unsigned NaN spellings only.
+      auto const valid_spelling =
+        sign == 0 ||
+        __ballot_sync(0xffffffff,
+                      (_warp_lane == 0 && _c == 'N') || (_warp_lane == 1 && _c == 'a') ||
+                        (_warp_lane == 2 && _c == 'N')) == 0x7;
       // if we start with 'nan', then even if we have other garbage character(excluding
       // whitespaces), this is a null row. but for e.g. : "nan   " cases. spark will treat the as
       // "nan", when the trailing characters are whitespaces, it is still a valid string. if we're
@@ -479,9 +486,8 @@ class string_to_float {
       // remove the trailing whitespaces, if there exits
       remove_leading_whitespace();
 
-      // if we're at the end and there is no sign, because Spark treats '-nan' and '+nan' as null.
-      if (_bpos == _len && sign == 0) { return true; }
-      // if we reach out here, it means that we have other garbage character.
+      if (_bpos == _len && valid_spelling) { return true; }
+      // Reject trailing garbage and signed, noncanonical NaN spellings.
       _valid  = false;
       _except = true;
     }
