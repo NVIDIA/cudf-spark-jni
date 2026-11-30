@@ -461,18 +461,24 @@ class string_to_float {
   // potentially changes:  valid/except
   __device__ bool check_for_nan(int const& sign)
   {
+    auto nan_c = _c;
+    if (_blen - _bpos < 3 && _len - _bstart - _bpos >= 3) {
+      // The sign or NaN token can straddle a parser window. Probe the three
+      // token bytes without changing the state used by the numeric parser.
+      nan_c = _warp_lane < 3 ? _chars[_row_start + _bstart + _bpos + _warp_lane] : 0;
+    }
     auto const nan_mask = __ballot_sync(0xffffffff,
-                                        (_warp_lane == 0 && (_c == 'N' || _c == 'n')) ||
-                                          (_warp_lane == 1 && (_c == 'A' || _c == 'a')) ||
-                                          (_warp_lane == 2 && (_c == 'N' || _c == 'n')));
+                                        (_warp_lane == 0 && (nan_c == 'N' || nan_c == 'n')) ||
+                                          (_warp_lane == 1 && (nan_c == 'A' || nan_c == 'a')) ||
+                                          (_warp_lane == 2 && (nan_c == 'N' || nan_c == 'n')));
     if (nan_mask == 0x7) {
       // Java accepts an optional sign only with the exact spelling "NaN". Spark's
       // case-insensitive fallback accepts unsigned NaN spellings only.
       auto const valid_spelling =
         sign == 0 ||
         __ballot_sync(0xffffffff,
-                      (_warp_lane == 0 && _c == 'N') || (_warp_lane == 1 && _c == 'a') ||
-                        (_warp_lane == 2 && _c == 'N')) == 0x7;
+                      (_warp_lane == 0 && nan_c == 'N') || (_warp_lane == 1 && nan_c == 'a') ||
+                        (_warp_lane == 2 && nan_c == 'N')) == 0x7;
       // if we start with 'nan', then even if we have other garbage character(excluding
       // whitespaces), this is a null row. but for e.g. : "nan   " cases. spark will treat the as
       // "nan", when the trailing characters are whitespaces, it is still a valid string. if we're
@@ -481,12 +487,21 @@ class string_to_float {
 
       // move forward the current position by 3
       _bpos += 3;
-      _c = __shfl_down_sync(0xffffffff, _c, 3);
+      if (_bpos > _blen) {
+        _bstart += _bpos;
+        _bpos = 0;
+        _blen = min(32, _len - _bstart);
+        _c    = _warp_lane < _blen ? _chars[_row_start + _bstart + _warp_lane] : 0;
+      } else {
+        _c = __shfl_down_sync(0xffffffff, _c, 3);
+      }
 
       // remove the trailing whitespaces, if there exits
       remove_leading_whitespace();
 
-      if (_bpos == _len && valid_spelling) { return true; }
+      // The whitespace scanner advances _bstart to _len after consuming the
+      // whole row; _bpos alone is only a position within the last window.
+      if (_bstart == _len && valid_spelling) { return true; }
       // Reject trailing garbage and signed, noncanonical NaN spellings.
       _valid  = false;
       _except = true;

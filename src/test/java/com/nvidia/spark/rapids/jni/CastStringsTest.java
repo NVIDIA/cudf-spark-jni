@@ -219,6 +219,14 @@ public class CastStringsTest {
           inputs.add(prefix + token + suffix);
         }
       }
+      // Split the sign/token and trailing whitespace across 32-byte windows.
+      for (int prefixLength : new int[] {27, 28, 29, 30, 31, 32, 33, 63, 64, 65}) {
+        for (int suffixLength : new int[] {0, 1, 29, 30, 31, 32, 33, 64}) {
+          inputs.add(repeat(' ', prefixLength) + token + repeat(' ', suffixLength));
+        }
+      }
+      inputs.add(token + repeat(' ', 29));
+      inputs.add(token + repeat(' ', 64));
     }
     inputs.add(null);
     for (boolean ansiMode : new boolean[] {false, true}) {
@@ -254,6 +262,9 @@ public class CastStringsTest {
           " NaN", "+NaN", "-NaN", "NaNf", "NaNF", "NaNd", "NaND", "NaNx"}) {
         inputs.add(sign + token);
         inputs.add(" \t" + sign + token + "\r\n");
+        for (int prefixLength : new int[] {28, 29, 30, 31, 32, 33, 64}) {
+          inputs.add(repeat(' ', prefixLength) + sign + token + repeat(' ', 33));
+        }
       }
     }
     for (String input : inputs) {
