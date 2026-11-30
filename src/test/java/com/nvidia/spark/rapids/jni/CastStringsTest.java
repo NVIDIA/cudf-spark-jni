@@ -368,6 +368,74 @@ public class CastStringsTest {
     }
   }
 
+  // Regression test for https://github.com/NVIDIA/cudf-spark-jni/issues/5534.
+  @Test
+  void castZeroWithFloatSuffixMatchesSpark() {
+    List<String> inputs = new ArrayList<>();
+    for (String sign : new String[] {"", "+", "-"}) {
+      for (String zero : new String[] {"0", "0.0", ".0", "0.", "000.000",
+          "0e0", "0e+99999", "0e-99999", repeat('0', 31), repeat('0', 32),
+          "0e" + repeat('0', 29), "0e" + repeat('0', 30)}) {
+        for (String suffix : new String[] {"", "f", "F", "d", "D"}) {
+          inputs.add(sign + zero + suffix);
+          inputs.add(" \t" + sign + zero + suffix + "\r\n");
+        }
+      }
+    }
+    // Controls from the original Spark reproduction and incoming null propagation.
+    inputs.add("-1.0D");
+    inputs.add(null);
+    for (boolean ansiMode : new boolean[] {false, true}) {
+      for (DType outputType : new DType[] {DType.FLOAT32, DType.FLOAT64}) {
+        try (ColumnVector in = ColumnVector.fromStrings(inputs.toArray(new String[0]));
+             ColumnVector got = CastStrings.toFloat(in, ansiMode, outputType);
+             HostColumnVector hostGot = got.copyToHost()) {
+          for (int i = 0; i < inputs.size(); i++) {
+            String input = inputs.get(i);
+            if (input == null) {
+              assertTrue(hostGot.isNull(i));
+              continue;
+            }
+            assertFalse(hostGot.isNull(i), "input=" + input + " type=" + outputType);
+            // Raw bits distinguish positive and negative zero.
+            if (outputType == DType.FLOAT32) {
+              assertEquals(Float.floatToRawIntBits(Float.parseFloat(input)),
+                  Float.floatToRawIntBits(hostGot.getFloat(i)), "input=" + input);
+            } else {
+              assertEquals(Double.doubleToRawLongBits(Double.parseDouble(input)),
+                  Double.doubleToRawLongBits(hostGot.getDouble(i)), "input=" + input);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  @Test
+  void castZeroRejectsInvalidFloatSuffix() {
+    String[] inputs = {"0DD", "-0.0ff", "0dF", "0fD", "0 D", "0.0 f", "0Dtail",
+        "-0e0FX", "0e", "0e+", "0e-D", repeat('0', 31) + "DX",
+        repeat('0', 32) + "fX", "0e" + repeat('0', 29) + "dX"};
+    for (String input : inputs) {
+      Assertions.assertThrows(NumberFormatException.class, () -> Double.parseDouble(input));
+      Assertions.assertThrows(NumberFormatException.class, () -> Float.parseFloat(input));
+      for (DType outputType : new DType[] {DType.FLOAT32, DType.FLOAT64}) {
+        try (ColumnVector in = ColumnVector.fromStrings(input);
+             ColumnVector got = CastStrings.toFloat(in, false, outputType);
+             HostColumnVector hostGot = got.copyToHost()) {
+          assertTrue(hostGot.isNull(0), "input=" + input + " type=" + outputType);
+        }
+        try (ColumnVector in = ColumnVector.fromStrings(input)) {
+          Assertions.assertThrows(CastException.class, () -> {
+            try (ColumnVector ignored = CastStrings.toFloat(in, true, outputType)) {
+              // ANSI casts must reject invalid suffixes.
+            }
+          }, "input=" + input + " type=" + outputType);
+        }
+      }
+    }
+  }
+
   // Regression test for https://github.com/NVIDIA/cudf-spark/issues/16466.
   @Test
   void castToFloatsExtremeExponentTest() {
