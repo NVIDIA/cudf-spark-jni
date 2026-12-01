@@ -59,6 +59,7 @@ jobs:
           catalog-path: .github/cpu-ci-suites.json
           base-branch: ${{ github.base_ref }}
           selector-job: select
+          allow-closed-pr: 'true'
       - name: Read project version
         if: contains(fromJSON(steps.select.outputs.suites), 'jni-images')
         id: version

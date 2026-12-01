@@ -89,16 +89,21 @@ jobs:
       # change release pinning or reuse a main-policy result for a release PR.
       - name: Verify workload source and target
         uses: actions/github-script@v9
+        timeout-minutes: 3
         env:
           PARENT_RUN_ID: ${{ inputs.parent-run-id }}
         with:
           script: |
+            // Set plugin-level retries so denied and missing resources still fail on the first GET.
+            const api = getOctokit(core.getInput('github-token'), {
+              retry: {enabled: true, retries: 2}, request: {timeout: 30_000},
+            }).rest;
             const base = process.env.BASE_BRANCH;
             if (base !== 'main' && !/^release\/[0-9]{2}\.[0-9]{2}$/.test(base)) {
               throw new Error('Unsupported JNI target branch');
             }
             if (process.env.JNI_MODE === 'cache') {
-              const {data: parent} = await github.rest.actions.getWorkflowRun({
+              const {data: parent} = await api.actions.getWorkflowRun({
                 ...context.repo, run_id: Number(process.env.PARENT_RUN_ID),
               });
               if (context.ref !== 'refs/heads/main' || parent.head_branch !== 'main' ||
@@ -109,7 +114,7 @@ jobs:
               // Pending warmers select the latest source when admitted, while their
               // workflow event can refer to an older, still-trusted main revision.
               if (parent.head_sha !== context.sha) {
-                const {data: lineage} = await github.rest.repos.compareCommitsWithBasehead({
+                const {data: lineage} = await api.repos.compareCommitsWithBasehead({
                   ...context.repo, basehead: `${parent.head_sha}...${context.sha}`, per_page: 1,
                 });
                 if (lineage.status !== 'ahead' || lineage.merge_base_commit?.sha !== parent.head_sha) {
@@ -118,7 +123,7 @@ jobs:
               }
             } else {
               const number = Number(context.ref.split('/').at(-1));
-              const {data: pr} = await github.rest.pulls.get({...context.repo, pull_number: number});
+              const {data: pr} = await api.pulls.get({...context.repo, pull_number: number});
               if (pr.state !== 'open' || pr.head.sha !== context.sha || pr.base.ref !== base) {
                 throw new Error('PR head or target changed while queued; approve and rerun the current PR');
               }
