@@ -96,7 +96,7 @@ jobs:
           script: |
             // Set plugin-level retries so denied and missing resources still fail on the first GET.
             const api = getOctokit(core.getInput('github-token'), {
-              retry: {enabled: true, retries: 2}, request: {timeout: 30_000},
+              retry: {enabled: true, retries: 2, doNotRetry: [400, 401, 403, 404, 410, 422, 429, 451]},
             }).rest;
             const base = process.env.BASE_BRANCH;
             if (base !== 'main' && !/^release\/[0-9]{2}\.[0-9]{2}$/.test(base)) {
