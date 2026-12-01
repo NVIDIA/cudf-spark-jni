@@ -45,7 +45,7 @@ std::vector<cudf::data_type> build_dtypes(JNIEnv* env, jintArray j_type_ids, jin
 
 jobject wrap_assemble_result(JNIEnv* env, spark_rapids_jni::lshf::lshf_assemble_result&& res)
 {
-  auto shared_buffer = std::make_unique<rmm::device_buffer>(std::move(res.shared_buffer));
+  auto shared_buffer         = std::make_unique<rmm::device_buffer>(std::move(res.shared_buffer));
   jlong const buffer_size    = static_cast<jlong>(shared_buffer->size());
   jlong const buffer_address = cudf::jni::ptr_as_jlong(shared_buffer->data());
   jlong const buffer_handle  = cudf::jni::release_as_jlong(std::move(shared_buffer));
@@ -70,8 +70,7 @@ jobject wrap_assemble_result(JNIEnv* env, spark_rapids_jni::lshf::lshf_assemble_
 
 extern "C" {
 
-JNIEXPORT jlongArray JNICALL
-Java_com_nvidia_spark_rapids_jni_kudo_LshfShuffle_splitAndEncodeNative(
+JNIEXPORT jlongArray JNICALL Java_com_nvidia_spark_rapids_jni_kudo_LshfShuffle_splitAndEncodeNative(
   JNIEnv* env, jclass, jlong j_table_view, jintArray j_splits, jboolean j_include_kudo_header)
 {
   JNI_NULL_CHECK(env, j_table_view, "table is null", nullptr);
@@ -83,8 +82,8 @@ Java_com_nvidia_spark_rapids_jni_kudo_LshfShuffle_splitAndEncodeNative(
     cudf::jni::native_jintArray const sp(env, j_splits);
     std::vector<cudf::size_type> splits(sp.data(), sp.data() + sp.size());
 
-    auto res = spark_rapids_jni::lshf::split_and_encode(
-      *tv, splits, j_include_kudo_header == JNI_TRUE);
+    auto res =
+      spark_rapids_jni::lshf::split_and_encode(*tv, splits, j_include_kudo_header == JNI_TRUE);
 
     auto offsets = std::make_unique<rmm::device_buffer>(res.offsets.release());
 
@@ -101,15 +100,14 @@ Java_com_nvidia_spark_rapids_jni_kudo_LshfShuffle_splitAndEncodeNative(
 }
 
 JNIEXPORT jobject JNICALL
-Java_com_nvidia_spark_rapids_jni_kudo_LshfShuffle_assembleAndDecodeNative(
-  JNIEnv* env,
-  jclass,
-  jlong j_host_addr,
-  jlong j_data_addr,
-  jlong j_data_len,
-  jlongArray j_offsets,
-  jintArray j_type_ids,
-  jintArray j_scales)
+Java_com_nvidia_spark_rapids_jni_kudo_LshfShuffle_assembleAndDecodeNative(JNIEnv* env,
+                                                                          jclass,
+                                                                          jlong j_host_addr,
+                                                                          jlong j_data_addr,
+                                                                          jlong j_data_len,
+                                                                          jlongArray j_offsets,
+                                                                          jintArray j_type_ids,
+                                                                          jintArray j_scales)
 {
   JNI_NULL_CHECK(env, j_offsets, "offsets is null", nullptr);
   JNI_NULL_CHECK(env, j_type_ids, "typeIds is null", nullptr);
@@ -133,13 +131,12 @@ Java_com_nvidia_spark_rapids_jni_kudo_LshfShuffle_assembleAndDecodeNative(
 }
 
 JNIEXPORT jobject JNICALL
-Java_com_nvidia_spark_rapids_jni_kudo_LshfShuffle_decodeDeviceBuffersNative(
-  JNIEnv* env,
-  jclass,
-  jlongArray j_dev_addrs,
-  jlongArray j_dev_lens,
-  jintArray j_type_ids,
-  jintArray j_scales)
+Java_com_nvidia_spark_rapids_jni_kudo_LshfShuffle_decodeDeviceBuffersNative(JNIEnv* env,
+                                                                            jclass,
+                                                                            jlongArray j_dev_addrs,
+                                                                            jlongArray j_dev_lens,
+                                                                            jintArray j_type_ids,
+                                                                            jintArray j_scales)
 {
   JNI_NULL_CHECK(env, j_dev_addrs, "devAddrs is null", nullptr);
   JNI_NULL_CHECK(env, j_dev_lens, "devLens is null", nullptr);
@@ -150,7 +147,8 @@ Java_com_nvidia_spark_rapids_jni_kudo_LshfShuffle_decodeDeviceBuffersNative(
     cudf::jni::auto_set_device(env);
     cudf::jni::native_jlongArray const addrs(env, j_dev_addrs);
     cudf::jni::native_jlongArray const lens(env, j_dev_lens);
-    JNI_ARG_CHECK(env, addrs.size() == lens.size(), "devAddrs and devLens length mismatch", nullptr);
+    JNI_ARG_CHECK(
+      env, addrs.size() == lens.size(), "devAddrs and devLens length mismatch", nullptr);
 
     size_t const n = static_cast<size_t>(addrs.size());
     std::vector<uint8_t const*> d_bufs(n);

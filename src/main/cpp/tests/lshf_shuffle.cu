@@ -47,7 +47,9 @@ cudf::table_view make_view(lshf_assemble_result const& res)
 {
   std::vector<cudf::column_view> views;
   views.reserve(res.column_views.size());
-  for (auto const& cv : res.column_views) { views.push_back(*cv); }
+  for (auto const& cv : res.column_views) {
+    views.push_back(*cv);
+  }
   return cudf::table_view{views};
 }
 
@@ -66,15 +68,16 @@ std::vector<cudf::data_type> extract_wire_dtypes(cudf::table_view const& tv)
   return dtypes;
 }
 
-// Roundtrips through BOTH include_kudo_header=true (MULTITHREADED) and include_kudo_header=false (UCX)
+// Roundtrips through BOTH include_kudo_header=true (MULTITHREADED) and include_kudo_header=false
+// (UCX)
 void verify_roundtrip(cudf::table_view const& input,
                       cudf::table_view const& expected,
                       std::vector<cudf::size_type> const& splits)
 {
-  auto const stream = cudf::get_default_stream();
-  auto const mr     = cudf::get_current_device_resource_ref();
-  auto const dtypes = extract_wire_dtypes(input);
-  size_t const n_parts = splits.size() + 1u;
+  auto const stream     = cudf::get_default_stream();
+  auto const mr         = cudf::get_current_device_resource_ref();
+  auto const dtypes     = extract_wire_dtypes(input);
+  size_t const n_parts  = splits.size() + 1u;
   size_t const kudo_hdr = 28u + ((static_cast<size_t>(input.num_columns()) + 7u) / 8u);
 
   // Path 1: Kudo-framed (MULTITHREADED)
@@ -83,20 +86,20 @@ void verify_roundtrip(cudf::table_view const& input,
     ASSERT_EQ(enc.offsets.size(), n_parts + 1u);
     std::vector<int64_t> h_offs(n_parts + 1u);
     CUDF_CUDA_TRY(cudaMemcpy(
-      h_offs.data(), enc.offsets.data(), (n_parts + 1u) * sizeof(int64_t), cudaMemcpyDeviceToHost));
+      h_offs.data(), enc.offsets.data(), (n_parts + 1u) * sizeof(int64_t), cudaMemcpyDefault));
     std::vector<uint8_t> h_raw(static_cast<size_t>(h_offs.back()));
     if (!h_raw.empty()) {
-      CUDF_CUDA_TRY(cudaMemcpy(h_raw.data(), enc.data->data(), h_raw.size(), cudaMemcpyDeviceToHost));
+      CUDF_CUDA_TRY(cudaMemcpy(h_raw.data(), enc.data->data(), h_raw.size(), cudaMemcpyDefault));
     }
     // Strip KudoTableHeader per non-empty partition and align each LSHF frame to 8 bytes
     std::vector<int64_t> frame_offs(n_parts + 1u, 0);
     std::vector<uint8_t> staged;
     for (size_t p = 0; p < n_parts; ++p) {
-      frame_offs[p] = static_cast<int64_t>(staged.size());
+      frame_offs[p]     = static_cast<int64_t>(staged.size());
       size_t const plen = static_cast<size_t>(h_offs[p + 1u] - h_offs[p]);
       if (plen > kudo_hdr) {
-        size_t const lshf_len = plen - kudo_hdr;
-        size_t const start = staged.size();
+        size_t const lshf_len    = plen - kudo_hdr;
+        size_t const start       = staged.size();
         size_t const aligned_len = (lshf_len + 7u) & ~7u;
         staged.resize(start + aligned_len, 0u);
         std::memcpy(staged.data() + start, h_raw.data() + h_offs[p] + kudo_hdr, lshf_len);
@@ -106,11 +109,16 @@ void verify_roundtrip(cudf::table_view const& input,
 
     rmm::device_buffer d_staged(std::max<size_t>(staged.size(), 8u), stream, mr);
     if (!staged.empty()) {
-      CUDF_CUDA_TRY(cudaMemcpy(d_staged.data(), staged.data(), staged.size(), cudaMemcpyHostToDevice));
+      CUDF_CUDA_TRY(cudaMemcpy(d_staged.data(), staged.data(), staged.size(), cudaMemcpyDefault));
     }
-    auto dec = assemble_and_decode_from_device(
-      staged.data(), static_cast<uint8_t const*>(d_staged.data()), staged.size(),
-      frame_offs.data(), n_parts, dtypes, stream, mr);
+    auto dec = assemble_and_decode_from_device(staged.data(),
+                                               static_cast<uint8_t const*>(d_staged.data()),
+                                               staged.size(),
+                                               frame_offs.data(),
+                                               n_parts,
+                                               dtypes,
+                                               stream,
+                                               mr);
     CUDF_TEST_EXPECT_TABLES_EQUAL(expected, make_view(dec));
   }
 
@@ -120,7 +128,7 @@ void verify_roundtrip(cudf::table_view const& input,
     ASSERT_EQ(enc.offsets.size(), n_parts + 1u);
     std::vector<int64_t> h_offs(n_parts + 1u);
     CUDF_CUDA_TRY(cudaMemcpy(
-      h_offs.data(), enc.offsets.data(), (n_parts + 1u) * sizeof(int64_t), cudaMemcpyDeviceToHost));
+      h_offs.data(), enc.offsets.data(), (n_parts + 1u) * sizeof(int64_t), cudaMemcpyDefault));
     std::vector<rmm::device_buffer> part_bufs;
     std::vector<uint8_t const*> ptrs;
     std::vector<size_t> lens;
@@ -131,7 +139,7 @@ void verify_roundtrip(cudf::table_view const& input,
       CUDF_CUDA_TRY(cudaMemcpyAsync(part_bufs.back().data(),
                                     static_cast<uint8_t const*>(enc.data->data()) + h_offs[p],
                                     plen,
-                                    cudaMemcpyDeviceToDevice,
+                                    cudaMemcpyDefault,
                                     stream.get()));
       ptrs.push_back(static_cast<uint8_t const*>(part_bufs.back().data()));
       lens.push_back(plen);
@@ -245,7 +253,9 @@ TEST_F(LshfShuffleTest, Int64ExtremeRangeNoOverflowAndAllNullBlocks)
   }
 
   // Block 2: constant single value INT64_MIN (bw = 0)
-  for (int i = 512; i < 768; ++i) { vals[i] = std::numeric_limits<int64_t>::min(); }
+  for (int i = 512; i < 768; ++i) {
+    vals[i] = std::numeric_limits<int64_t>::min();
+  }
 
   cudf::test::fixed_width_column_wrapper<int64_t> col(vals.begin(), vals.end(), valids.begin());
   cudf::table_view tv({col});
@@ -267,14 +277,15 @@ TEST_F(LshfShuffleTest, FloatSpecialValuesBitExactAndNullableLz4)
     }
   }
   // Inject -0.0, NaN, +Inf, -Inf, subnormal into dense column -> must preserve exact bits!
-  dense_special[5]   = -0.0;
-  dense_special[10]  = 0.0;
-  dense_special[15]  = std::numeric_limits<double>::infinity();
-  dense_special[20]  = -std::numeric_limits<double>::infinity();
-  dense_special[25]  = std::numeric_limits<double>::denorm_min();
-  dense_special[30]  = std::numeric_limits<double>::quiet_NaN();
+  dense_special[5]  = -0.0;
+  dense_special[10] = 0.0;
+  dense_special[15] = std::numeric_limits<double>::infinity();
+  dense_special[20] = -std::numeric_limits<double>::infinity();
+  dense_special[25] = std::numeric_limits<double>::denorm_min();
+  dense_special[30] = std::numeric_limits<double>::quiet_NaN();
 
-  cudf::test::fixed_width_column_wrapper<double> c_dense(dense_special.begin(), dense_special.end());
+  cudf::test::fixed_width_column_wrapper<double> c_dense(dense_special.begin(),
+                                                         dense_special.end());
   cudf::test::fixed_width_column_wrapper<double> c_sparse(
     sparse_nullable.begin(), sparse_nullable.end(), sparse_valid.begin());
   cudf::table_view tv({c_dense, c_sparse});
@@ -284,19 +295,17 @@ TEST_F(LshfShuffleTest, FloatSpecialValuesBitExactAndNullableLz4)
   auto enc = split_and_encode(tv, {1024, 2048, 3072}, false);
   std::vector<int64_t> h_offs(5);
   CUDF_CUDA_TRY(
-    cudaMemcpy(h_offs.data(), enc.offsets.data(), 5 * sizeof(int64_t), cudaMemcpyDeviceToHost));
+    cudaMemcpy(h_offs.data(), enc.offsets.data(), 5 * sizeof(int64_t), cudaMemcpyDefault));
   std::vector<uint8_t const*> ptrs;
   std::vector<size_t> lens;
   for (int p = 0; p < 4; ++p) {
     ptrs.push_back(static_cast<uint8_t const*>(enc.data->data()) + h_offs[p]);
     lens.push_back(static_cast<size_t>(h_offs[p + 1] - h_offs[p]));
   }
-  auto dec = decode_device_buffers(ptrs, lens, extract_wire_dtypes(tv));
+  auto dec     = decode_device_buffers(ptrs, lens, extract_wire_dtypes(tv));
   double h_val = 0.0;
-  CUDF_CUDA_TRY(cudaMemcpy(&h_val,
-                           dec.column_views[0]->data<double>() + 5,
-                           sizeof(double),
-                           cudaMemcpyDeviceToHost));
+  CUDF_CUDA_TRY(
+    cudaMemcpy(&h_val, dec.column_views[0]->data<double>() + 5, sizeof(double), cudaMemcpyDefault));
   EXPECT_TRUE(h_val == 0.0 && std::signbit(h_val));
 }
 
@@ -319,7 +328,9 @@ TEST_F(LshfShuffleTest, StringDictLz4AndNullWithNonEmptyUnderlyingChars)
 
   cudf::test::strings_column_wrapper c_low(low_card.begin(), low_card.end(), low_valid.begin());
   std::vector<bool> high_valid(N);
-  for (int i = 0; i < N; ++i) { high_valid[i] = (i % 3) != 0; }
+  for (int i = 0; i < N; ++i) {
+    high_valid[i] = (i % 3) != 0;
+  }
   cudf::test::strings_column_wrapper c_high_clean(
     high_card.begin(), high_card.end(), high_valid.begin());
   cudf::test::strings_column_wrapper c_empty(empty_strs.begin(), empty_strs.end());
@@ -342,14 +353,14 @@ TEST_F(LshfShuffleTest, StringDictLz4AndNullWithNonEmptyUnderlyingChars)
   auto enc = split_and_encode(dirty_tv, {13, 1021, 2777}, false);
   std::vector<int64_t> h_offs(5);
   CUDF_CUDA_TRY(
-    cudaMemcpy(h_offs.data(), enc.offsets.data(), 5 * sizeof(int64_t), cudaMemcpyDeviceToHost));
+    cudaMemcpy(h_offs.data(), enc.offsets.data(), 5 * sizeof(int64_t), cudaMemcpyDefault));
   std::vector<uint8_t const*> ptrs;
   std::vector<size_t> lens;
   for (int p = 0; p < 4; ++p) {
     ptrs.push_back(static_cast<uint8_t const*>(enc.data->data()) + h_offs[p]);
     lens.push_back(static_cast<size_t>(h_offs[p + 1] - h_offs[p]));
   }
-  auto dec = decode_device_buffers(ptrs, lens, {cudf::data_type{cudf::type_id::STRING}});
+  auto dec           = decode_device_buffers(ptrs, lens, {cudf::data_type{cudf::type_id::STRING}});
   auto sanitized_dec = cudf::purge_nonempty_nulls(*dec.column_views[0]);
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(c_high_clean, sanitized_dec->view());
 }
@@ -371,7 +382,7 @@ TEST_F(LshfShuffleTest, SkewedPartitionsLz4AndSlicedInput)
   cudf::table_view full({c_d128, c_str});
 
   // Also slice off the first 73 rows to test non-zero cv.offset()!
-  auto sliced = cudf::slice(full, {73, N})[0];
+  auto sliced  = cudf::slice(full, {73, N})[0];
   int const sn = sliced.num_rows();
   std::vector<cudf::size_type> splits;
   splits.reserve(199);
