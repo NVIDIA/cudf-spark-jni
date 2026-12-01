@@ -51,7 +51,7 @@
     {
       "always_download" : true,
       "git_shallow" : false,
-      "git_tag" : "193f4aea8b0e0a919292381ee78eee977ace4d20",
+      "git_tag" : "6d1effdb175e60ce3d1c1f1b05828cecbbeb264b",
       "git_url" : "https://github.com/rapidsai/kvikio.git",
       "source_subdir" : "cpp",
       "version" : "27.02"
