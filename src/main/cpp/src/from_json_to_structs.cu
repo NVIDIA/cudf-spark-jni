@@ -590,7 +590,7 @@ std::pair<std::unique_ptr<cudf::column>, bool> try_remove_quotes_for_floats(
 
   return {cudf::make_strings_column(string_count,
                                     std::move(offsets_column),
-                                    std::move(chars_data).template as_bytes<std::byte>(),
+                                    std::move(chars_data),
                                     input.null_count(),
                                     cudf::copy_bitmask(input, stream, mr)),
           true};
@@ -780,12 +780,11 @@ std::unique_ptr<cudf::column> cast_strings_to_decimals(cudf::column_view const& 
                      }
                    });
 
-  auto const unquoted_strings =
-    cudf::make_strings_column(string_count,
-                              std::move(offsets_column),
-                              std::move(chars_data).template as_bytes<std::byte>(),
-                              input.null_count(),
-                              cudf::copy_bitmask(input, stream, mr));
+  auto const unquoted_strings = cudf::make_strings_column(string_count,
+                                                          std::move(offsets_column),
+                                                          std::move(chars_data),
+                                                          input.null_count(),
+                                                          cudf::copy_bitmask(input, stream, mr));
 
   return spark_rapids_jni::string_to_decimal(precision,
                                              output_type.scale(),
@@ -857,7 +856,7 @@ std::pair<std::unique_ptr<cudf::column>, bool> try_remove_quotes(
     auto output = cudf::make_strings_column(
       string_count,
       std::move(offsets_column),
-      std::move(chars_data).template as_bytes<std::byte>(),
+      std::move(chars_data),
       0,
       cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED, stream, mr));
 
@@ -874,7 +873,7 @@ std::pair<std::unique_ptr<cudf::column>, bool> try_remove_quotes(
 
   return {cudf::make_strings_column(string_count,
                                     std::move(offsets_column),
-                                    std::move(chars_data).template as_bytes<std::byte>(),
+                                    std::move(chars_data),
                                     input.null_count(),
                                     cudf::copy_bitmask(input.parent(), stream, mr)),
           true};

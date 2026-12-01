@@ -960,7 +960,7 @@ std::unique_ptr<column> parse_uri(strings_column_view const& input,
 
   return make_strings_column(strings_count,
                              std::move(offsets_column),
-                             std::move(d_out_chars).template as_bytes<std::byte>(),
+                             std::move(d_out_chars),
                              null_count,
                              std::move(null_mask));
 }

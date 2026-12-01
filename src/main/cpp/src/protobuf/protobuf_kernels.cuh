@@ -687,7 +687,7 @@ inline std::unique_ptr<cudf::column> extract_and_build_string_or_bytes_column(
     }
     return cudf::make_strings_column(0,
                                      std::move(offsets_col),
-                                     std::move(chars).template as_bytes<std::byte>(),
+                                     std::move(chars),
                                      0,
                                      cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
   }
@@ -710,11 +710,8 @@ inline std::unique_ptr<cudf::column> extract_and_build_string_or_bytes_column(
       num_rows, std::move(offsets_col), std::move(bytes_child), null_count, std::move(mask));
   }
 
-  return cudf::make_strings_column(num_rows,
-                                   std::move(offsets_col),
-                                   std::move(chars).template as_bytes<std::byte>(),
-                                   null_count,
-                                   std::move(mask));
+  return cudf::make_strings_column(
+    num_rows, std::move(offsets_col), std::move(chars), null_count, std::move(mask));
 }
 
 template <typename LocationProvider>

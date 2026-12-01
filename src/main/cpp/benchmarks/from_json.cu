@@ -356,7 +356,7 @@ std::unique_ptr<cudf::column> generate_map_of_array_input(std::size_t num_rows,
     std::move(offsets), cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED), 0);
   return cudf::make_strings_column(row_count,
                                    std::move(offsets_col),
-                                   std::move(chars).template as_bytes<std::byte>(),
+                                   std::move(chars),
                                    0,
                                    cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
 }

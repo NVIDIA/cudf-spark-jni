@@ -92,7 +92,7 @@ struct dispatch_float_to_string_fn {
 
     return make_strings_column(strings_count,
                                std::move(offsets),
-                               std::move(chars).template as_bytes<std::byte>(),
+                               std::move(chars),
                                floats.null_count(),
                                cudf::copy_bitmask(floats, stream, mr));
   }

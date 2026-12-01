@@ -2593,7 +2593,7 @@ std::unique_ptr<table> convert_from_rows(lists_column_view const& input,
           std::make_unique<cudf::column>(std::move(string_col_offsets[string_idx]),
                                          cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED),
                                          0),
-          std::move(string_data_cols[string_idx]).template as_bytes<std::byte>(),
+          std::move(string_data_cols[string_idx]),
           0,
           std::move(*string_data.null_mask.release()));
         // Null count set to 0, temporarily. Will be fixed up before return.

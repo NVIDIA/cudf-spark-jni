@@ -311,11 +311,8 @@ std::unique_ptr<cudf::column> build_enum_string_values_column(
   }
 
   auto [mask, null_count] = make_null_mask_from_valid(valid, num_rows, stream, mr);
-  return cudf::make_strings_column(num_rows,
-                                   std::move(offsets_col),
-                                   std::move(chars).template as_bytes<std::byte>(),
-                                   null_count,
-                                   std::move(mask));
+  return cudf::make_strings_column(
+    num_rows, std::move(offsets_col), std::move(chars), null_count, std::move(mask));
 }
 
 std::unique_ptr<cudf::column> build_enum_string_column(rmm::device_uvector<int32_t>& enum_values,
@@ -467,7 +464,7 @@ std::unique_ptr<cudf::column> build_repeated_string_column(
   } else {
     child_col = cudf::make_strings_column(total_count,
                                           std::move(str_offsets_col),
-                                          std::move(chars).template as_bytes<std::byte>(),
+                                          std::move(chars),
                                           0,
                                           cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
   }

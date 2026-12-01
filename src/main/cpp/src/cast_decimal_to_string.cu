@@ -192,7 +192,7 @@ struct dispatch_decimal_to_non_ansi_string_fn {
 
     return make_strings_column(input.size(),
                                std::move(offsets),
-                               std::move(chars).template as_bytes<std::byte>(),
+                               std::move(chars),
                                input.null_count(),
                                cudf::copy_bitmask(input, stream, mr));
   }

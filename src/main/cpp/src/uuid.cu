@@ -184,7 +184,7 @@ std::unique_ptr<cudf::column> generate_uuids(cudf::size_type row_count,
     row_count,
     std::make_unique<cudf::column>(
       std::move(offsets), cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED), 0),
-    std::move(chars).template as_bytes<std::byte>(),
+    std::move(chars),
     0,                                                        // null count
     cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED)  // all UUIDs are non-null
   );

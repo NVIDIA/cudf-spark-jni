@@ -247,7 +247,7 @@ decode_result decode_gbk(cudf::column_view const& input,
 
   auto column = cudf::make_strings_column(num_rows,
                                           std::move(new_offsets),
-                                          std::move(new_chars).template as_bytes<std::byte>(),
+                                          std::move(new_chars),
                                           input.null_count(),
                                           cudf::copy_bitmask(input, stream, mr));
   return decode_result{std::move(column), false};

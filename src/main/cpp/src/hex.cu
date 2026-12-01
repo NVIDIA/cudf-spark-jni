@@ -345,7 +345,7 @@ std::unique_ptr<cudf::column> bytes_to_hex(cudf::strings_column_view const& inpu
 
   return cudf::make_strings_column(input.size(),
                                    std::move(offsets_column),
-                                   std::move(chars).template as_bytes<std::byte>(),
+                                   std::move(chars),
                                    input.null_count(),
                                    cudf::copy_bitmask(input.parent(), stream, mr));
 }

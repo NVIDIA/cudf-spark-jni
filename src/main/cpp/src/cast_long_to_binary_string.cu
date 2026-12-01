@@ -140,7 +140,7 @@ std::unique_ptr<cudf::column> long_to_binary_string(cudf::column_view const& inp
 
   return cudf::make_strings_column(input.size(),
                                    std::move(offsets),
-                                   std::move(chars).template as_bytes<std::byte>(),
+                                   std::move(chars),
                                    input.null_count(),
                                    cudf::copy_bitmask(input, stream, mr));
 }

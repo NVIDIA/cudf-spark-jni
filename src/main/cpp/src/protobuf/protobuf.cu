@@ -30,7 +30,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cstddef>
 #include <functional>
 #include <optional>
 #include <ranges>
@@ -146,7 +145,7 @@ std::unique_ptr<cudf::column> make_null_column_with_schema(protobuf_schema const
     case cudf::type_id::STRING:
       return cudf::make_strings_column(num_rows,
                                        make_zero_offsets_column(num_rows, stream, mr),
-                                       cuda::device_buffer<std::byte>{stream, mr},
+                                       cuda::device_buffer<char>{stream, mr},
                                        num_rows,
                                        all_null_mask());
     case cudf::type_id::LIST:  // bytes

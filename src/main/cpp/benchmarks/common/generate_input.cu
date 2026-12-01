@@ -555,7 +555,7 @@ std::unique_ptr<cudf::column> create_random_utf8_string_column(data_profile cons
 
   return cudf::make_strings_column(num_rows,
                                    std::move(offsets),
-                                   std::move(chars).template as_bytes<std::byte>(),
+                                   std::move(chars),
                                    null_count,
                                    std::move(*result_bitmask.release()));
 }

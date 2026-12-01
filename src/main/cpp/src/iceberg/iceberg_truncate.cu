@@ -192,7 +192,7 @@ std::unique_ptr<cudf::column> truncate_string_impl(cudf::column_view const& inpu
 
   return cudf::make_strings_column(num_rows,
                                    std::move(offsets),
-                                   std::move(chars).template as_bytes<std::byte>(),
+                                   std::move(chars),
                                    input.null_count(),
                                    cudf::copy_bitmask(input, stream, mr));
 }

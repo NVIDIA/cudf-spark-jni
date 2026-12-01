@@ -749,7 +749,7 @@ std::unique_ptr<cudf::column> extract_keys_or_values(
     substring_fn{input_json, extracted_ranges}, num_extract, stream, mr);
   return cudf::make_strings_column(num_extract,
                                    std::move(offsets),
-                                   std::move(chars).template as_bytes<std::byte>(),
+                                   std::move(chars),
                                    0,
                                    cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
 }
