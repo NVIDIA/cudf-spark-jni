@@ -15,7 +15,6 @@
  */
 
 #include "decimal_utils.hpp"
-#include "jni_utils.hpp"
 
 #include <cudf/column/column_device_view.cuh>
 #include <cudf/column/column_factories.hpp>
@@ -907,29 +906,32 @@ std::unique_ptr<cudf::table> multiply_decimal128(cudf::column_view const& a,
                                                  cudf::column_view const& b,
                                                  int32_t product_scale,
                                                  bool const cast_interim_result,
-                                                 cuda::stream_ref stream)
+                                                 cuda::stream_ref stream,
+                                                 rmm::device_async_resource_ref mr)
 {
   CUDF_EXPECTS(a.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
   CUDF_EXPECTS(b.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
   auto const num_rows = a.size();
   CUDF_EXPECTS(num_rows == b.size(), "inputs have mismatched row counts");
   auto [result_null_mask, result_null_count] =
-    cudf::bitmask_and(cudf::table_view{{a, b}}, stream, rmm::mr::get_current_device_resource_ref());
+    cudf::bitmask_and(cudf::table_view{{a, b}}, stream, mr);
   std::vector<std::unique_ptr<cudf::column>> columns;
   // copy the null mask here, as it will be used again later
-  columns.push_back(
-    cudf::make_fixed_width_column(cudf::data_type{cudf::type_id::BOOL8},
-                                  num_rows,
-                                  cuda::device_buffer<cudf::bitmask_type>{
-                                    stream, result_null_mask.memory_resource(), result_null_mask},
-                                  result_null_count,
-                                  stream));
+  columns.push_back(cudf::make_fixed_width_column(
+    cudf::data_type{cudf::type_id::BOOL8},
+    num_rows,
+    cuda::device_buffer<cudf::bitmask_type>{
+      stream, cudf::get_current_device_resource_ref(), result_null_mask},
+    result_null_count,
+    stream,
+    cudf::get_current_device_resource_ref()));
   columns.push_back(
     cudf::make_fixed_width_column(cudf::data_type{cudf::type_id::DECIMAL128, product_scale},
                                   num_rows,
                                   std::move(result_null_mask),
                                   result_null_count,
-                                  stream));
+                                  stream,
+                                  mr));
   auto overflows_view = columns[0]->mutable_view();
   auto product_view   = columns[1]->mutable_view();
   check_scale_divisor(a.type().scale() + b.type().scale(), product_scale);
