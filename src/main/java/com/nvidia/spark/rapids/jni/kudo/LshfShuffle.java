@@ -24,14 +24,18 @@ import ai.rapids.cudf.NativeDepsLoader;
 import ai.rapids.cudf.Table;
 
 /**
- * GPU-native Lightweight Shuffle Format (LSHF) serializer and deserializer.
- * Compresses shuffle partitions column-by-column on the GPU (FOR256 bitpacking,
- * dictionary bitpacking, lossless decimal-scaled float ALP, and batched nvCOMP LZ4)
- * and decodes/coalesces multiple frames back into a single shared-buffer cuDF Table.
+ * GPU-native Lightweight Shuffle Format (LSHF v1) columnar compression and coalescing
+ * decompression for flat (non-nested) Spark shuffle tables.
+ *
+ * Supports both Kudo-framed (MULTITHREADED, outer magic "KLSH") and unframed device-buffer
+ * (UCX) shuffle paths without modifying Kudo's core split/assemble wire format ("KUD0").
  */
 public final class LshfShuffle {
-  /** Little-endian "LSHF" magic word at the start of every LSHF payload frame. */
+  /** Little-endian inner LSHF frame magic ("LSHF"). */
   public static final int MAGIC = 0x4648534C;
+
+  /** Current LSHF wire format version. */
+  public static final int VERSION = 1;
 
   static {
     NativeDepsLoader.loadNativeDeps();
@@ -40,7 +44,7 @@ public final class LshfShuffle {
   private LshfShuffle() {}
 
   /**
-   * Returns true if the given non-nested DType is supported by LSHF encoding/decoding.
+   * Returns true if {@code dtype} is supported by LSHF v1.
    */
   public static boolean isTypeSupported(DType dtype) {
     if (dtype == null || dtype.isNestedType()) {
@@ -79,94 +83,102 @@ public final class LshfShuffle {
   }
 
   /**
-   * Returns true if every column in the table is supported by LSHF (including 32-bit string offsets).
+   * Returns true if every column in {@code table} (including physical 32-bit string offsets) is
+   * supported by LSHF v1.
    */
   public static boolean isTableSupported(Table table) {
-    int numCols = table.getNumberOfColumns();
-    for (int i = 0; i < numCols; i++) {
-      ColumnVector cv = table.getColumn(i);
-      DType dt = cv.getType();
-      if (!isTypeSupported(dt)) {
+    if (table == null || table.getNumberOfColumns() <= 0) {
+      return false;
+    }
+    return isTableSupportedNative(table.getNativeView());
+  }
+
+  /**
+   * Returns true if every column in {@code columns} (including physical 32-bit string offsets) is
+   * supported by LSHF v1.
+   */
+  public static boolean areColumnsSupported(ColumnVector[] columns) {
+    if (columns == null || columns.length == 0) {
+      return false;
+    }
+    long[] views = new long[columns.length];
+    for (int i = 0; i < columns.length; i++) {
+      if (columns[i] == null) {
         return false;
       }
-      if (dt.equals(DType.STRING) && cv.getRowCount() > 0 && cv.getNumChildren() > 0) {
-        try (ai.rapids.cudf.ColumnView offsets = cv.getChildColumnView(0)) {
-          if (!offsets.getType().equals(DType.INT32)) {
-            return false;
-          }
-        }
-      }
+      views[i] = columns[i].getNativeView();
     }
-    return true;
+    return areColumnsSupportedNative(views);
   }
 
   /**
-   * Splits {@code table} at {@code splits} and compresses each non-empty partition on the GPU.
+   * Splits {@code table} at row indices {@code splits} and encodes each partition into a single
+   * contiguous GPU buffer using LSHF v1.
    *
-   * @param table input table to split and compress
-   * @param includeKudoHeader if true, prepend a KudoTableHeader before each LSHF frame
-   *                          (for MULTITHREADED / Kudo shuffle); if false, emit raw 8B-aligned
-   *                          LSHF frames directly (for UCX GPU shuffle)
-   * @param splits monotonically non-decreasing row split indices
-   * @return array of 2 DeviceMemoryBuffers: [0] packed partition bytes, [1] int64 partition offsets
+   * @param table               input table on GPU
+   * @param includeKudoHeader   if true, prefix each non-empty partition with a KLSH KudoTableHeader
+   * @param splits              sorted partition split row indices
+   * @return array of 2 DeviceMemoryBuffers: [encodedData, partitionByteOffsets(int64)]
    */
-  public static DeviceMemoryBuffer[] splitAndEncodeToDevice(
-      Table table, boolean includeKudoHeader, int... splits) {
+  public static DeviceMemoryBuffer[] splitAndEncodeToDevice(Table table,
+                                                            boolean includeKudoHeader,
+                                                            int... splits) {
     DeviceMemoryBuffer[] ret = new DeviceMemoryBuffer[2];
-    boolean success = false;
+    long[] values = splitAndEncodeToDeviceNative(table.getNativeView(), includeKudoHeader, splits);
+    boolean own0 = false;
+    boolean own1 = false;
     try {
-      long[] values = splitAndEncodeNative(table.getNativeView(), splits, includeKudoHeader);
       ret[0] = DeviceMemoryBuffer.fromRmm(values[0], values[1], values[2]);
+      own0 = true;
       ret[1] = DeviceMemoryBuffer.fromRmm(values[3], values[4], values[5]);
-      success = true;
+      own1 = true;
       return ret;
-    } finally {
-      if (!success) {
-        if (ret[0] != null) {
-          ret[0].close();
-        }
-        if (ret[1] != null) {
-          ret[1].close();
-        }
+    } catch (Throwable t) {
+      if (own0 && ret[0] != null) {
+        ret[0].close();
+      } else if (!own0) {
+        destroyDeviceBufferNative(values[2]);
       }
+      if (own1 && ret[1] != null) {
+        ret[1].close();
+      } else if (!own1) {
+        destroyDeviceBufferNative(values[5]);
+      }
+      throw t;
     }
   }
 
   /**
-   * Decodes and concatenates LSHF frames staged in {@code dataDev} (with host mirror
-   * {@code dataHost} for header parsing) into a single shared-buffer cuDF Table.
+   * Coalesces and decodes LSHF frames staged in {@code hostData} and mirrored on GPU in
+   * {@code devData} at byte offsets {@code hostOffsets} into a cuDF {@link Table}.
    */
-  public static Table assembleAndDecodeFromDevice(
-      HostMemoryBuffer dataHost,
-      DeviceMemoryBuffer dataDev,
-      long[] hostOffsets,
-      DType[] dtypes) {
+  public static Table assembleAndDecodeFromDevice(HostMemoryBuffer hostData,
+                                                  DeviceMemoryBuffer devData,
+                                                  long[] hostOffsets,
+                                                  DType[] dtypes) {
     int[] typeIds = new int[dtypes.length];
     int[] scales = new int[dtypes.length];
     for (int i = 0; i < dtypes.length; i++) {
       typeIds[i] = dtypes[i].getTypeId().getNativeId();
       scales[i] = dtypes[i].getScale();
     }
-    KudoGpuSerializer.AssembleResult result = assembleAndDecodeNative(
-        dataHost.getAddress(),
-        dataDev.getAddress(),
-        dataDev.getLength(),
-        hostOffsets,
-        typeIds,
-        scales);
-    return tableFromAssembleResult(result);
+    KudoGpuSerializer.AssembleResult result = assembleAndDecodeFromDeviceNative(
+        hostData.getAddress(), hostData.getLength(),
+        devData.getAddress(), devData.getLength(),
+        hostOffsets, typeIds, scales);
+    return wrapAssembleResult(result);
   }
 
   /**
-   * Decodes and concatenates GPU-resident LSHF DeviceMemoryBuffers (e.g. received via UCX)
-   * directly into a single shared-buffer cuDF Table with zero full-buffer D2H/H2D copies.
+   * Decodes and coalesces a list of device-resident LSHF buffers (UCX path, no Kudo header)
+   * directly into a cuDF {@link Table}.
    */
-  public static Table decodeDeviceBuffers(DeviceMemoryBuffer[] devBufs, DType[] dtypes) {
-    long[] addrs = new long[devBufs.length];
-    long[] lens = new long[devBufs.length];
-    for (int i = 0; i < devBufs.length; i++) {
-      addrs[i] = devBufs[i].getAddress();
-      lens[i] = devBufs[i].getLength();
+  public static Table decodeDeviceBuffers(DeviceMemoryBuffer[] buffers, DType[] dtypes) {
+    long[] addrs = new long[buffers.length];
+    long[] lens = new long[buffers.length];
+    for (int i = 0; i < buffers.length; i++) {
+      addrs[i] = buffers[i].getAddress();
+      lens[i] = buffers[i].getLength();
     }
     int[] typeIds = new int[dtypes.length];
     int[] scales = new int[dtypes.length];
@@ -174,21 +186,33 @@ public final class LshfShuffle {
       typeIds[i] = dtypes[i].getTypeId().getNativeId();
       scales[i] = dtypes[i].getScale();
     }
-    KudoGpuSerializer.AssembleResult result = decodeDeviceBuffersNative(addrs, lens, typeIds, scales);
-    return tableFromAssembleResult(result);
+    KudoGpuSerializer.AssembleResult result = decodeDeviceBuffersNative(
+        addrs, lens, typeIds, scales);
+    return wrapAssembleResult(result);
   }
 
-  private static Table tableFromAssembleResult(KudoGpuSerializer.AssembleResult result) {
-    DeviceMemoryBuffer singleBuffer = DeviceMemoryBuffer.fromRmm(
-        result.getBufferAddress(), result.getBufferSize(), result.getBufferHandle());
-    ColumnVector[] columnVectors = new ColumnVector[result.getNumColumns()];
+  private static Table wrapAssembleResult(KudoGpuSerializer.AssembleResult result) {
+    long[] columnHandles = result.getColumnHandles();
+    DeviceMemoryBuffer singleBuffer = null;
+    ColumnVector[] columnVectors = new ColumnVector[columnHandles.length];
+    int wrappedCount = 0;
     try {
-      long[] columnHandles = result.getColumnHandles();
+      singleBuffer = DeviceMemoryBuffer.fromRmm(
+          result.getBufferAddress(), result.getBufferSize(), result.getBufferHandle());
       for (int i = 0; i < columnHandles.length; i++) {
-        columnVectors[i] = ColumnVector.fromViewWithContiguousAllocation(
-            columnHandles[i], singleBuffer);
+        columnVectors[i] =
+            ColumnVector.fromViewWithContiguousAllocation(columnHandles[i], singleBuffer);
+        wrappedCount = i + 1;
       }
       return new Table(columnVectors);
+    } catch (Throwable t) {
+      if (singleBuffer == null) {
+        destroyDeviceBufferNative(result.getBufferHandle());
+      }
+      if (wrappedCount < columnHandles.length) {
+        destroyColumnViewsNative(columnHandles, wrappedCount);
+      }
+      throw t;
     } finally {
       for (ColumnVector cv : columnVectors) {
         if (cv != null) {
@@ -201,17 +225,24 @@ public final class LshfShuffle {
     }
   }
 
-  private static native long[] splitAndEncodeNative(
-      long tableView, int[] splits, boolean includeKudoHeader);
+  private static native boolean isTableSupportedNative(long tableNativeView);
 
-  private static native KudoGpuSerializer.AssembleResult assembleAndDecodeNative(
-      long hostAddr,
-      long dataDevAddr,
-      long dataDevLen,
+  private static native boolean areColumnsSupportedNative(long[] columnNativeViews);
+
+  private static native void destroyDeviceBufferNative(long rmmHandle);
+
+  private static native void destroyColumnViewsNative(long[] columnHandles, int startIndex);
+
+  private static native long[] splitAndEncodeToDeviceNative(long tableNativeView,
+                                                            boolean includeKudoHeader,
+                                                            int[] splits);
+
+  private static native KudoGpuSerializer.AssembleResult assembleAndDecodeFromDeviceNative(
+      long hostDataAddr, long hostDataLen,
+      long devDataAddr, long devDataLen,
       long[] hostOffsets,
-      int[] typeIds,
-      int[] scales);
+      int[] typeIds, int[] scales);
 
   private static native KudoGpuSerializer.AssembleResult decodeDeviceBuffersNative(
-      long[] devAddrs, long[] devLens, int[] typeIds, int[] scales);
+      long[] addrs, long[] lens, int[] typeIds, int[] scales);
 }

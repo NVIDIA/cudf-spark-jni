@@ -18,15 +18,21 @@ package com.nvidia.spark.rapids.jni.kudo;
 
 import ai.rapids.cudf.ColumnVector;
 import ai.rapids.cudf.Cuda;
+import ai.rapids.cudf.CudfColumnSizeOverflowException;
 import ai.rapids.cudf.DType;
 import ai.rapids.cudf.DeviceMemoryBuffer;
 import ai.rapids.cudf.HostMemoryBuffer;
 import ai.rapids.cudf.Table;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
+import java.io.IOException;
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 
 import static ai.rapids.cudf.AssertUtils.assertTablesAreEqual;
 import static org.junit.jupiter.api.Assertions.*;
@@ -63,17 +69,20 @@ public class LshfShuffleTest {
   }
 
   @Test
-  public void testRoundtripKudoFramedAndUcxDeviceBuffers() {
+  public void testRoundtripKudoFramedWithRealHeaderReadAndUcxDeviceBuffers() throws IOException {
     int numRows = 4096;
     int[] splits = new int[]{0, 513, 513, 2048, 3500};
     try (Table input = buildTestTable(numRows)) {
       assertTrue(LshfShuffle.isTableSupported(input));
+      ColumnVector[] inputCols = new ColumnVector[input.getNumberOfColumns()];
       DType[] dtypes = new DType[input.getNumberOfColumns()];
       for (int i = 0; i < dtypes.length; i++) {
-        dtypes[i] = input.getColumn(i).getType();
+        inputCols[i] = input.getColumn(i);
+        dtypes[i] = inputCols[i].getType();
       }
+      assertTrue(LshfShuffle.areColumnsSupported(inputCols));
 
-      // 1. Kudo-framed MULTITHREADED path
+      // 1. Kudo-framed MULTITHREADED path parsed through real KudoTableHeader.readFrom
       DeviceMemoryBuffer[] kudoBufs = LshfShuffle.splitAndEncodeToDevice(input, true, splits);
       try {
         DeviceMemoryBuffer dData = kudoBufs[0];
@@ -87,27 +96,49 @@ public class LshfShuffleTest {
           for (int i = 0; i <= nParts; i++) {
             hOffs[i] = hOffBuf.getLong(i * 8L);
           }
-          int kudoHdr = 28 + (dtypes.length + 7) / 8;
-          long[] frameOffs = new long[nParts + 1];
+
+          List<byte[]> payloads = new ArrayList<>();
           long alignedTotal = 0L;
+          int prevRow = 0;
           for (int p = 0; p < nParts; p++) {
-            frameOffs[p] = alignedTotal;
+            int endRow = (p < splits.length) ? splits[p] : numRows;
+            int expectedRows = endRow - prevRow;
             long plen = hOffs[p + 1] - hOffs[p];
-            if (plen > kudoHdr) {
-              long lshfLen = plen - kudoHdr;
-              alignedTotal += (lshfLen + 7L) & ~7L;
+            if (expectedRows == 0) {
+              assertEquals(0L, plen);
+            } else {
+              byte[] rawPart = new byte[(int) plen];
+              hDataBuf.getBytes(rawPart, 0, hOffs[p], (int) plen);
+              DataInputStream din = new DataInputStream(new ByteArrayInputStream(rawPart));
+              Optional<KudoTableHeader> optHdr = KudoTableHeader.readFrom(din);
+              assertTrue(optHdr.isPresent());
+              KudoTableHeader hdr = optHdr.get();
+              assertTrue(hdr.isLshf(), "Expected KLSH outer framing on LSHF partition");
+              assertEquals(expectedRows, hdr.getNumRows());
+              assertEquals(dtypes.length, hdr.getNumColumns());
+              assertEquals(plen - hdr.getSerializedSize(), hdr.getTotalDataLen());
+              byte[] payload = new byte[hdr.getTotalDataLen()];
+              din.readFully(payload);
+              payloads.add(payload);
+              alignedTotal += (payload.length + 7L) & ~7L;
             }
+            prevRow = endRow;
           }
-          frameOffs[nParts] = alignedTotal;
+
+          long[] frameOffs = new long[payloads.size() + 1];
+          long cur = 0L;
+          for (int i = 0; i < payloads.size(); i++) {
+            frameOffs[i] = cur;
+            cur += (payloads.get(i).length + 7L) & ~7L;
+          }
+          frameOffs[payloads.size()] = cur;
+          assertEquals(alignedTotal, cur);
+
           try (HostMemoryBuffer stagedHost = HostMemoryBuffer.allocate(alignedTotal);
                DeviceMemoryBuffer stagedDev = DeviceMemoryBuffer.allocate(alignedTotal)) {
-            for (int p = 0; p < nParts; p++) {
-              long plen = hOffs[p + 1] - hOffs[p];
-              if (plen > kudoHdr) {
-                long lshfLen = plen - kudoHdr;
-                stagedHost.copyFromHostBuffer(frameOffs[p], hDataBuf, hOffs[p] + kudoHdr, lshfLen);
-                assertEquals(LshfShuffle.MAGIC, stagedHost.getInt(frameOffs[p]));
-              }
+            for (int i = 0; i < payloads.size(); i++) {
+              byte[] pl = payloads.get(i);
+              stagedHost.setBytes(frameOffs[i], pl, 0, pl.length);
             }
             stagedDev.copyFromHostBuffer(stagedHost);
             try (Table decoded = LshfShuffle.assembleAndDecodeFromDevice(
@@ -157,14 +188,52 @@ public class LshfShuffleTest {
   }
 
   @Test
+  public void testCoalescedStringOverflowThrowsCudfColumnSizeOverflowException() {
+    // 1,048,576 rows of a constant 1 KiB string compresses via DICT_BITPACK to ~18 KiB per frame;
+    // coalescing 2 copies overflows INT32_MAX chars and must throw CudfColumnSizeOverflowException.
+    int n = 1 << 20;
+    char[] chars = new char[1024];
+    Arrays.fill(chars, 'X');
+    String oneKib = new String(chars);
+    try (ai.rapids.cudf.Scalar s = ai.rapids.cudf.Scalar.fromString(oneKib);
+         ColumnVector col = ColumnVector.fromScalar(s, n);
+         Table tbl = new Table(col)) {
+      DeviceMemoryBuffer[] enc = LshfShuffle.splitAndEncodeToDevice(tbl, false);
+      try {
+        DeviceMemoryBuffer dData = enc[0];
+        DeviceMemoryBuffer dOffs = enc[1];
+        long frameLen;
+        try (HostMemoryBuffer hOff = HostMemoryBuffer.allocate(dOffs.getLength())) {
+          hOff.copyFromDeviceBuffer(dOffs);
+          frameLen = hOff.getLong(8L);
+        }
+        try (DeviceMemoryBuffer frame = DeviceMemoryBuffer.allocate(frameLen)) {
+          frame.copyFromDeviceBufferAsync(0L, dData, 0L, frameLen, Cuda.DEFAULT_STREAM);
+          Cuda.DEFAULT_STREAM.sync();
+          assertThrows(CudfColumnSizeOverflowException.class, () -> {
+            try (Table ignored = LshfShuffle.decodeDeviceBuffers(
+                new DeviceMemoryBuffer[]{frame, frame}, new DType[]{DType.STRING})) {
+              fail("Expected CudfColumnSizeOverflowException");
+            }
+          });
+        }
+      } finally {
+        enc[0].close();
+        enc[1].close();
+      }
+    }
+  }
+
+  @Test
   public void testIsTableSupportedRejectsNested() {
     try (ColumnVector ints = ColumnVector.fromInts(1, 2, 3);
          ColumnVector listCol = ColumnVector.fromLists(
              new ai.rapids.cudf.HostColumnVector.ListType(true,
                  new ai.rapids.cudf.HostColumnVector.BasicType(true, DType.INT32)),
-             java.util.Arrays.asList(1, 2), java.util.Arrays.asList(3), java.util.Arrays.asList());
+             Arrays.asList(1, 2), Arrays.asList(3), Arrays.asList());
          Table nested = new Table(ints, listCol)) {
       assertFalse(LshfShuffle.isTableSupported(nested));
+      assertFalse(LshfShuffle.areColumnsSupported(new ColumnVector[]{ints, listCol}));
     }
   }
 }

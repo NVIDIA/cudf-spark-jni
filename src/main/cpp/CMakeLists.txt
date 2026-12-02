@@ -292,7 +292,8 @@ add_library(
   src/join_primitives.cu
   src/list_slice.cu
   src/like.cu
-  src/lshf_shuffle.cu
+  src/lshf/lshf_encode.cu
+  src/lshf/lshf_decode.cu
   src/map.cu
   src/map_utils.cu
   src/map_zip_with_utils.cu
