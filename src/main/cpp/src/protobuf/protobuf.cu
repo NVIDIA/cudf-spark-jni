@@ -14,11 +14,11 @@
  * limitations under the License.
  */
 
+#include "cuda_memcpy.hpp"
 #include "nvtx_ranges.hpp"
 #include "protobuf/protobuf_kernels.cuh"
 
 #include <cudf/detail/structs/utilities.hpp>
-#include <cudf/detail/utilities/cuda_memcpy.hpp>
 #include <cudf/detail/utilities/vector_factories.hpp>
 #include <cudf/lists/lists_column_view.hpp>
 #include <cudf/utilities/memory_resource.hpp>
@@ -539,10 +539,10 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
   std::vector<std::optional<repeated_field_work>> nested_merge_work(num_nested);
   if (num_nested > 0) {
     auto h_multiple_nested_fields = cudf::detail::make_pinned_vector_async<int>(num_nested, stream);
-    CUDF_CUDA_TRY(cudf::detail::memcpy_async(h_multiple_nested_fields.data(),
-                                             d_multiple_nested_fields.data(),
-                                             num_nested * sizeof(int),
-                                             stream));
+    CUDF_CUDA_TRY(memcpy_async(h_multiple_nested_fields.data(),
+                               d_multiple_nested_fields.data(),
+                               num_nested * sizeof(int),
+                               stream));
     stream.sync();
 
     std::vector<int> merge_positions;
@@ -907,9 +907,8 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
     CUDF_CHECK_CUDA(stream.get());
     protobuf_error h_error               = NONE;
     protobuf_error h_deferred_enum_error = NONE;
-    CUDF_CUDA_TRY(
-      cudf::detail::memcpy_async(&h_error, d_error.data(), sizeof(protobuf_error), stream));
-    CUDF_CUDA_TRY(cudf::detail::memcpy_async(
+    CUDF_CUDA_TRY(memcpy_async(&h_error, d_error.data(), sizeof(protobuf_error), stream));
+    CUDF_CUDA_TRY(memcpy_async(
       &h_deferred_enum_error, d_deferred_enum_error.data(), sizeof(protobuf_error), stream));
     stream.sync();
     if (h_error == NONE) { h_error = h_deferred_enum_error; }

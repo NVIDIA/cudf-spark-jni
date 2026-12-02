@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "cuda_memcpy.hpp"
 #include "map_utils.hpp"
 #include "nvtx_ranges.hpp"
 
@@ -224,10 +225,8 @@ phase1_state_summary run_phase1_state(cudf::column_view const& input,
   // Bundled D→H pull — two async copies, one stream sync.
   std::uint8_t max_state{};
   std::uint8_t min_state{};
-  CUDF_CUDA_TRY(cudaMemcpyAsync(
-    &max_state, max_state_d.data(), sizeof(std::uint8_t), cudaMemcpyDefault, stream.get()));
-  CUDF_CUDA_TRY(cudaMemcpyAsync(
-    &min_state, min_state_d.data(), sizeof(std::uint8_t), cudaMemcpyDefault, stream.get()));
+  CUDF_CUDA_TRY(memcpy_async(&max_state, max_state_d.data(), sizeof(std::uint8_t), stream));
+  CUDF_CUDA_TRY(memcpy_async(&min_state, min_state_d.data(), sizeof(std::uint8_t), stream));
   stream.sync();
 
   return phase1_state_summary{std::move(row_state), std::move(row_size), max_state, min_state};
@@ -291,11 +290,8 @@ std::unique_ptr<cudf::column> map_from_entries(cudf::column_view const& input,
                          out_offsets.begin() + 1);
 
   cudf::size_type total_entries{};
-  CUDF_CUDA_TRY(cudaMemcpyAsync(&total_entries,
-                                out_offsets.data() + num_rows,
-                                sizeof(cudf::size_type),
-                                cudaMemcpyDefault,
-                                stream.get()));
+  CUDF_CUDA_TRY(
+    memcpy_async(&total_entries, out_offsets.data() + num_rows, sizeof(cudf::size_type), stream));
   stream.sync();
 
   // ── Phase 2: clean output construction (no dirty intermediate result) ─────

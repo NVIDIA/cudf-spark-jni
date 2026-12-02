@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "cuda_memcpy.hpp"
 #include "cudf_jni_apis.hpp"
 #include "host_table_view.hpp"
 #include "jni_utils.hpp"
@@ -87,7 +88,7 @@ uint8_t* copy_to_host_async(
   void const* src, uint8_t* dest, std::size_t size, uint8_t const* dest_end, cudaStream_t stream)
 {
   if (dest + size > dest_end) { throw std::runtime_error("buffer overflow"); }
-  CUDF_CUDA_TRY(cudaMemcpyAsync(dest, src, size, cudaMemcpyDefault, stream));
+  CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(dest, src, size, cuda::stream_ref{stream}));
   return dest + size;
 }
 

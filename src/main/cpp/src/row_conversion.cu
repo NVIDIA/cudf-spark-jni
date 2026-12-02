@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "cuda_memcpy.hpp"
 #include "nvtx_ranges.hpp"
 #include "row_conversion.hpp"
 #include "utilities/integer_utils.hpp"
@@ -1593,11 +1594,10 @@ batch_data build_batches(size_type num_rows,
     // needs to be individually allocated, but the kernel needs a contiguous array of offsets or
     // more global lookups are necessary.
     if (!all_fixed_width) {
-      CUDF_CUDA_TRY(cudaMemcpyAsync(batch_row_offsets.data() + last_row_end,
-                                    output_batch_row_offsets.data(),
-                                    num_rows_in_batch * sizeof(size_type),
-                                    cudaMemcpyDefault,
-                                    stream.get()));
+      CUDF_CUDA_TRY(memcpy_async(batch_row_offsets.data() + last_row_end,
+                                 output_batch_row_offsets.data(),
+                                 num_rows_in_batch * sizeof(size_type),
+                                 stream));
     }
 
     batch_row_boundaries.push_back(row_end);

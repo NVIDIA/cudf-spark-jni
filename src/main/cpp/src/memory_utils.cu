@@ -14,9 +14,9 @@
  * limitations under the License.
  */
 
+#include "cuda_memcpy.hpp"
 #include "memory_utils.hpp"
 
-#include <cudf/detail/utilities/cuda_memcpy.hpp>
 #include <cudf/logger.hpp>
 #include <cudf/utilities/error.hpp>
 #include <cudf/utilities/span.hpp>
@@ -116,7 +116,7 @@ std::vector<std::unique_ptr<rmm::device_buffer>> copy_packed_async(
   // Queue the copies in one call.
   if (!copies.dsts.empty()) {
     try {
-      CUDF_CUDA_TRY(cudf::detail::memcpy_batch_async(
+      CUDF_CUDA_TRY(memcpy_batch_async(
         copies.dsts.data(), copies.srcs.data(), copies.sizes.data(), copies.dsts.size(), stream));
     } catch (...) {
       // On error, block until any copies already queued finish, since the caller may then free

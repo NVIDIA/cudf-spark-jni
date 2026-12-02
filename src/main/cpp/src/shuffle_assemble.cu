@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "cuda_memcpy.hpp"
 #include "nvtx_ranges.hpp"
 #include "shuffle_split.hpp"
 #include "shuffle_split_detail.hpp"
@@ -1641,11 +1642,10 @@ void assemble_copy(cudf::device_span<assemble_batch> batches,
 
   // we have to sync because the build_table step will need the cpu-side valid_count in
   // h_column_info when constructing the columns.
-  cudaMemcpyAsync(h_column_info.data(),
-                  column_info.data(),
-                  column_info.size() * sizeof(assemble_column_info),
-                  cudaMemcpyDefault,
-                  stream.get());
+  CUDF_CUDA_TRY(memcpy_async(h_column_info.data(),
+                             column_info.data(),
+                             column_info.size() * sizeof(assemble_column_info),
+                             stream));
   stream.sync();
 }
 

@@ -16,12 +16,12 @@
 
 #pragma once
 
+#include "cuda_memcpy.hpp"
 #include "protobuf/protobuf_types.cuh"
 #include "utilities/integer_utils.hpp"
 
 #include <cudf/column/column_factories.hpp>
 #include <cudf/column/column_view.hpp>
-#include <cudf/detail/utilities/cuda_memcpy.hpp>
 #include <cudf/detail/utilities/host_vector.hpp>
 #include <cudf/detail/utilities/vector_factories.hpp>
 #include <cudf/utilities/error.hpp>
@@ -334,7 +334,7 @@ inline repeated_field_work_bundle make_repeated_field_work_bundle(
     total_dsts[i] = &totals[i];
     total_srcs[i] = offsets.data() + num_rows;
   }
-  CUDF_CUDA_TRY(cudf::detail::memcpy_batch_async(
+  CUDF_CUDA_TRY(memcpy_batch_async(
     total_dsts.data(), total_srcs.data(), total_sizes.data(), positions.size(), stream));
   stream.sync();
 
