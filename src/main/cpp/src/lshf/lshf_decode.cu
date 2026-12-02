@@ -134,15 +134,24 @@ void validate_column_meta(ShufColMeta const& m,
   }
 }
 
+dim3 slice_grid_for(uint32_t ntk, uint32_t total_rows) noexcept
+{
+  uint32_t const avg_rows = (total_rows + std::max(ntk, 1u) - 1u) / std::max(ntk, 1u);
+  uint32_t const max_y    = std::max<uint32_t>(1u, 4096u / std::max(ntk, 1u));
+  uint32_t const y_tiles  = std::clamp<uint32_t>((avg_rows + 255u) / 256u, 1u, max_y);
+  return dim3(ntk, y_tiles);
+}
+
 void dispatch_non_lz4_fixed_column(cudf::data_type dtype,
                                    uint8_t const* d_data,
                                    DecodeSliceTask const* d_tk,
                                    uint32_t ntk,
+                                   uint32_t total_rows,
                                    uint8_t* col_base,
                                    uint32_t* d_corrupt,
                                    cuda::stream_ref stream)
 {
-  dim3 const grid(ntk, (ntk < 64u) ? 256u : 1u);
+  dim3 const grid = slice_grid_for(ntk, total_rows);
   if (cudf::is_floating_point(dtype)) {
     dispatch_float_type(dtype.id(), [&]<typename FT>() {
       batched_decode_fixed_kernel<FT><<<grid, 256, 0, stream.get()>>>(
@@ -303,10 +312,7 @@ lshf_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
       auto const& si              = str_infos[s];
       int32_t* d_oo               = d_str_offs_tmp.data() + si.offs_elem_base;
       DecodeSliceTask const* d_tk = d_all_tasks.data() + col_task_off[si.col];
-      batched_decode_str_lens_kernel<<<dim3(si.ntk, (si.ntk < 64u) ? 256u : 1u),
-                                       256,
-                                       0,
-                                       stream.get()>>>(
+      batched_decode_str_lens_kernel<<<slice_grid_for(si.ntk, total_rows), 256, 0, stream.get()>>>(
         d_data, d_tk, si.ntk, d_oo, total_rows, d_str_tot_ch64.data() + s, d_corrupt.data());
       thrust::exclusive_scan(
         rmm::exec_policy_nosync(stream, temp_mr), d_oo, d_oo + total_rows + 1u, d_oo);
@@ -381,10 +387,16 @@ lshf_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
     }
   }
 
-  std::vector<void const*> h_lz4_ip;
-  std::vector<size_t> h_lz4_is, h_lz4_os;
-  std::vector<void*> h_lz4_op;
-  size_t lz4_max_ub = 0u, lz4_tot_ub = 0u;
+  struct Lz4SliceReq {
+    uint64_t src_off;
+    size_t comp_total;
+    uint8_t* dst_ptr;
+    size_t uncomp_bytes;
+    size_t hdr_slot_off;
+    uint32_t num_sub;
+  };
+  std::vector<Lz4SliceReq> lz4_reqs;
+  size_t total_multi_sub_u32 = 0u;
 
   struct NonLz4Dispatch {
     uint32_t col;
@@ -393,6 +405,18 @@ lshf_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
   };
   std::vector<DecodeSliceTask> h_non_lz4_tasks;
   std::vector<NonLz4Dispatch> non_lz4_dispatches;
+
+  auto record_lz4_req = [&](uint64_t src_off, size_t comp_total, uint8_t* dst_ptr, size_t ub) {
+    uint32_t const n_sub = static_cast<uint32_t>((ub + kLz4SubChunkBytes - 1u) / kLz4SubChunkBytes);
+    size_t hdr_slot      = 0u;
+    if (n_sub > 1u) {
+      CUDF_EXPECTS(comp_total > static_cast<size_t>(n_sub) * sizeof(uint32_t),
+                   "lshf::assemble_and_decode: truncated multi-chunk LZ4 header");
+      hdr_slot = total_multi_sub_u32;
+      total_multi_sub_u32 += n_sub;
+    }
+    lz4_reqs.push_back({src_off, comp_total, dst_ptr, ub, hdr_slot, n_sub});
+  };
 
   for (uint32_t c = 0; c < ncols; ++c) {
     if (col_types[c].id() == cudf::type_id::STRING) {
@@ -425,13 +449,11 @@ lshf_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
               CUDF_EXPECTS(dst <= static_cast<size_t>(h_str_tot_ch64[sidx]) &&
                              ub <= static_cast<size_t>(h_str_tot_ch64[sidx]) - dst,
                            "lshf::assemble_and_decode: STRING_LZ4 output exceeds character buffer");
-              h_lz4_ip.push_back(d_data + tk.payload_off +
-                                 static_cast<size_t>(tk.num_rows + 1u) * sizeof(int32_t));
-              h_lz4_is.push_back(tk.extra);
-              h_lz4_op.push_back(out_ch_u8 + dst);
-              h_lz4_os.push_back(ub);
-              lz4_max_ub = std::max(lz4_max_ub, ub);
-              lz4_tot_ub += ub;
+              record_lz4_req(
+                tk.payload_off + static_cast<uint64_t>(tk.num_rows + 1u) * sizeof(int32_t),
+                tk.extra,
+                out_ch_u8 + dst,
+                ub);
             }
           } else {
             h_non_lz4_tasks.push_back(tk);
@@ -442,7 +464,7 @@ lshf_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
             {c, start_non, static_cast<uint32_t>(h_non_lz4_tasks.size() - start_non)});
         }
       } else {
-        batched_decode_str_copy_kernel<<<dim3(si.ntk, (si.ntk < 64u) ? 256u : 1u),
+        batched_decode_str_copy_kernel<<<slice_grid_for(si.ntk, total_rows),
                                          256,
                                          0,
                                          stream.get()>>>(d_data,
@@ -463,13 +485,10 @@ lshf_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
         size_t const start_non = h_non_lz4_tasks.size();
         for (auto const& tk : col_tasks[c]) {
           if (tk.encoding == static_cast<uint8_t>(ShufEnc::NVCOMP_LZ4)) {
-            size_t const ub = static_cast<size_t>(tk.num_rows) * esz;
-            h_lz4_ip.push_back(d_data + tk.payload_off);
-            h_lz4_is.push_back(tk.extra);
-            h_lz4_op.push_back(col_base + static_cast<size_t>(tk.out_row_off) * esz);
-            h_lz4_os.push_back(ub);
-            lz4_max_ub = std::max(lz4_max_ub, ub);
-            lz4_tot_ub += ub;
+            record_lz4_req(tk.payload_off,
+                           tk.extra,
+                           col_base + static_cast<size_t>(tk.out_row_off) * esz,
+                           static_cast<size_t>(tk.num_rows) * esz);
           } else {
             h_non_lz4_tasks.push_back(tk);
           }
@@ -483,6 +502,7 @@ lshf_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
                                       d_data,
                                       d_all_tasks.data() + col_task_off[c],
                                       static_cast<uint32_t>(col_tasks[c].size()),
+                                      total_rows,
                                       col_base,
                                       d_corrupt.data(),
                                       stream);
@@ -495,7 +515,7 @@ lshf_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
     DecodeSliceTask const* d_tk = d_non_lz4_tasks.data() + disp.task_off;
     uint8_t* col_base           = sb_base + col_data_off[disp.col];
     if (col_types[disp.col].id() == cudf::type_id::STRING) {
-      batched_decode_str_copy_kernel<<<dim3(disp.ntk, (disp.ntk < 64u) ? 256u : 1u),
+      batched_decode_str_copy_kernel<<<slice_grid_for(disp.ntk, total_rows),
                                        256,
                                        0,
                                        stream.get()>>>(
@@ -506,8 +526,72 @@ lshf_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
         reinterpret_cast<char*>(col_base),
         d_corrupt.data());
     } else {
-      dispatch_non_lz4_fixed_column(
-        col_types[disp.col], d_data, d_tk, disp.ntk, col_base, d_corrupt.data(), stream);
+      dispatch_non_lz4_fixed_column(col_types[disp.col],
+                                    d_data,
+                                    d_tk,
+                                    disp.ntk,
+                                    total_rows,
+                                    col_base,
+                                    d_corrupt.data(),
+                                    stream);
+    }
+  }
+
+  std::vector<uint32_t> h_multi_sub_lens(total_multi_sub_u32, 0u);
+  if (total_multi_sub_u32 > 0u) {
+    if (h_data != nullptr) {
+      for (auto const& req : lz4_reqs) {
+        if (req.num_sub > 1u) {
+          std::memcpy(h_multi_sub_lens.data() + req.hdr_slot_off,
+                      h_data + req.src_off,
+                      static_cast<size_t>(req.num_sub) * sizeof(uint32_t));
+        }
+      }
+    } else {
+      for (auto const& req : lz4_reqs) {
+        if (req.num_sub > 1u) {
+          copy_async(h_multi_sub_lens.data() + req.hdr_slot_off,
+                     d_data + req.src_off,
+                     static_cast<size_t>(req.num_sub) * sizeof(uint32_t),
+                     stream);
+        }
+      }
+      stream.sync();
+    }
+  }
+
+  std::vector<void const*> h_lz4_ip;
+  std::vector<size_t> h_lz4_is, h_lz4_os;
+  std::vector<void*> h_lz4_op;
+  size_t lz4_max_ub = 0u, lz4_tot_ub = 0u;
+  for (auto const& req : lz4_reqs) {
+    if (req.num_sub == 1u) {
+      h_lz4_ip.push_back(d_data + req.src_off);
+      h_lz4_is.push_back(req.comp_total);
+      h_lz4_op.push_back(req.dst_ptr);
+      h_lz4_os.push_back(req.uncomp_bytes);
+      lz4_max_ub = std::max(lz4_max_ub, req.uncomp_bytes);
+      lz4_tot_ub += req.uncomp_bytes;
+    } else {
+      size_t const hdr_b = static_cast<size_t>(req.num_sub) * sizeof(uint32_t);
+      size_t cur_c       = hdr_b;
+      for (uint32_t j = 0u; j < req.num_sub; ++j) {
+        uint32_t const cl = h_multi_sub_lens[req.hdr_slot_off + j];
+        CUDF_EXPECTS(cl > 0u && cl <= req.comp_total - cur_c,
+                     "lshf::assemble_and_decode: invalid multi-chunk LZ4 sub-chunk length");
+        size_t const u_off = static_cast<size_t>(j) * kLz4SubChunkBytes;
+        size_t const u_sz  = std::min(kLz4SubChunkBytes, req.uncomp_bytes - u_off);
+        h_lz4_ip.push_back(d_data + req.src_off + cur_c);
+        h_lz4_is.push_back(cl);
+        h_lz4_op.push_back(req.dst_ptr + u_off);
+        h_lz4_os.push_back(u_sz);
+        lz4_max_ub = std::max(lz4_max_ub, u_sz);
+        lz4_tot_ub += u_sz;
+        cur_c += cl;
+      }
+      CUDF_EXPECTS(cur_c == req.comp_total,
+                   "lshf::assemble_and_decode: multi-chunk LZ4 sub-chunk lengths do not sum to "
+                   "payload size");
     }
   }
 

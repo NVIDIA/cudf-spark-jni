@@ -57,8 +57,11 @@ namespace spark_rapids_jni::lshf::detail {
 //   - DICT_BITPACK (2): STRING only. DictPayloadHeader + dict_offsets + dict_chars + FOR256 codes.
 //                       extra == dict_size.
 //   - RAW_STRING (3):   STRING only. int32 offsets[num_rows + 1] + chars[extra].
-//   - NVCOMP_LZ4 (4):   DECIMAL128/FLOAT32/FLOAT64. nvCOMP LZ4 stream, extra == payload_size.
-//   - STRING_LZ4 (5):   STRING only. int32 offsets[num_rows + 1] + LZ4 stream of extra bytes.
+//   - NVCOMP_LZ4 (4):   DECIMAL128/FLOAT32/FLOAT64. If uncomp_bytes <= 64 KiB: raw nvCOMP LZ4
+//                       stream. If uncomp_bytes > 64 KiB: uint32 comp_lens[k] (k = ceil(ub/64KiB))
+//                       followed by k concatenated 64 KiB LZ4 sub-chunks. extra == payload_size.
+//   - STRING_LZ4 (5):   STRING only. int32 offsets[num_rows + 1] + LZ4 stream of extra bytes
+//                       (same single/multi-64 KiB sub-chunk rule using ub = offsets[num_rows]).
 //   - FLOAT_ALP (6):    FLOAT32/FLOAT64. FOR256 of llround(x * 10^extra), extra in [0, 4].
 //
 // Validity mask: has_nulls == 0 -> null_offset == 0, null_size == 0;
@@ -72,8 +75,15 @@ constexpr uint32_t kMaxDictBytes   = 20480u;
 constexpr uint32_t kProbeMaxDist   = 512u;
 constexpr uint32_t kProbeSlots     = 1024u;
 constexpr size_t kMinLz4ChunkBytes = 256u;
-constexpr size_t kMaxLz4ChunkBytes = 16u << 20;  // 16 MiB nvCOMP LZ4 limit
+constexpr size_t kLz4SubChunkBytes = 65536u;  // 64 KiB sub-chunks for parallel GPU nvCOMP LZ4
 constexpr size_t kMinLz4TotalBytes = 65536u;
+
+struct Lz4ScatterTask {
+  uint64_t src_off;
+  uint64_t dst_off;
+  uint32_t size;
+  uint32_t from_hdr;  // 0 = copy from d_all_lz4_comp, 1 = copy from d_lz4_hdr_slab
+};
 
 __host__ __device__ constexpr uint64_t align8(uint64_t v) noexcept { return (v + 7ULL) & ~7ULL; }
 

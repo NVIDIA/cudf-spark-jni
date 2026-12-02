@@ -188,8 +188,9 @@ lshf_split_result split_and_encode(cudf::table_view const& table,
     std::vector<int32_t> h_str_part_chars;
     std::vector<int32_t> h_str_part_starts;
 
-    std::vector<uint64_t> h_lz4_src_offs;
     std::vector<uint64_t> h_lz4_comp_szs;
+    std::vector<uint32_t> h_lz4_first_sub;
+    std::vector<uint32_t> h_lz4_num_sub;
 
     std::vector<uint64_t> part_payload_sz;
     std::vector<uint32_t> part_null_sz;
@@ -402,8 +403,10 @@ lshf_split_result split_and_encode(cudf::table_view const& table,
     }
   }
 
-  // Stage 2: Select encodings (ALP full verification, dictionary encode, batched nvCOMP LZ4).
+  // Stage 2: Select encodings (ALP full verification, dictionary encode, batched 64 KiB LZ4).
   rmm::device_buffer d_all_lz4_comp(0u, stream, temp_mr);
+  std::vector<uint64_t> h_lz4_out_offs;
+  std::vector<size_t> h_lz4_os;
   {
     struct AlpRun {
       uint32_t col;
@@ -500,15 +503,16 @@ lshf_split_result split_and_encode(cudf::table_view const& table,
       }
     }
 
-    struct Lz4Job {
+    struct Lz4PartGroup {
       uint32_t c;
       size_t p;
+      uint32_t first_job;
+      uint32_t num_sub;
+      size_t raw_bytes;
     };
-    std::vector<Lz4Job> lz4_jobs;
+    std::vector<Lz4PartGroup> lz4_groups;
     std::vector<void const*> h_lz4_in_ptrs;
     std::vector<size_t> h_lz4_in_szs;
-    std::vector<uint64_t> h_lz4_out_offs;
-    std::vector<size_t> h_lz4_os;
     std::vector<nvcompStatus_t> h_lz4_st;
     rmm::device_uvector<void const*> d_lz4_ip(0, stream, temp_mr);
     rmm::device_uvector<size_t> d_lz4_is(0, stream, temp_mr);
@@ -520,6 +524,20 @@ lshf_split_result split_and_encode(cudf::table_view const& table,
 
     size_t max_chunk_b = 0u;
     size_t total_raw_b = 0u;
+    auto push_lz4_part = [&](uint32_t c, size_t p, uint8_t const* base_ptr, size_t rb) {
+      uint32_t const first_job = static_cast<uint32_t>(h_lz4_in_ptrs.size());
+      uint32_t n_sub           = 0u;
+      for (size_t off = 0u; off < rb; off += kLz4SubChunkBytes) {
+        size_t const sub_sz = std::min(kLz4SubChunkBytes, rb - off);
+        h_lz4_in_ptrs.push_back(base_ptr + off);
+        h_lz4_in_szs.push_back(sub_sz);
+        max_chunk_b = std::max(max_chunk_b, sub_sz);
+        ++n_sub;
+      }
+      lz4_groups.push_back({c, p, first_job, n_sub, rb});
+      total_raw_b += rb;
+    };
+
     for (uint32_t c = 0; c < ncols; ++c) {
       ColWork const& w      = works[c];
       bool const is_str_lz4 = (w.enc == ShufEnc::RAW_STRING && !w.h_str_part_chars.empty());
@@ -529,15 +547,11 @@ lshf_split_result split_and_encode(cudf::table_view const& table,
       auto const cv = table.column(static_cast<cudf::size_type>(c));
       if (is_str_lz4) {
         cudf::strings_column_view const scv(cv);
-        char const* ch_base = scv.chars_begin(stream);
+        auto const* ch_base = reinterpret_cast<uint8_t const*>(scv.chars_begin(stream));
         for (size_t p = 0; p < n_parts; ++p) {
           size_t const rb = static_cast<size_t>(w.h_str_part_chars[p]);
-          if (h_part_len[p] > 0u && rb >= kMinLz4ChunkBytes && rb <= kMaxLz4ChunkBytes) {
-            lz4_jobs.push_back({c, p});
-            h_lz4_in_ptrs.push_back(ch_base + w.h_str_part_starts[p]);
-            h_lz4_in_szs.push_back(rb);
-            max_chunk_b = std::max(max_chunk_b, rb);
-            total_raw_b += rb;
+          if (h_part_len[p] > 0u && rb >= kMinLz4ChunkBytes) {
+            push_lz4_part(c, p, ch_base + w.h_str_part_starts[p], rb);
           }
         }
       } else {
@@ -545,19 +559,15 @@ lshf_split_result split_and_encode(cudf::table_view const& table,
           static_cast<uint8_t const*>(cv.head()) + static_cast<size_t>(cv.offset()) * w.elem_size;
         for (size_t p = 0; p < n_parts; ++p) {
           size_t const rb = static_cast<size_t>(h_part_len[p]) * w.elem_size;
-          if (rb >= kMinLz4ChunkBytes && rb <= kMaxLz4ChunkBytes) {
-            lz4_jobs.push_back({c, p});
-            h_lz4_in_ptrs.push_back(col_base + static_cast<size_t>(h_part_start[p]) * w.elem_size);
-            h_lz4_in_szs.push_back(rb);
-            max_chunk_b = std::max(max_chunk_b, rb);
-            total_raw_b += rb;
+          if (rb >= kMinLz4ChunkBytes) {
+            push_lz4_part(c, p, col_base + static_cast<size_t>(h_part_start[p]) * w.elem_size, rb);
           }
         }
       }
     }
 
-    if (!lz4_jobs.empty() && total_raw_b >= kMinLz4TotalBytes && max_chunk_b <= kMaxLz4ChunkBytes) {
-      size_t const bn                           = lz4_jobs.size();
+    if (!h_lz4_in_ptrs.empty() && total_raw_b >= kMinLz4TotalBytes) {
+      size_t const bn                           = h_lz4_in_ptrs.size();
       nvcompBatchedLZ4CompressOpts_t const opts = nvcompBatchedLZ4CompressDefaultOpts;
       size_t temp_b                             = 0u;
       bool sizes_ok =
@@ -649,34 +659,51 @@ lshf_split_result split_and_encode(cudf::table_view const& table,
     bool any_lz4_kept = false;
     if (launched_lz4) {
       std::vector<size_t> col_raw(ncols, 0u), col_comp(ncols, 0u);
-      for (size_t i = 0; i < lz4_jobs.size(); ++i) {
-        if (h_lz4_st[i] != nvcompSuccess) { h_lz4_os[i] = h_lz4_in_szs[i]; }
-        col_raw[lz4_jobs[i].c] += h_lz4_in_szs[i];
-        col_comp[lz4_jobs[i].c] += std::min(h_lz4_os[i], h_lz4_in_szs[i]);
+      std::vector<size_t> grp_comp_sz(lz4_groups.size(), 0u);
+      for (size_t g = 0; g < lz4_groups.size(); ++g) {
+        auto const& grp = lz4_groups[g];
+        bool ok         = true;
+        size_t sum_c =
+          (grp.num_sub > 1u) ? (static_cast<size_t>(grp.num_sub) * sizeof(uint32_t)) : 0u;
+        for (uint32_t k = 0u; k < grp.num_sub; ++k) {
+          size_t const ji = grp.first_job + k;
+          if (h_lz4_st[ji] != nvcompSuccess || h_lz4_os[ji] == 0u ||
+              h_lz4_os[ji] > static_cast<size_t>(UINT32_MAX)) {
+            ok = false;
+            break;
+          }
+          sum_c += h_lz4_os[ji];
+        }
+        col_raw[grp.c] += grp.raw_bytes;
+        if (ok && sum_c < grp.raw_bytes) {
+          grp_comp_sz[g] = sum_c;
+          col_comp[grp.c] += sum_c;
+        } else {
+          col_comp[grp.c] += grp.raw_bytes;
+        }
       }
       for (uint32_t c = 0; c < ncols; ++c) {
         if (col_raw[c] > 0u && col_comp[c] * 100u < col_raw[c] * 85u) {
           works[c].enc =
             (works[c].enc == ShufEnc::RAW_STRING) ? ShufEnc::STRING_LZ4 : ShufEnc::NVCOMP_LZ4;
-          works[c].h_lz4_src_offs.assign(n_parts, 0u);
           works[c].h_lz4_comp_szs.assign(n_parts, 0u);
+          works[c].h_lz4_first_sub.assign(n_parts, 0u);
+          works[c].h_lz4_num_sub.assign(n_parts, 0u);
           any_lz4_kept = true;
         }
       }
-      for (size_t i = 0; i < lz4_jobs.size(); ++i) {
-        ColWork& w = works[lz4_jobs[i].c];
-        if (h_lz4_st[i] != nvcompSuccess || h_lz4_os[i] >= h_lz4_in_szs[i]) { continue; }
-        size_t const p = lz4_jobs[i].p;
-        if (w.enc == ShufEnc::NVCOMP_LZ4) {
-          w.h_lz4_src_offs[p]  = h_lz4_out_offs[i];
-          w.h_lz4_comp_szs[p]  = h_lz4_os[i];
-          w.part_payload_sz[p] = h_lz4_os[i];
-        } else if (w.enc == ShufEnc::STRING_LZ4) {
-          w.h_lz4_src_offs[p] = h_lz4_out_offs[i];
-          w.h_lz4_comp_szs[p] = h_lz4_os[i];
-          w.part_payload_sz[p] =
-            static_cast<size_t>(h_part_len[p] + 1u) * sizeof(int32_t) + h_lz4_os[i];
-        }
+      for (size_t g = 0; g < lz4_groups.size(); ++g) {
+        if (grp_comp_sz[g] == 0u) { continue; }
+        auto const& grp = lz4_groups[g];
+        ColWork& w      = works[grp.c];
+        if (w.enc != ShufEnc::NVCOMP_LZ4 && w.enc != ShufEnc::STRING_LZ4) { continue; }
+        w.h_lz4_comp_szs[grp.p]  = grp_comp_sz[g];
+        w.h_lz4_first_sub[grp.p] = grp.first_job;
+        w.h_lz4_num_sub[grp.p]   = grp.num_sub;
+        w.part_payload_sz[grp.p] =
+          (w.enc == ShufEnc::STRING_LZ4)
+            ? (static_cast<size_t>(h_part_len[grp.p] + 1u) * sizeof(int32_t) + grp_comp_sz[g])
+            : grp_comp_sz[g];
       }
     }
     if (!any_lz4_kept) { d_all_lz4_comp = rmm::device_buffer(0u, stream, temp_mr); }
@@ -774,9 +801,11 @@ lshf_split_result split_and_encode(cudf::table_view const& table,
 
   size_t const null_slab_base = static_cast<size_t>(ncols) * n_parts;
   std::vector<uint64_t> h_offset_slab(2u * null_slab_base, 0u);
-  std::vector<size_t> dict_code_off(ncols, 0u), lz4_src_off(ncols, 0u), lz4_sz_off(ncols, 0u);
+  std::vector<size_t> dict_code_off(ncols, 0u), lz4_sz_off(ncols, 0u);
   std::vector<uint8_t> h_dict_slab;
   std::vector<size_t> dict_blob_off(ncols, 0u);
+  std::vector<Lz4ScatterTask> h_lz4_scatter;
+  std::vector<uint32_t> h_lz4_hdr_u32;
 
   for (uint32_t c = 0; c < ncols; ++c) {
     std::memcpy(h_offset_slab.data() + static_cast<size_t>(c) * n_parts,
@@ -797,17 +826,50 @@ lshf_split_result split_and_encode(cudf::table_view const& table,
           (h_part_len[p] > 0u) ? (col_dst_pay[c][p] + works[c].h_dict_blob.size()) : 0ULL);
       }
     } else if (works[c].enc == ShufEnc::NVCOMP_LZ4 || works[c].enc == ShufEnc::STRING_LZ4) {
-      lz4_src_off[c] = h_offset_slab.size();
-      h_offset_slab.insert(
-        h_offset_slab.end(), works[c].h_lz4_src_offs.begin(), works[c].h_lz4_src_offs.end());
       lz4_sz_off[c] = h_offset_slab.size();
       h_offset_slab.insert(
         h_offset_slab.end(), works[c].h_lz4_comp_szs.begin(), works[c].h_lz4_comp_szs.end());
+      for (size_t p = 0; p < n_parts; ++p) {
+        if (works[c].h_lz4_comp_szs[p] == 0u) { continue; }
+        uint64_t dst_cur =
+          col_dst_pay[c][p] + ((works[c].enc == ShufEnc::STRING_LZ4)
+                                 ? (static_cast<uint64_t>(h_part_len[p] + 1u) * sizeof(int32_t))
+                                 : 0ULL);
+        uint32_t const first_sub = works[c].h_lz4_first_sub[p];
+        uint32_t const n_sub     = works[c].h_lz4_num_sub[p];
+        if (n_sub > 1u) {
+          uint64_t const hdr_src_off =
+            static_cast<uint64_t>(h_lz4_hdr_u32.size()) * sizeof(uint32_t);
+          for (uint32_t k = 0u; k < n_sub; ++k) {
+            h_lz4_hdr_u32.push_back(static_cast<uint32_t>(h_lz4_os[first_sub + k]));
+          }
+          uint32_t const hdr_bytes = n_sub * sizeof(uint32_t);
+          h_lz4_scatter.push_back({hdr_src_off, dst_cur, hdr_bytes, 1u});
+          dst_cur += hdr_bytes;
+        }
+        for (uint32_t k = 0u; k < n_sub; ++k) {
+          size_t const ji   = first_sub + k;
+          uint32_t const sz = static_cast<uint32_t>(h_lz4_os[ji]);
+          h_lz4_scatter.push_back({h_lz4_out_offs[ji], dst_cur, sz, 0u});
+          dst_cur += sz;
+        }
+      }
     }
   }
   auto d_offset_slab = to_device_async(h_offset_slab, stream, temp_mr);
   rmm::device_buffer d_dict_slab(h_dict_slab.size(), stream, temp_mr);
   copy_async(d_dict_slab.data(), h_dict_slab.data(), h_dict_slab.size(), stream);
+  auto d_lz4_scatter = to_device_async(h_lz4_scatter, stream, temp_mr);
+  auto d_lz4_hdr_u32 = to_device_async(h_lz4_hdr_u32, stream, temp_mr);
+
+  if (!h_lz4_scatter.empty()) {
+    scatter_lz4_tasks_kernel<<<static_cast<uint32_t>(h_lz4_scatter.size()), 256, 0, stream.get()>>>(
+      static_cast<uint8_t const*>(d_all_lz4_comp.data()),
+      reinterpret_cast<uint8_t const*>(d_lz4_hdr_u32.data()),
+      d_base,
+      d_lz4_scatter.data(),
+      static_cast<uint32_t>(h_lz4_scatter.size()));
+  }
 
   auto launch_pack_direct =
     [&]<typename T>(
@@ -829,7 +891,12 @@ lshf_split_result split_and_encode(cudf::table_view const& table,
                                                d_base);
     };
 
-  dim3 const sc_grid(static_cast<uint32_t>(n_parts), (n_parts < 64u) ? 256u : 1u);
+  uint32_t const avg_part_rows =
+    (nrows + static_cast<uint32_t>(n_parts) - 1u) / static_cast<uint32_t>(n_parts);
+  uint32_t const max_y_sc = std::max<uint32_t>(1u, 4096u / static_cast<uint32_t>(n_parts));
+  uint32_t const y_sc     = std::clamp<uint32_t>((avg_part_rows + 255u) / 256u, 1u, max_y_sc);
+  dim3 const sc_grid(static_cast<uint32_t>(n_parts), y_sc);
+
   for (uint32_t c = 0; c < ncols; ++c) {
     ColWork const& w          = works[c];
     auto const cv             = table.column(static_cast<cudf::size_type>(c));
@@ -857,12 +924,10 @@ lshf_split_result split_and_encode(cudf::table_view const& table,
                                                       d_offset_slab.data() + dict_code_off[c]);
     } else if (w.enc == ShufEnc::NVCOMP_LZ4 || w.enc == ShufEnc::RAW_FIXED) {
       bool const is_lz4 = (w.enc == ShufEnc::NVCOMP_LZ4);
-      scatter_fixed_or_lz4_kernel<<<sc_grid, 256, 0, stream.get()>>>(
-        is_lz4 ? static_cast<uint8_t const*>(d_all_lz4_comp.data()) : nullptr,
+      scatter_fixed_raw_kernel<<<sc_grid, 256, 0, stream.get()>>>(
         static_cast<uint8_t const*>(cv.head()) + static_cast<size_t>(cv.offset()) * w.elem_size,
         d_base,
         d_col_dst,
-        is_lz4 ? (d_offset_slab.data() + lz4_src_off[c]) : nullptr,
         is_lz4 ? (d_offset_slab.data() + lz4_sz_off[c]) : nullptr,
         d_part_start,
         d_part_len,
@@ -873,12 +938,10 @@ lshf_split_result split_and_encode(cudf::table_view const& table,
       cudf::strings_column_view const scv(cv);
       scatter_string_kernel<<<sc_grid, 256, 0, stream.get()>>>(
         scv.offsets().data<int32_t>(),
-        is_lz4 ? static_cast<uint8_t const*>(d_all_lz4_comp.data()) : nullptr,
         scv.chars_begin(stream),
         static_cast<uint32_t>(cv.offset()),
         d_base,
         d_col_dst,
-        is_lz4 ? (d_offset_slab.data() + lz4_src_off[c]) : nullptr,
         is_lz4 ? (d_offset_slab.data() + lz4_sz_off[c]) : nullptr,
         d_part_start,
         d_part_len,

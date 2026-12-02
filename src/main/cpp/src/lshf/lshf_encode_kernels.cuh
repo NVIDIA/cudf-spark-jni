@@ -330,58 +330,77 @@ __global__ void scatter_dict_blob_kernel(uint8_t const* __restrict__ d_blob,
   }
 }
 
-// Unified fixed-width / NVCOMP_LZ4 partition scatter kernel.
-__global__ void scatter_fixed_or_lz4_kernel(uint8_t const* __restrict__ comp_base,
-                                            uint8_t const* __restrict__ raw_base,
-                                            uint8_t* __restrict__ d_out,
-                                            uint64_t const* __restrict__ dst_payload_offs,
-                                            uint64_t const* __restrict__ lz4_src_offs,
-                                            uint64_t const* __restrict__ lz4_comp_szs,
-                                            uint32_t const* __restrict__ part_row_start,
-                                            uint32_t const* __restrict__ part_row_len,
-                                            uint32_t elem_size,
-                                            uint32_t num_parts)
+// Copies compressed 64 KiB LZ4 sub-chunks and multi-chunk headers directly into final output.
+__global__ void scatter_lz4_tasks_kernel(uint8_t const* __restrict__ comp_base,
+                                         uint8_t const* __restrict__ hdr_base,
+                                         uint8_t* __restrict__ d_out,
+                                         Lz4ScatterTask const* __restrict__ tasks,
+                                         uint32_t num_tasks)
 {
-  uint32_t const p = blockIdx.x;
-  if (p >= num_parts || part_row_len[p] == 0u) { return; }
-  uint64_t const csz    = (lz4_comp_szs != nullptr) ? lz4_comp_szs[p] : 0ULL;
-  uint8_t* d            = d_out + dst_payload_offs[p];
-  uint32_t const tid    = blockIdx.y * blockDim.x + threadIdx.x;
-  uint32_t const stride = gridDim.y * blockDim.x;
-  if (csz > 0ULL) {
-    uint8_t const* s = comp_base + lz4_src_offs[p];
-    for (uint64_t i = tid; i < csz; i += stride) {
+  uint32_t const idx = blockIdx.x;
+  if (idx >= num_tasks) { return; }
+  Lz4ScatterTask const tk = tasks[idx];
+  uint8_t const* s        = (tk.from_hdr ? hdr_base : comp_base) + tk.src_off;
+  uint8_t* d              = d_out + tk.dst_off;
+  uint32_t const nb       = tk.size;
+  if (((reinterpret_cast<uintptr_t>(s) | reinterpret_cast<uintptr_t>(d)) & 3u) == 0u) {
+    uint32_t const n4 = nb >> 2;
+    auto const* s4    = reinterpret_cast<uint32_t const*>(s);
+    auto* d4          = reinterpret_cast<uint32_t*>(d);
+    for (uint32_t i = threadIdx.x; i < n4; i += blockDim.x) {
+      d4[i] = s4[i];
+    }
+    for (uint32_t i = (n4 << 2) + threadIdx.x; i < nb; i += blockDim.x) {
       d[i] = s[i];
     }
   } else {
-    size_t const nb  = static_cast<size_t>(part_row_len[p]) * elem_size;
-    uint8_t const* s = raw_base + static_cast<size_t>(part_row_start[p]) * elem_size;
-    if (((reinterpret_cast<uintptr_t>(s) | reinterpret_cast<uintptr_t>(d)) & 3u) == 0u) {
-      size_t const n4 = nb >> 2;
-      auto const* s4  = reinterpret_cast<uint32_t const*>(s);
-      auto* d4        = reinterpret_cast<uint32_t*>(d);
-      for (size_t i = tid; i < n4; i += stride) {
-        d4[i] = s4[i];
-      }
-      for (size_t i = (n4 << 2) + tid; i < nb; i += stride) {
-        d[i] = s[i];
-      }
-    } else {
-      for (size_t i = tid; i < nb; i += stride) {
-        d[i] = s[i];
-      }
+    for (uint32_t i = threadIdx.x; i < nb; i += blockDim.x) {
+      d[i] = s[i];
     }
   }
 }
 
-// Unified RAW_STRING / STRING_LZ4 partition scatter kernel.
+// Scatters raw fixed-width partition bytes (skipping partitions encoded via LZ4).
+__global__ void scatter_fixed_raw_kernel(uint8_t const* __restrict__ raw_base,
+                                         uint8_t* __restrict__ d_out,
+                                         uint64_t const* __restrict__ dst_payload_offs,
+                                         uint64_t const* __restrict__ lz4_comp_szs,
+                                         uint32_t const* __restrict__ part_row_start,
+                                         uint32_t const* __restrict__ part_row_len,
+                                         uint32_t elem_size,
+                                         uint32_t num_parts)
+{
+  uint32_t const p = blockIdx.x;
+  if (p >= num_parts || part_row_len[p] == 0u) { return; }
+  if (lz4_comp_szs != nullptr && lz4_comp_szs[p] > 0ULL) { return; }
+  uint8_t* d            = d_out + dst_payload_offs[p];
+  size_t const nb       = static_cast<size_t>(part_row_len[p]) * elem_size;
+  uint8_t const* s      = raw_base + static_cast<size_t>(part_row_start[p]) * elem_size;
+  uint32_t const tid    = blockIdx.y * blockDim.x + threadIdx.x;
+  uint32_t const stride = gridDim.y * blockDim.x;
+  if (((reinterpret_cast<uintptr_t>(s) | reinterpret_cast<uintptr_t>(d)) & 3u) == 0u) {
+    size_t const n4 = nb >> 2;
+    auto const* s4  = reinterpret_cast<uint32_t const*>(s);
+    auto* d4        = reinterpret_cast<uint32_t*>(d);
+    for (size_t i = tid; i < n4; i += stride) {
+      d4[i] = s4[i];
+    }
+    for (size_t i = (n4 << 2) + tid; i < nb; i += stride) {
+      d[i] = s[i];
+    }
+  } else {
+    for (size_t i = tid; i < nb; i += stride) {
+      d[i] = s[i];
+    }
+  }
+}
+
+// Scatters normalized string offsets and (for non-LZ4 partitions) raw string characters.
 __global__ void scatter_string_kernel(int32_t const* __restrict__ in_offs,
-                                      uint8_t const* __restrict__ comp_base,
                                       char const* __restrict__ raw_chars,
                                       uint32_t src_col_off,
                                       uint8_t* __restrict__ d_out,
                                       uint64_t const* __restrict__ dst_payload_offs,
-                                      uint64_t const* __restrict__ lz4_src_offs,
                                       uint64_t const* __restrict__ lz4_comp_szs,
                                       uint32_t const* __restrict__ part_row_start,
                                       uint32_t const* __restrict__ part_row_len,
@@ -398,18 +417,11 @@ __global__ void scatter_string_kernel(int32_t const* __restrict__ in_offs,
   for (uint32_t i = tid; i <= len; i += stride) {
     st_u32_u(dst + static_cast<size_t>(i) * 4u, static_cast<uint32_t>(in_offs[r0 + i] - base));
   }
+  if (lz4_comp_szs != nullptr && lz4_comp_szs[p] > 0ULL) { return; }
   uint8_t* ch_dst    = dst + static_cast<size_t>(len + 1u) * sizeof(int32_t);
-  uint64_t const csz = (lz4_comp_szs != nullptr) ? lz4_comp_szs[p] : 0ULL;
-  if (csz > 0ULL) {
-    uint8_t const* s = comp_base + lz4_src_offs[p];
-    for (uint64_t i = tid; i < csz; i += stride) {
-      ch_dst[i] = s[i];
-    }
-  } else {
-    uint32_t const nch = static_cast<uint32_t>(in_offs[r0 + len] - base);
-    for (uint32_t i = tid; i < nch; i += stride) {
-      ch_dst[i] = static_cast<uint8_t>(raw_chars[base + i]);
-    }
+  uint32_t const nch = static_cast<uint32_t>(in_offs[r0 + len] - base);
+  for (uint32_t i = tid; i < nch; i += stride) {
+    ch_dst[i] = static_cast<uint8_t>(raw_chars[base + i]);
   }
 }
 

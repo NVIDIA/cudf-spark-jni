@@ -696,6 +696,41 @@ TEST_F(LshfShuffleTest, CoalescedStringOverflowThrowsStdOverflowError)
                std::overflow_error);
 }
 
+TEST_F(LshfShuffleTest, MultiChunkLz4RoundtripAndCorruptSubChunkRejected)
+{
+  // Single partition > 256 KiB exercises 64 KiB multi-chunk NVCOMP_LZ4 and STRING_LZ4 on both
+  // KLSH (host-mirrored) and UCX (device-only) decode paths.
+  constexpr int N = 20000;
+  std::vector<__int128_t> dec128(N);
+  std::vector<std::string> strs(N);
+  for (int i = 0; i < N; ++i) {
+    dec128[i] = static_cast<__int128_t>(i % 256) * 100;
+    strs[i]   = "multi_chunk_lz4_compressible_payload_entry_" + std::to_string(i) + "_suffix";
+  }
+  cudf::test::fixed_point_column_wrapper<__int128_t> c_d128(
+    dec128.begin(), dec128.end(), numeric::scale_type{-2});
+  cudf::test::strings_column_wrapper c_str(strs.begin(), strs.end());
+  cudf::table_view tv({c_d128, c_str});
+  verify_roundtrip(tv, tv, {});
+
+  // Mutate a sub-chunk length header in the >64 KiB DECIMAL128 partition and verify rejection.
+  auto enc = split_and_encode(tv, {}, false);
+  int64_t h_offs[2];
+  CUDF_CUDA_TRY(cudaMemcpy(h_offs, enc.offsets.data(), sizeof(h_offs), cudaMemcpyDefault));
+  std::vector<uint8_t> frame(static_cast<size_t>(h_offs[1]));
+  CUDF_CUDA_TRY(cudaMemcpy(frame.data(), enc.data->data(), frame.size(), cudaMemcpyDefault));
+  auto const* metas = reinterpret_cast<ShufColMeta const*>(frame.data() + sizeof(LshfHeader));
+  ASSERT_EQ(metas[0].encoding, static_cast<uint8_t>(ShufEnc::NVCOMP_LZ4));
+  ASSERT_EQ(metas[1].encoding, static_cast<uint8_t>(ShufEnc::STRING_LZ4));
+  auto* sub0_len = reinterpret_cast<uint32_t*>(frame.data() + metas[0].payload_offset);
+  *sub0_len += 1u;  // Breaks sum(sub_lens) == payload_size - k * 4
+  rmm::device_buffer d_bad(frame.data(), frame.size(), cudf::get_default_stream());
+  EXPECT_THROW(
+    decode_device_buffers(
+      {static_cast<uint8_t const*>(d_bad.data())}, {d_bad.size()}, extract_wire_dtypes(tv)),
+    cudf::logic_error);
+}
+
 TEST_F(LshfShuffleTest, EmptyTableRoundtrip)
 {
   cudf::test::fixed_width_column_wrapper<int32_t> empty_i32{};
