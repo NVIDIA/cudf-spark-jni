@@ -313,6 +313,60 @@ public class CastStringsTest {
     }
   }
 
+  // Regression test for https://github.com/NVIDIA/cudf-spark/issues/16892.
+  @Test
+  void castToFloatAnsiThrowsForEveryWarpRowAndReportsEarliest() {
+    int numRows = 24; // 3 blocks of 8 warps (rows) per block
+    for (DType outputType : new DType[] {DType.FLOAT32, DType.FLOAT64}) {
+      for (int badRow = 0; badRow < numRows; badRow++) {
+        String[] rows = new String[numRows];
+        for (int i = 0; i < numRows; i++) {
+          rows[i] = (i == badRow) ? "bad_" + i : i + ".5";
+        }
+        try (ColumnVector in = ColumnVector.fromStrings(rows)) {
+          CastException ex = Assertions.assertThrows(CastException.class, () -> {
+            try (ColumnVector ignored = CastStrings.toFloat(in, true, outputType)) {
+              // ANSI cast must fail regardless of warp/block position.
+            }
+          }, "badRow=" + badRow + " type=" + outputType);
+          assertEquals(badRow, ex.getRowWithError(), "type=" + outputType);
+          assertEquals("bad_" + badRow, ex.getStringWithError());
+        }
+      }
+
+      // Multiple invalid rows across warps/blocks must report the earliest failing row.
+      String[] multiBad = new String[numRows];
+      for (int i = 0; i < numRows; i++) {
+        multiBad[i] = i + ".25";
+      }
+      multiBad[1] = "bad_1";
+      multiBad[7] = "+nAn";
+      multiBad[8] = "abc";
+      multiBad[15] = ".";
+      try (ColumnVector in = ColumnVector.fromStrings(multiBad)) {
+        CastException ex = Assertions.assertThrows(CastException.class, () -> {
+          try (ColumnVector ignored = CastStrings.toFloat(in, true, outputType)) {
+            // Expected to throw on row 1, not row 8.
+          }
+        }, "multiBad type=" + outputType);
+        assertEquals(1, ex.getRowWithError());
+        assertEquals("bad_1", ex.getStringWithError());
+      }
+
+      // Sliced input must report the slice-relative failing row.
+      try (ColumnVector full = ColumnVector.fromStrings("outside_bad", "1.0", "bad_slice", "2.0");
+           ColumnVector sliced = full.subVector(1, 4)) {
+        CastException ex = Assertions.assertThrows(CastException.class, () -> {
+          try (ColumnVector ignored = CastStrings.toFloat(sliced, true, outputType)) {
+            // Expected to throw on slice-relative row 1.
+          }
+        }, "sliced type=" + outputType);
+        assertEquals(1, ex.getRowWithError());
+        assertEquals("bad_slice", ex.getStringWithError());
+      }
+    }
+  }
+
   // Regression test for https://github.com/NVIDIA/cudf-spark/issues/10773.
   // Inputs whose decimal mantissa exceeds 2^53 used to lose 1 ULP because the
   // kernel cast the uint64 digits to double *before* applying the exp10 factor.
