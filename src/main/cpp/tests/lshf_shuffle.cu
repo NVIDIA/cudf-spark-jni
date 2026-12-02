@@ -22,10 +22,11 @@
 #include <cudf_test/column_wrapper.hpp>
 #include <cudf_test/table_utilities.hpp>
 
+#include <cudf/column/column_factories.hpp>
 #include <cudf/copying.hpp>
-#include <cudf/dictionary/dictionary_factories.hpp>
 #include <cudf/dictionary/encode.hpp>
 #include <cudf/null_mask.hpp>
+#include <cudf/scalar/scalar.hpp>
 #include <cudf/strings/strings_column_view.hpp>
 #include <cudf/table/table.hpp>
 #include <cudf/utilities/default_stream.hpp>
@@ -402,11 +403,9 @@ TEST_F(LshfShuffleTest, StringDictLz4AndNonEmptyNullPhysicalPreservation)
   cudf::test::strings_column_wrapper c_high_clean(
     high_card.begin(), high_card.end(), high_valid.begin());
   cudf::test::strings_column_wrapper c_empty(empty_strs.begin(), empty_strs.end());
-  auto c_dict = cudf::dictionary::encode(c_low);
 
-  cudf::table_view input({c_low, c_high_clean, c_empty, c_dict->view()});
-  cudf::table_view expected({c_low, c_high_clean, c_empty, c_low});
-  verify_roundtrip(input, expected, {13, 1021, 2777});
+  cudf::table_view input({c_low, c_high_clean, c_empty});
+  verify_roundtrip(input, input, {13, 1021, 2777});
 
   // Attach a null mask onto non-null compressible strings WITHOUT stripping underlying chars,
   // assert STRING_LZ4 was selected, and directly observe physical null-row offset delta & adjacent
@@ -520,13 +519,19 @@ TEST_F(LshfShuffleTest, SkewedPartitionsAndSlicedInput)
   verify_roundtrip(sliced, sliced, splits);
 }
 
-TEST_F(LshfShuffleTest, IntegerKeyDictionaryRejected)
+TEST_F(LshfShuffleTest, DictionaryInputRejected)
 {
   cudf::test::fixed_width_column_wrapper<int32_t> ints({1, 2, 1, 3, 2});
   auto int_dict = cudf::dictionary::encode(ints);
   EXPECT_FALSE(is_column_supported(int_dict->view()));
   EXPECT_FALSE(is_table_supported(cudf::table_view({int_dict->view()})));
   EXPECT_THROW(split_and_encode(cudf::table_view({int_dict->view()}), {}, false),
+               cudf::logic_error);
+
+  cudf::test::strings_column_wrapper strs({"a", "b", "a"});
+  auto str_dict = cudf::dictionary::encode(strs);
+  EXPECT_FALSE(is_column_supported(str_dict->view()));
+  EXPECT_THROW(split_and_encode(cudf::table_view({str_dict->view()}), {}, false),
                cudf::logic_error);
 }
 
@@ -676,12 +681,10 @@ TEST_F(LshfShuffleTest, CoalescedStringOverflowThrowsStdOverflowError)
   // 2,147,483,648 chars (> INT32_MAX) and must throw std::overflow_error (not cudf::logic_error).
   constexpr int N = 1 << 20;
   std::string const one_kib(1024u, 'A');
-  cudf::test::strings_column_wrapper keys({one_kib});
-  std::vector<int32_t> idx(N, 0);
-  cudf::test::fixed_width_column_wrapper<int32_t> indices(idx.begin(), idx.end());
-  auto dict_col = cudf::make_dictionary_column(keys, indices);
+  cudf::string_scalar const scalar(one_kib);
+  auto str_col = cudf::make_column_from_scalar(scalar, N);
 
-  auto enc = split_and_encode(cudf::table_view({dict_col->view()}), {}, false);
+  auto enc = split_and_encode(cudf::table_view({str_col->view()}), {}, false);
   int64_t h_offs[2];
   CUDF_CUDA_TRY(cudaMemcpy(h_offs, enc.offsets.data(), sizeof(h_offs), cudaMemcpyDefault));
   size_t const frame_len = static_cast<size_t>(h_offs[1]);

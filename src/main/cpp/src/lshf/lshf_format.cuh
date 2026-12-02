@@ -19,10 +19,16 @@
 #include "lshf_shuffle.hpp"
 
 #include <cudf/types.hpp>
+#include <cudf/utilities/error.hpp>
+#include <cudf/utilities/traits.hpp>
+
+#include <rmm/device_uvector.hpp>
+
+#include <cuda_runtime_api.h>
 
 #include <cstddef>
 #include <cstdint>
-#include <type_traits>
+#include <vector>
 
 namespace spark_rapids_jni::lshf::detail {
 
@@ -38,58 +44,26 @@ namespace spark_rapids_jni::lshf::detail {
 //   - Unframed mode (include_kudo_header = false, UCX):
 //       Each non-empty partition starts directly at LshfHeader (8B-aligned).
 //
-// Inner LSHF v1 frame (all fields little-endian; all offsets relative to start
-// of LshfHeader; all column payloads and null masks 8-byte aligned; all
-// padding and mask tail bytes are zero-filled):
+// Inner LSHF v1 frame (little-endian; all offsets relative to start of LshfHeader;
+// all column payloads and null masks 8B-aligned; padding bytes zero-filled):
 //   [0 .. 16)                          LshfHeader
 //   [16 .. 16 + num_cols * 40)         ShufColMeta[num_cols]
 //   [align8(16 + num_cols * 40) ..)    Column payloads & optional validity masks
 //
-// Per-encoding payload layouts & `ShufColMeta::extra` meaning:
-//   - RAW_FIXED (0):
-//       Any non-nested fixed-width type. `payload_size == num_rows * sizeof(T)`.
-//       `extra == 0`.
-//   - FOR_BITPACK (1):
-//       Integer / BOOL8 / TIMESTAMP_* / DURATION_* / DECIMAL32 / DECIMAL64
-//       (not UINT64, FLOAT*, DECIMAL128, or STRING).
-//       Rows are split into `nc = ceil(num_rows / 256)` blocks:
-//         [off_min  .. +nc*8)  int64_t  mins[nc]   (block minimum)
-//         [off_bw   .. +nc*1)  uint8_t  bws[nc]    (bit width in [0, 64])
-//         [off_cwo  .. +nc*4)  uint32_t cwo[nc]    (word offset into `words`)
-//         [off_pack .. end)    uint64_t words[W]   (packed unsigned deltas)
-//       `extra == 0`.
-//   - DICT_BITPACK (2):
-//       STRING only (wire type_id == STRING; DICTIONARY32 inputs decode as STRING).
-//       [0 .. 16)                            DictPayloadHeader
-//       [16 .. 16 + (dict_size + 1) * 4)     int32_t dict_offsets[dict_size + 1]
-//       [+0 .. +key_bytes)                   char    dict_chars[key_bytes]
-//       [codes_offset .. payload_size)       FOR_BITPACK stream of int32 codes
-//       `extra == dict_size`.
-//   - RAW_STRING (3):
-//       STRING only.
-//       [0 .. (num_rows + 1) * 4)            int32_t offsets[num_rows + 1] (0-based)
-//       [(num_rows + 1) * 4 .. payload_size) char    chars[extra]
-//       `extra == raw_char_bytes`.
-//   - NVCOMP_LZ4 (4):
-//       DECIMAL128 / FLOAT32 / FLOAT64 only.
-//       Raw nvCOMP LZ4 compressed byte stream of `num_rows * sizeof(T)` bytes.
-//       `extra == payload_size` (compressed byte count).
-//   - STRING_LZ4 (5):
-//       STRING only.
-//       [0 .. (num_rows + 1) * 4)            int32_t offsets[num_rows + 1] (0-based)
-//       [(num_rows + 1) * 4 .. payload_size) nvCOMP LZ4 stream of `offsets[num_rows]` chars
-//       `extra == compressed_char_bytes` (`payload_size - (num_rows + 1) * 4`).
-//   - FLOAT_ALP (6):
-//       FLOAT32 / FLOAT64 only. Exact IEEE-754 decimal quantization `q = llround(x * 10^extra)`
-//       stored in a FOR_BITPACK stream. `extra` is the decimal exponent in [0, 4].
+// Per-encoding payload layouts & ShufColMeta::extra:
+//   - RAW_FIXED (0):    fixed-width bytes, payload_size == num_rows * sizeof(T), extra == 0.
+//   - FOR_BITPACK (1):  integer/bool/timestamp/duration/decimal32/decimal64 (not UINT64/float).
+//                       nc = ceil(num_rows / 256) blocks: mins[nc], bws[nc], cwo[nc], words[W].
+//   - DICT_BITPACK (2): STRING only. DictPayloadHeader + dict_offsets + dict_chars + FOR256 codes.
+//                       extra == dict_size.
+//   - RAW_STRING (3):   STRING only. int32 offsets[num_rows + 1] + chars[extra].
+//   - NVCOMP_LZ4 (4):   DECIMAL128/FLOAT32/FLOAT64. nvCOMP LZ4 stream, extra == payload_size.
+//   - STRING_LZ4 (5):   STRING only. int32 offsets[num_rows + 1] + LZ4 stream of extra bytes.
+//   - FLOAT_ALP (6):    FLOAT32/FLOAT64. FOR256 of llround(x * 10^extra), extra in [0, 4].
 //
-// Validity mask:
-//   - `has_nulls == 0`: `null_offset == 0`, `null_size == 0` (all rows valid).
-//   - `has_nulls == 1`: `null_offset` is 8B-aligned, `null_size` holds at least
-//     `ceil(num_rows / 32) * 4` bytes of cuDF-format validity bitmask (LSB-first,
-//     1 = valid, 0 = null), zero-padded to `null_size`.
-//
-// Unknown `version` or unknown `encoding` values are rejected with `cudf::logic_error`.
+// Validity mask: has_nulls == 0 -> null_offset == 0, null_size == 0;
+// has_nulls == 1 -> 8B-aligned cuDF LSB-first bitmask of >= ceil(num_rows / 32) * 4 bytes.
+// Unknown version or encoding values are rejected with cudf::logic_error.
 
 constexpr uint32_t kShufBlkSize    = 256u;
 constexpr size_t kSharedBufAlign   = 64u;
@@ -126,12 +100,12 @@ struct DictPayloadHeader {
 static_assert(sizeof(DictPayloadHeader) == 16);
 
 struct ShufColMeta {
-  uint64_t payload_offset;  // relative to start of LshfHeader, 8B-aligned
+  uint64_t payload_offset;
   uint64_t payload_size;
-  uint64_t null_offset;  // relative to start of LshfHeader, 8B-aligned (0 if !has_nulls)
+  uint64_t null_offset;
   uint32_t null_size;
-  uint32_t null_count;  // reserved (0; computed during decode)
-  uint32_t extra;       // encoding-specific metadata (see specification above)
+  uint32_t null_count;
+  uint32_t extra;
   uint8_t encoding;
   uint8_t has_nulls;
   int8_t scale;
@@ -147,7 +121,6 @@ struct LshfHeader {
 };
 static_assert(sizeof(LshfHeader) == 16);
 
-// Shared FOR256 section offsets used by both encoder sizing/packing and decoder validation/reading.
 struct For256Layout {
   size_t off_min;
   size_t off_bw;
@@ -166,10 +139,10 @@ struct For256Layout {
 };
 
 struct DecodeSliceTask {
-  uint64_t payload_off;   // 8-byte aligned offset inside d_data
-  uint64_t payload_size;  // validated byte length of this slice's column payload
-  uint64_t null_off;      // 8-byte aligned offset inside d_data (0 if !has_nulls)
-  uint32_t out_row_off;   // destination row offset inside coalesced output column
+  uint64_t payload_off;
+  uint64_t payload_size;
+  uint64_t null_off;
+  uint32_t out_row_off;
   uint32_t num_rows;
   uint32_t extra;
   uint8_t encoding;
@@ -185,6 +158,30 @@ struct StrProbeDesc {
   uint32_t nrows;
 };
 
+inline void copy_async(void* dst, void const* src, size_t bytes, cuda::stream_ref stream)
+{
+  if (bytes > 0u) {
+    CUDF_CUDA_TRY(cudaMemcpyAsync(dst, src, bytes, cudaMemcpyDefault, stream.get()));
+  }
+}
+
+template <typename T>
+rmm::device_uvector<T> to_device_async(std::vector<T> const& h,
+                                       cuda::stream_ref stream,
+                                       rmm::device_async_resource_ref mr)
+{
+  rmm::device_uvector<T> d(h.size(), stream, mr);
+  copy_async(d.data(), h.data(), h.size() * sizeof(T), stream);
+  return d;
+}
+
+template <typename T>
+void to_host_async(rmm::device_uvector<T> const& d, std::vector<T>& h, cuda::stream_ref stream)
+{
+  h.resize(d.size());
+  copy_async(h.data(), d.data(), d.size() * sizeof(T), stream);
+}
+
 inline void write_be32(uint8_t* p, uint32_t v) noexcept
 {
   p[0] = static_cast<uint8_t>((v >> 24) & 0xFFu);
@@ -195,45 +192,45 @@ inline void write_be32(uint8_t* p, uint32_t v) noexcept
 
 inline size_t kudo_header_size(uint32_t num_cols) noexcept { return 28u + ((num_cols + 7u) / 8u); }
 
-inline bool is_for_i64_type(cudf::type_id tid) noexcept
-{
-  switch (tid) {
-    case cudf::type_id::INT64:
-    case cudf::type_id::TIMESTAMP_SECONDS:
-    case cudf::type_id::TIMESTAMP_MILLISECONDS:
-    case cudf::type_id::TIMESTAMP_MICROSECONDS:
-    case cudf::type_id::TIMESTAMP_NANOSECONDS:
-    case cudf::type_id::DURATION_SECONDS:
-    case cudf::type_id::DURATION_MILLISECONDS:
-    case cudf::type_id::DURATION_MICROSECONDS:
-    case cudf::type_id::DURATION_NANOSECONDS:
-    case cudf::type_id::DECIMAL64: return true;
-    default: return false;
-  }
-}
-
-inline bool is_for_i32_type(cudf::type_id tid) noexcept
-{
-  switch (tid) {
-    case cudf::type_id::INT32:
-    case cudf::type_id::TIMESTAMP_DAYS:
-    case cudf::type_id::DURATION_DAYS:
-    case cudf::type_id::DECIMAL32: return true;
-    default: return false;
-  }
-}
-
 inline bool is_for_supported_type(cudf::type_id tid) noexcept
 {
-  return is_for_i64_type(tid) || is_for_i32_type(tid) || tid == cudf::type_id::UINT32 ||
-         tid == cudf::type_id::INT16 || tid == cudf::type_id::UINT16 ||
-         tid == cudf::type_id::INT8 || tid == cudf::type_id::UINT8 || tid == cudf::type_id::BOOL8;
+  cudf::data_type const dt{tid};
+  if (!cudf::is_fixed_width(dt) || cudf::is_floating_point(dt) || tid == cudf::type_id::UINT64 ||
+      tid == cudf::type_id::DECIMAL128) {
+    return false;
+  }
+  return true;
 }
 
-inline bool is_decimal_type(cudf::type_id tid) noexcept
+template <typename Fn>
+void dispatch_for_type(cudf::type_id tid, Fn&& fn)
 {
-  return tid == cudf::type_id::DECIMAL32 || tid == cudf::type_id::DECIMAL64 ||
-         tid == cudf::type_id::DECIMAL128;
+  cudf::data_type const dt{tid};
+  if (tid == cudf::type_id::UINT8) {
+    fn.template operator()<uint8_t>();
+  } else if (tid == cudf::type_id::UINT16) {
+    fn.template operator()<uint16_t>();
+  } else if (tid == cudf::type_id::UINT32) {
+    fn.template operator()<uint32_t>();
+  } else {
+    switch (cudf::size_of(dt)) {
+      case 1u: fn.template operator()<int8_t>(); break;
+      case 2u: fn.template operator()<int16_t>(); break;
+      case 4u: fn.template operator()<int32_t>(); break;
+      case 8u: fn.template operator()<int64_t>(); break;
+      default: CUDF_FAIL("lshf: unsupported FOR256 column width");
+    }
+  }
+}
+
+template <typename Fn>
+void dispatch_float_type(cudf::type_id tid, Fn&& fn)
+{
+  if (tid == cudf::type_id::FLOAT32) {
+    fn.template operator()<float>();
+  } else {
+    fn.template operator()<double>();
+  }
 }
 
 __device__ __forceinline__ uint8_t d_bits_needed(uint64_t range) noexcept
@@ -267,7 +264,7 @@ __device__ __forceinline__ uint64_t float_raw_bits(double v) noexcept
   return static_cast<uint64_t>(__double_as_longlong(v));
 }
 
-__device__ __forceinline__ double alp_factor_for_exp(uint32_t exp) noexcept
+__host__ __device__ __forceinline__ double alp_factor_for_exp(uint32_t exp) noexcept
 {
   switch (exp) {
     case 0u: return 1.0;
@@ -282,9 +279,7 @@ template <typename T>
 __device__ __forceinline__ bool alp_exact_quantize(T x, double f, int64_t& out_q) noexcept
 {
   double const d = static_cast<double>(x);
-  if (!isfinite(d)) { return false; }
-  // Reject negative zero so -0.0 preserves its exact IEEE-754 sign bit via RAW_FIXED.
-  if (d == 0.0 && signbit(d)) { return false; }
+  if (!isfinite(d) || (d == 0.0 && signbit(d))) { return false; }
   double const scaled = d * f;
   if (fabs(scaled) > 4.5e15) { return false; }
   long long const q = llround(scaled);
@@ -295,8 +290,7 @@ __device__ __forceinline__ bool alp_exact_quantize(T x, double f, int64_t& out_q
 }
 
 // Bounds-checked single-element FOR256 decoder shared by integer, FLOAT_ALP, and DICT_BITPACK
-// readers. Sets `*d_corrupt = 1` and returns 0 if `bw > 64` or any accessed word falls outside
-// `[0, for_payload_size)`.
+// readers. Sets *d_corrupt = 1 and returns 0 if bw > 64 or any word falls outside for_payload_size.
 __device__ __forceinline__ int64_t decode_for256_i64_at(uint8_t const* d_pay,
                                                         uint64_t for_payload_size,
                                                         uint32_t n,

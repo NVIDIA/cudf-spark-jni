@@ -29,13 +29,8 @@
 #include <climits>
 #include <cstddef>
 #include <cstdint>
-#include <type_traits>
 
 namespace spark_rapids_jni::lshf::detail {
-
-// ============================================================================
-// Write-Side CUDA Kernels
-// ============================================================================
 
 template <typename T>
 __global__ void batched_for256_stats_kernel(T const* __restrict__ data,
@@ -54,16 +49,15 @@ __global__ void batched_for256_stats_kernel(T const* __restrict__ data,
   uint32_t const b     = blockIdx.x;
   uint32_t const start = blk_row_start[b];
   uint32_t const len   = blk_row_len[b];
-  bool const in_bounds = (threadIdx.x < len);
   uint32_t const r     = start + threadIdx.x;
   bool const valid =
-    in_bounds && (null_mask == nullptr ||
-                  cudf::bit_is_set(null_mask, col_off + static_cast<cudf::size_type>(r)));
+    (threadIdx.x < len) && (null_mask == nullptr ||
+                            cudf::bit_is_set(null_mask, col_off + static_cast<cudf::size_type>(r)));
 
-  int64_t const v_lo = valid ? static_cast<int64_t>(data[r]) : INT64_MAX;
-  int64_t const v_hi = valid ? static_cast<int64_t>(data[r]) : INT64_MIN;
-  int64_t const lo   = BlockReduce(ts_min).Reduce(v_lo, cuda::minimum<>{});
-  int64_t const hi   = BlockReduce(ts_max).Reduce(v_hi, cuda::maximum<>{});
+  int64_t const lo = BlockReduce(ts_min).Reduce(valid ? static_cast<int64_t>(data[r]) : INT64_MAX,
+                                                cuda::minimum<>{});
+  int64_t const hi = BlockReduce(ts_max).Reduce(valid ? static_cast<int64_t>(data[r]) : INT64_MIN,
+                                                cuda::maximum<>{});
 
   if (threadIdx.x == 0) {
     if (lo > hi) {
@@ -80,8 +74,6 @@ __global__ void batched_for256_stats_kernel(T const* __restrict__ data,
   }
 }
 
-// Writes per-block metadata and bit-packed words directly into the final output buffer without
-// an intermediate packed-words allocation.
 template <typename T>
 __global__ void pack_for256_direct_kernel(T const* __restrict__ data,
                                           cudf::bitmask_type const* __restrict__ null_mask,
@@ -101,17 +93,13 @@ __global__ void pack_for256_direct_kernel(T const* __restrict__ data,
 
   uint32_t const b       = blockIdx.x;
   uint32_t const p       = blk_part[b];
-  uint32_t const nc      = part_nblks[p];
   uint32_t const b0      = part_blk_start[p];
   uint32_t const local_b = b - b0;
-  uint32_t const wbase   = blk_word_offs[b0];
-  uint32_t const local_w = blk_word_offs[b] - wbase;
-
-  uint8_t* const dst    = d_out + dst_payload_offs[p];
-  For256Layout const fl = For256Layout::compute(nc);
-
-  uint32_t const bw  = bit_widths[b];
-  int64_t const base = min_vals[b];
+  uint32_t const local_w = blk_word_offs[b] - blk_word_offs[b0];
+  uint8_t* const dst     = d_out + dst_payload_offs[p];
+  For256Layout const fl  = For256Layout::compute(part_nblks[p]);
+  uint32_t const bw      = bit_widths[b];
+  int64_t const base     = min_vals[b];
 
   if (threadIdx.x == 0) {
     st_u64_u(dst + fl.off_min + static_cast<size_t>(local_b) * 8u, static_cast<uint64_t>(base));
@@ -123,7 +111,6 @@ __global__ void pack_for256_direct_kernel(T const* __restrict__ data,
   uint32_t const start  = blk_row_start[b];
   uint32_t const len    = blk_row_len[b];
   uint32_t const nwords = (len * bw + 63u) / 64u + 1u;
-
   if (threadIdx.x < nwords) { s_words[threadIdx.x] = 0ULL; }
   if (threadIdx.x + 256u < nwords) { s_words[threadIdx.x + 256u] = 0ULL; }
   __syncthreads();
@@ -157,12 +144,8 @@ __global__ void pack_for256_direct_kernel(T const* __restrict__ data,
   }
 }
 
-// Block-reduced strided ALP exponent probe: computes a 5-bit per-thread mask and writes each
-// candidate result once from thread 0 with zero concurrent read/write races.
 template <typename T>
 __global__ void float_alp_probe_kernel(T const* __restrict__ in_data,
-                                       cudf::bitmask_type const* __restrict__ null_mask,
-                                       uint32_t col_off,
                                        uint32_t nrows,
                                        uint32_t* __restrict__ d_ok)
 {
@@ -174,12 +157,7 @@ __global__ void float_alp_probe_kernel(T const* __restrict__ in_data,
   uint32_t step         = max(1u, nrows / n_samp);
   if (step > 1u && (step & 1u) == 0u) { --step; }
   for (uint32_t i = threadIdx.x; i < n_samp && ok_mask != 0u; i += blockDim.x) {
-    uint32_t const r = i * step;
-    if (null_mask != nullptr &&
-        !cudf::bit_is_set(null_mask, static_cast<cudf::size_type>(col_off + r))) {
-      continue;
-    }
-    T const x = in_data[r];
+    T const x = in_data[i * step];
     for (uint32_t e = 0u; e < 5u; ++e) {
       if ((ok_mask & (1u << e)) != 0u) {
         int64_t q = 0;
@@ -197,8 +175,6 @@ __global__ void float_alp_probe_kernel(T const* __restrict__ in_data,
 
 template <typename T>
 __global__ void float_alp_encode_kernel(T const* __restrict__ in_data,
-                                        cudf::bitmask_type const* __restrict__ null_mask,
-                                        uint32_t col_off,
                                         uint32_t nrows,
                                         double f,
                                         int64_t* __restrict__ out_q,
@@ -207,11 +183,6 @@ __global__ void float_alp_encode_kernel(T const* __restrict__ in_data,
   uint32_t const tid    = blockIdx.x * blockDim.x + threadIdx.x;
   uint32_t const stride = gridDim.x * blockDim.x;
   for (uint32_t r = tid; r < nrows; r += stride) {
-    if (null_mask != nullptr &&
-        !cudf::bit_is_set(null_mask, static_cast<cudf::size_type>(col_off + r))) {
-      out_q[r] = 0;
-      continue;
-    }
     int64_t q = 0;
     if (alp_exact_quantize(in_data[r], f, q)) {
       out_q[r] = q;
@@ -222,8 +193,6 @@ __global__ void float_alp_encode_kernel(T const* __restrict__ in_data,
   }
 }
 
-// 1-block-per-column shared-memory FNV-1a cardinality probe across all raw string columns.
-// Uses block-scoped atomics consistently for all shared table and counter accesses.
 __global__ void string_dict_probe_kernel(StrProbeDesc const* __restrict__ descs,
                                          uint32_t n_cols,
                                          uint32_t* __restrict__ out_distinct,
@@ -263,8 +232,7 @@ __global__ void string_dict_probe_kernel(StrProbeDesc const* __restrict__ descs,
       continue;
     }
     int32_t const s   = d.offsets[d.col_off + r];
-    int32_t const e   = d.offsets[d.col_off + r + 1u];
-    int32_t const len = e - s;
+    int32_t const len = d.offsets[d.col_off + r + 1u] - s;
     uint64_t h        = 14695981039346656037ULL;
     for (int32_t k = 0; k < len; ++k) {
       h ^= static_cast<uint8_t>(d.chars[s + k]);
@@ -319,13 +287,13 @@ __global__ void gather_str_boundary_offs_kernel(int32_t const* __restrict__ in_o
   if (p >= num_parts) { return; }
   uint32_t const len = part_len[p];
   if (len == 0u) {
-    out_part_chars[p] = 0;
-    if (out_part_starts != nullptr) { out_part_starts[p] = 0; }
+    out_part_chars[p]  = 0;
+    out_part_starts[p] = 0;
   } else {
-    uint32_t const r0 = src_col_off + part_start[p];
-    int32_t const b0  = in_offs[r0];
-    out_part_chars[p] = in_offs[r0 + len] - b0;
-    if (out_part_starts != nullptr) { out_part_starts[p] = b0; }
+    uint32_t const r0  = src_col_off + part_start[p];
+    int32_t const b0   = in_offs[r0];
+    out_part_chars[p]  = in_offs[r0 + len] - b0;
+    out_part_starts[p] = b0;
   }
 }
 
@@ -362,22 +330,21 @@ __global__ void scatter_dict_blob_kernel(uint8_t const* __restrict__ d_blob,
   }
 }
 
-__global__ void scatter_lz4_slices_kernel(uint8_t const* __restrict__ comp_base,
-                                          uint8_t const* __restrict__ raw_base,
-                                          uint8_t* __restrict__ d_out,
-                                          uint64_t const* __restrict__ dst_payload_offs,
-                                          uint64_t const* __restrict__ lz4_src_offs,
-                                          uint64_t const* __restrict__ lz4_comp_szs,
-                                          uint32_t const* __restrict__ part_row_start,
-                                          uint32_t const* __restrict__ part_row_len,
-                                          uint32_t elem_size,
-                                          uint32_t num_parts)
+// Unified fixed-width / NVCOMP_LZ4 partition scatter kernel.
+__global__ void scatter_fixed_or_lz4_kernel(uint8_t const* __restrict__ comp_base,
+                                            uint8_t const* __restrict__ raw_base,
+                                            uint8_t* __restrict__ d_out,
+                                            uint64_t const* __restrict__ dst_payload_offs,
+                                            uint64_t const* __restrict__ lz4_src_offs,
+                                            uint64_t const* __restrict__ lz4_comp_szs,
+                                            uint32_t const* __restrict__ part_row_start,
+                                            uint32_t const* __restrict__ part_row_len,
+                                            uint32_t elem_size,
+                                            uint32_t num_parts)
 {
   uint32_t const p = blockIdx.x;
-  if (p >= num_parts) { return; }
-  uint32_t const len = part_row_len[p];
-  if (len == 0u) { return; }
-  uint64_t const csz    = lz4_comp_szs[p];
+  if (p >= num_parts || part_row_len[p] == 0u) { return; }
+  uint64_t const csz    = (lz4_comp_szs != nullptr) ? lz4_comp_szs[p] : 0ULL;
   uint8_t* d            = d_out + dst_payload_offs[p];
   uint32_t const tid    = blockIdx.y * blockDim.x + threadIdx.x;
   uint32_t const stride = gridDim.y * blockDim.x;
@@ -387,64 +354,42 @@ __global__ void scatter_lz4_slices_kernel(uint8_t const* __restrict__ comp_base,
       d[i] = s[i];
     }
   } else {
-    size_t const nb  = static_cast<size_t>(len) * elem_size;
+    size_t const nb  = static_cast<size_t>(part_row_len[p]) * elem_size;
     uint8_t const* s = raw_base + static_cast<size_t>(part_row_start[p]) * elem_size;
-    for (size_t i = tid; i < nb; i += stride) {
-      d[i] = s[i];
+    if (((reinterpret_cast<uintptr_t>(s) | reinterpret_cast<uintptr_t>(d)) & 3u) == 0u) {
+      size_t const n4 = nb >> 2;
+      auto const* s4  = reinterpret_cast<uint32_t const*>(s);
+      auto* d4        = reinterpret_cast<uint32_t*>(d);
+      for (size_t i = tid; i < n4; i += stride) {
+        d4[i] = s4[i];
+      }
+      for (size_t i = (n4 << 2) + tid; i < nb; i += stride) {
+        d[i] = s[i];
+      }
+    } else {
+      for (size_t i = tid; i < nb; i += stride) {
+        d[i] = s[i];
+      }
     }
   }
 }
 
-__global__ void scatter_raw_fixed_kernel(uint8_t const* __restrict__ src,
-                                         uint8_t* __restrict__ d_out,
-                                         uint64_t const* __restrict__ dst_payload_offs,
-                                         uint32_t const* __restrict__ part_row_start,
-                                         uint32_t const* __restrict__ part_row_len,
-                                         uint32_t elem_size,
-                                         uint32_t num_parts)
+// Unified RAW_STRING / STRING_LZ4 partition scatter kernel.
+__global__ void scatter_string_kernel(int32_t const* __restrict__ in_offs,
+                                      uint8_t const* __restrict__ comp_base,
+                                      char const* __restrict__ raw_chars,
+                                      uint32_t src_col_off,
+                                      uint8_t* __restrict__ d_out,
+                                      uint64_t const* __restrict__ dst_payload_offs,
+                                      uint64_t const* __restrict__ lz4_src_offs,
+                                      uint64_t const* __restrict__ lz4_comp_szs,
+                                      uint32_t const* __restrict__ part_row_start,
+                                      uint32_t const* __restrict__ part_row_len,
+                                      uint32_t num_parts)
 {
   uint32_t const p = blockIdx.x;
-  if (p >= num_parts) { return; }
-  uint32_t const len = part_row_len[p];
-  if (len == 0u) { return; }
-  uint8_t const* s      = src + static_cast<size_t>(part_row_start[p]) * elem_size;
-  uint8_t* d            = d_out + dst_payload_offs[p];
-  size_t const nb       = static_cast<size_t>(len) * elem_size;
-  uint32_t const tid    = blockIdx.y * blockDim.x + threadIdx.x;
-  uint32_t const stride = gridDim.y * blockDim.x;
-  if (((reinterpret_cast<uintptr_t>(s) | reinterpret_cast<uintptr_t>(d)) & 3u) == 0u) {
-    size_t const n4 = nb >> 2;
-    auto const* s4  = reinterpret_cast<uint32_t const*>(s);
-    auto* d4        = reinterpret_cast<uint32_t*>(d);
-    for (size_t i = tid; i < n4; i += stride) {
-      d4[i] = s4[i];
-    }
-    for (size_t i = (n4 << 2) + tid; i < nb; i += stride) {
-      d[i] = s[i];
-    }
-  } else {
-    for (size_t i = tid; i < nb; i += stride) {
-      d[i] = s[i];
-    }
-  }
-}
-
-__global__ void scatter_string_lz4_kernel(int32_t const* __restrict__ in_offs,
-                                          uint8_t const* __restrict__ comp_base,
-                                          char const* __restrict__ raw_chars,
-                                          uint32_t src_col_off,
-                                          uint8_t* __restrict__ d_out,
-                                          uint64_t const* __restrict__ dst_payload_offs,
-                                          uint64_t const* __restrict__ lz4_src_offs,
-                                          uint64_t const* __restrict__ lz4_comp_szs,
-                                          uint32_t const* __restrict__ part_row_start,
-                                          uint32_t const* __restrict__ part_row_len,
-                                          uint32_t num_parts)
-{
-  uint32_t const p = blockIdx.x;
-  if (p >= num_parts) { return; }
-  uint32_t const len = part_row_len[p];
-  if (len == 0u) { return; }
+  if (p >= num_parts || part_row_len[p] == 0u) { return; }
+  uint32_t const len    = part_row_len[p];
   uint32_t const r0     = src_col_off + part_row_start[p];
   int32_t const base    = in_offs[r0];
   uint8_t* dst          = d_out + dst_payload_offs[p];
@@ -454,7 +399,7 @@ __global__ void scatter_string_lz4_kernel(int32_t const* __restrict__ in_offs,
     st_u32_u(dst + static_cast<size_t>(i) * 4u, static_cast<uint32_t>(in_offs[r0 + i] - base));
   }
   uint8_t* ch_dst    = dst + static_cast<size_t>(len + 1u) * sizeof(int32_t);
-  uint64_t const csz = lz4_comp_szs[p];
+  uint64_t const csz = (lz4_comp_szs != nullptr) ? lz4_comp_szs[p] : 0ULL;
   if (csz > 0ULL) {
     uint8_t const* s = comp_base + lz4_src_offs[p];
     for (uint64_t i = tid; i < csz; i += stride) {
@@ -468,35 +413,6 @@ __global__ void scatter_string_lz4_kernel(int32_t const* __restrict__ in_offs,
   }
 }
 
-__global__ void scatter_raw_string_kernel(int32_t const* __restrict__ in_offs,
-                                          char const* __restrict__ in_chars,
-                                          uint32_t src_col_off,
-                                          uint8_t* __restrict__ d_out,
-                                          uint64_t const* __restrict__ dst_payload_offs,
-                                          uint32_t const* __restrict__ part_row_start,
-                                          uint32_t const* __restrict__ part_row_len,
-                                          uint32_t num_parts)
-{
-  uint32_t const p = blockIdx.x;
-  if (p >= num_parts) { return; }
-  uint32_t const len = part_row_len[p];
-  if (len == 0u) { return; }
-  uint32_t const r0    = src_col_off + part_row_start[p];
-  int32_t const base   = in_offs[r0];
-  int32_t const end_ch = in_offs[r0 + len];
-  uint32_t const nch   = static_cast<uint32_t>(end_ch - base);
-  uint8_t* dst         = d_out + dst_payload_offs[p];
-  auto* d_chars = reinterpret_cast<char*>(dst + static_cast<size_t>(len + 1u) * sizeof(int32_t));
-  uint32_t const tid    = blockIdx.y * blockDim.x + threadIdx.x;
-  uint32_t const stride = gridDim.y * blockDim.x;
-  for (uint32_t i = tid; i <= len; i += stride) {
-    st_u32_u(dst + static_cast<size_t>(i) * 4u, static_cast<uint32_t>(in_offs[r0 + i] - base));
-  }
-  for (uint32_t i = tid; i < nch; i += stride) {
-    d_chars[i] = in_chars[base + i];
-  }
-}
-
 __global__ void scatter_bitmask_kernel(cudf::bitmask_type const* __restrict__ src_mask,
                                        uint32_t src_col_off,
                                        uint8_t* __restrict__ d_out,
@@ -506,9 +422,8 @@ __global__ void scatter_bitmask_kernel(cudf::bitmask_type const* __restrict__ sr
                                        uint32_t num_parts)
 {
   uint32_t const p = blockIdx.x;
-  if (p >= num_parts) { return; }
-  uint32_t const len = part_row_len[p];
-  if (len == 0u) { return; }
+  if (p >= num_parts || part_row_len[p] == 0u) { return; }
+  uint32_t const len    = part_row_len[p];
   uint32_t const r0     = src_col_off + part_row_start[p];
   uint32_t const nwords = (len + 31u) >> 5;
   uint8_t* dst          = d_out + dst_null_offs[p];
