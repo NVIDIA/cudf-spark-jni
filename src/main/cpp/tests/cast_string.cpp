@@ -37,6 +37,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -2606,4 +2607,67 @@ TYPED_TEST(StringToFloatTests, ParseCsvFloatEmptyNullsAndSliced)
     data_type{type_to_id<TypeParam>()}, strings_column_view{sliced}, {}, custom_stream);
   custom_stream.synchronize();
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(stream_res->view(), expected);
+}
+
+struct StringToFloatRowIdOverflowTest : public test::BaseFixture {};
+
+TEST_F(StringToFloatRowIdOverflowTest, LargeRowCountNoRowIdOverflow)
+{
+  // (1 << 26) + 1 = 67,108,865 rows is the first row count where threadIdx.x + blockDim.x *
+  // blockIdx.x exceeds INT32_MAX in the final block (256 threads / 8 warps per block).
+  constexpr size_type num_rows = (size_type{1} << 26) + 1;
+  auto const stream            = cudf::get_default_stream();
+
+  // First num_rows - 1 rows are empty (""); final row is "Inf".
+  rmm::device_uvector<size_type> offsets(static_cast<size_t>(num_rows) + 1, stream);
+  CUDF_CUDA_TRY(
+    cudaMemsetAsync(offsets.data(), 0, offsets.size() * sizeof(size_type), stream.get()));
+  size_type const last_offset = 3;
+  CUDF_CUDA_TRY(cudaMemcpyAsync(
+    offsets.data() + num_rows, &last_offset, sizeof(size_type), cudaMemcpyDefault, stream.get()));
+  auto offsets_col =
+    std::make_unique<column>(data_type{type_id::INT32},
+                             num_rows + 1,
+                             offsets.release(),
+                             cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED),
+                             0);
+
+  constexpr char const chars_host[3] = {'I', 'n', 'f'};
+  rmm::device_buffer chars_buf(chars_host, sizeof(chars_host), stream);
+  auto input = make_strings_column(num_rows,
+                                   std::move(offsets_col),
+                                   std::move(chars_buf),
+                                   0,
+                                   cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
+
+  auto check_result = [&](std::unique_ptr<column> const& out) {
+    ASSERT_EQ(out->size(), num_rows);
+    ASSERT_EQ(out->null_count(), num_rows - 1);
+
+    float last_val = 0.0f;
+    CUDF_CUDA_TRY(cudaMemcpyAsync(&last_val,
+                                  out->view().data<float>() + (num_rows - 1),
+                                  sizeof(float),
+                                  cudaMemcpyDefault,
+                                  stream.get()));
+    bitmask_type last_word   = 0;
+    size_type const word_idx = (num_rows - 1) / 32;
+    CUDF_CUDA_TRY(cudaMemcpyAsync(&last_word,
+                                  out->view().null_mask() + word_idx,
+                                  sizeof(bitmask_type),
+                                  cudaMemcpyDefault,
+                                  stream.get()));
+    stream.sync();
+
+    EXPECT_TRUE(std::isinf(last_val) && last_val > 0.0f);
+    EXPECT_EQ((last_word >> ((num_rows - 1) % 32)) & 1u, 1u);
+  };
+
+  auto const csv_out = spark_rapids_jni::parse_csv_float_strings(
+    data_type{type_id::FLOAT32}, strings_column_view{input->view()}, {}, stream);
+  check_result(csv_out);
+
+  auto const cast_out = spark_rapids_jni::string_to_float(
+    data_type{type_id::FLOAT32}, strings_column_view{input->view()}, false, stream);
+  check_result(cast_out);
 }

@@ -182,11 +182,12 @@ struct csv_float_parse_options {
  *
  * Each non-null input string is first compared byte-for-byte (case-sensitively and without
  * whitespace trimming) against `options.nan_value`, `options.negative_inf`, and
- * `options.positive_inf`, in that precedence order. If none match, the string is parsed
- * using Java `Float.parseFloat` / `Double.parseDouble` rules: leading and trailing ASCII
+ * `options.positive_inf`, in that precedence order. If none match, leading and trailing ASCII
  * characters `<= 0x20` are trimmed, an optional leading `+` or `-` sign is accepted, special
- * literals are restricted to exact case-sensitive `NaN` and `Infinity`, and numeric strings are
- * parsed with the shared floating-point parser. Input nulls and invalid strings produce nulls.
+ * literals are restricted to exact case-sensitive `NaN` and `Infinity`, and decimal numeric
+ * strings are parsed with the shared `string_to_float` decimal parser (inheriting its existing
+ * decimal-only syntax and rounding behavior rather than hexadecimal float literals or exact
+ * arbitrary-precision Java rounding). Input nulls and invalid strings produce nulls.
  *
  * @param dtype Output floating-point data type (`FLOAT32` or `FLOAT64`).
  * @param string_col Input CSV string column (sliced views are supported).

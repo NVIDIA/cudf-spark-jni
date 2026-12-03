@@ -179,12 +179,11 @@ public class CastStrings {
    *
    * <p>Each non-null input string is first compared byte-for-byte (case-sensitively and without
    * whitespace trimming) against {@code nanValue}, {@code negativeInf}, and {@code positiveInf},
-   * in that precedence order. If none match, the string is parsed using Java
-   * {@code Float.parseFloat} / {@code Double.parseDouble} rules (trimming leading and trailing
-   * ASCII characters {@code <= 0x20}, accepting an optional leading {@code +} or {@code -},
-   * restricting special literals to exact case-sensitive {@code NaN} and {@code Infinity}, and
-   * parsing numeric values with standard rounding and overflow). Input nulls and invalid strings
-   * produce nulls.
+   * in that precedence order. If none match, leading and trailing ASCII characters {@code <= 0x20}
+   * are trimmed, an optional leading {@code +} or {@code -} is accepted, special literals are
+   * restricted to exact case-sensitive {@code NaN} and {@code Infinity}, and decimal numeric
+   * strings delegate to the shared {@link #toFloat} decimal parser (inheriting its decimal-only
+   * syntax and rounding behavior). Input nulls and invalid strings produce nulls.
    *
    * @param input the input string column
    * @param type the output floating-point type ({@code DType.FLOAT32} or {@code DType.FLOAT64})

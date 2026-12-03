@@ -362,9 +362,10 @@ class string_to_float {
       _ansi_except(ansi_except),
       _valid_count(valid_count),
       _chars(chars),
-      _warp_id((threadIdx.x + (blockDim.x * blockIdx.x)) / 32),
+      _warp_id(static_cast<size_type>(static_cast<int64_t>(blockIdx.x) * (block_size / 32) +
+                                      static_cast<int64_t>(threadIdx.x / 32))),
       _row(_warp_id),
-      _warp_lane((threadIdx.x + (blockDim.x * blockIdx.x)) % 32),
+      _warp_lane(static_cast<size_type>(threadIdx.x % 32)),
       _row_start(offsets[_row]),
       _len(offsets[_row + 1] - _row_start),
       _ipow(ipow),
@@ -1146,9 +1147,7 @@ CUDF_KERNEL void string_to_float_kernel(T* out,
                                         bitmask_type const* incoming_null_mask,
                                         size_type const num_rows)
 {
-  size_type const tid = threadIdx.x + (blockDim.x * blockIdx.x);
-  size_type const row = tid / 32;
-  if (row >= num_rows) { return; }
+  static_assert(block_size % 32 == 0, "block_size must be a multiple of warp size");
 
   // one more than max safe digits to ensure that we can reference
   // max_safe_digits into the array.
@@ -1177,6 +1176,10 @@ CUDF_KERNEL void string_to_float_kernel(T* out,
   }
   __syncthreads();
 
+  auto const row =
+    static_cast<int64_t>(blockIdx.x) * (block_size / 32) + static_cast<int64_t>(threadIdx.x / 32);
+  if (row >= static_cast<int64_t>(num_rows)) { return; }
+
   // convert
   string_to_float<T, block_size>{
     out, validity, ansi_except, valid_count, chars, offsets, ipow, incoming_null_mask, num_rows}();
@@ -1192,6 +1195,8 @@ CUDF_KERNEL void csv_string_to_float_kernel(T* out,
                                             size_type const num_rows,
                                             csv_special_tokens_param const csv_tokens)
 {
+  static_assert(block_size % 32 == 0, "block_size must be a multiple of warp size");
+
   // one more than max safe digits to ensure that we can reference
   // max_safe_digits into the array.
   __shared__ uint64_t ipow[string_to_float<T, block_size, true>::max_safe_digits + 1];
@@ -1230,9 +1235,9 @@ CUDF_KERNEL void csv_string_to_float_kernel(T* out,
   }
   __syncthreads();
 
-  size_type const tid = threadIdx.x + (blockDim.x * blockIdx.x);
-  size_type const row = tid / 32;
-  if (row >= num_rows) { return; }
+  auto const row =
+    static_cast<int64_t>(blockIdx.x) * (block_size / 32) + static_cast<int64_t>(threadIdx.x / 32);
+  if (row >= static_cast<int64_t>(num_rows)) { return; }
 
   csv_special_tokens_view const token_view{
     .bytes          = csv_tokens.device_buf != nullptr ? csv_tokens.device_buf
@@ -1295,8 +1300,9 @@ std::unique_ptr<column> string_to_float(data_type dtype,
 
   constexpr auto warps_per_block = 8;
   constexpr auto rows_per_block  = warps_per_block;
-  auto const num_blocks          = cuda::ceil_div(string_col.size(), rows_per_block);
   auto const num_rows            = string_col.size();
+  auto const num_blocks          = static_cast<unsigned int>(
+    cuda::ceil_div(static_cast<int64_t>(num_rows), static_cast<int64_t>(rows_per_block)));
 
   if (dtype == data_type{type_id::FLOAT32}) {
     detail::string_to_float_kernel<float, warps_per_block * 32>
@@ -1441,8 +1447,9 @@ std::unique_ptr<column> parse_csv_float_strings(data_type dtype,
 
   constexpr auto warps_per_block = 8;
   constexpr auto rows_per_block  = warps_per_block;
-  auto const num_blocks          = cuda::ceil_div(string_col.size(), rows_per_block);
   auto const num_rows            = string_col.size();
+  auto const num_blocks          = static_cast<unsigned int>(
+    cuda::ceil_div(static_cast<int64_t>(num_rows), static_cast<int64_t>(rows_per_block)));
 
   if (dtype == data_type{type_id::FLOAT32}) {
     detail::csv_string_to_float_kernel<float, warps_per_block * 32>
