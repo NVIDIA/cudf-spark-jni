@@ -208,6 +208,85 @@ public class CastStringsTest {
     }
   }
 
+  // Regression tests for https://github.com/NVIDIA/cudf-spark-jni/issues/5535.
+  @Test
+  void castSignedNaNMatchesSpark() {
+    List<String> inputs = new ArrayList<>();
+    for (String token : new String[] {"NaN", "+NaN", "-NaN", "nan", "naN", "nAn",
+        "nAN", "Nan", "NAn", "NAN"}) {
+      for (String prefix : new String[] {"", " ", "\t\r\n", "\u0000\u001f"}) {
+        for (String suffix : new String[] {"", " ", "\t\r\n", "\u001f\u0000"}) {
+          inputs.add(prefix + token + suffix);
+        }
+      }
+      // Split the sign/token and trailing whitespace across 32-byte windows.
+      for (int prefixLength : new int[] {27, 28, 29, 30, 31, 32, 33, 63, 64, 65}) {
+        for (int suffixLength : new int[] {0, 1, 29, 30, 31, 32, 33, 64}) {
+          inputs.add(repeat(' ', prefixLength) + token + repeat(' ', suffixLength));
+        }
+      }
+      inputs.add(token + repeat(' ', 29));
+      inputs.add(token + repeat(' ', 64));
+    }
+    inputs.add(null);
+    for (boolean ansiMode : new boolean[] {false, true}) {
+      for (DType outputType : new DType[] {DType.FLOAT32, DType.FLOAT64}) {
+        try (ColumnVector in = ColumnVector.fromStrings(inputs.toArray(new String[0]));
+             ColumnVector got = CastStrings.toFloat(in, ansiMode, outputType);
+             HostColumnVector hostGot = got.copyToHost()) {
+          for (int i = 0; i < inputs.size(); i++) {
+            String input = inputs.get(i);
+            if (input == null) {
+              assertTrue(hostGot.isNull(i));
+            } else {
+              assertFalse(hostGot.isNull(i), "input=" + input + " type=" + outputType);
+              // Spark first uses the JVM parser, then falls back to unsigned,
+              // case-insensitive NaN. A NaN's sign/payload is not part of this contract.
+              if (outputType == DType.FLOAT32) {
+                assertTrue(Float.isNaN(hostGot.getFloat(i)), "input=" + input);
+              } else {
+                assertTrue(Double.isNaN(hostGot.getDouble(i)), "input=" + input);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  @Test
+  void castSignedNaNRejectsInvalidSpellings() {
+    List<String> inputs = new ArrayList<>();
+    for (String sign : new String[] {"+", "-"}) {
+      for (String token : new String[] {"nan", "naN", "nAn", "nAN", "Nan", "NAn", "NAN",
+          " NaN", "+NaN", "-NaN", "NaNf", "NaNF", "NaNd", "NaND", "NaNx"}) {
+        inputs.add(sign + token);
+        inputs.add(" \t" + sign + token + "\r\n");
+        for (int prefixLength : new int[] {28, 29, 30, 31, 32, 33, 64}) {
+          inputs.add(repeat(' ', prefixLength) + sign + token + repeat(' ', 33));
+        }
+      }
+    }
+    for (String input : inputs) {
+      Assertions.assertThrows(NumberFormatException.class, () -> Double.parseDouble(input));
+      Assertions.assertThrows(NumberFormatException.class, () -> Float.parseFloat(input));
+      for (DType outputType : new DType[] {DType.FLOAT32, DType.FLOAT64}) {
+        try (ColumnVector in = ColumnVector.fromStrings(input);
+             ColumnVector got = CastStrings.toFloat(in, false, outputType);
+             HostColumnVector hostGot = got.copyToHost()) {
+          assertTrue(hostGot.isNull(0), "input=" + input + " type=" + outputType);
+        }
+        try (ColumnVector in = ColumnVector.fromStrings(input)) {
+          Assertions.assertThrows(CastException.class, () -> {
+            try (ColumnVector ignored = CastStrings.toFloat(in, true, outputType)) {
+              // ANSI casts must reject signed noncanonical NaN and trailing garbage.
+            }
+          }, "input=" + input + " type=" + outputType);
+        }
+      }
+    }
+  }
+
   @Test
   void castToFloatsInfTest(){
     // The test data: Table.TestBuilder object with a column containing the string "inf"
@@ -363,6 +442,74 @@ public class CastStringsTest {
                      "legacy row " + i + " input=" + legacyInputs[i] +
                      " expected=" + expected + " actual=" + actual +
                      " ulpDiff=" + ulpDiff);
+        }
+      }
+    }
+  }
+
+  // Regression test for https://github.com/NVIDIA/cudf-spark-jni/issues/5534.
+  @Test
+  void castZeroWithFloatSuffixMatchesSpark() {
+    List<String> inputs = new ArrayList<>();
+    for (String sign : new String[] {"", "+", "-"}) {
+      for (String zero : new String[] {"0", "0.0", ".0", "0.", "000.000",
+          "0e0", "0e+99999", "0e-99999", repeat('0', 31), repeat('0', 32),
+          "0e" + repeat('0', 29), "0e" + repeat('0', 30)}) {
+        for (String suffix : new String[] {"", "f", "F", "d", "D"}) {
+          inputs.add(sign + zero + suffix);
+          inputs.add(" \t" + sign + zero + suffix + "\r\n");
+        }
+      }
+    }
+    // Controls from the original Spark reproduction and incoming null propagation.
+    inputs.add("-1.0D");
+    inputs.add(null);
+    for (boolean ansiMode : new boolean[] {false, true}) {
+      for (DType outputType : new DType[] {DType.FLOAT32, DType.FLOAT64}) {
+        try (ColumnVector in = ColumnVector.fromStrings(inputs.toArray(new String[0]));
+             ColumnVector got = CastStrings.toFloat(in, ansiMode, outputType);
+             HostColumnVector hostGot = got.copyToHost()) {
+          for (int i = 0; i < inputs.size(); i++) {
+            String input = inputs.get(i);
+            if (input == null) {
+              assertTrue(hostGot.isNull(i));
+              continue;
+            }
+            assertFalse(hostGot.isNull(i), "input=" + input + " type=" + outputType);
+            // Raw bits distinguish positive and negative zero.
+            if (outputType == DType.FLOAT32) {
+              assertEquals(Float.floatToRawIntBits(Float.parseFloat(input)),
+                  Float.floatToRawIntBits(hostGot.getFloat(i)), "input=" + input);
+            } else {
+              assertEquals(Double.doubleToRawLongBits(Double.parseDouble(input)),
+                  Double.doubleToRawLongBits(hostGot.getDouble(i)), "input=" + input);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  @Test
+  void castZeroRejectsInvalidFloatSuffix() {
+    String[] inputs = {"0DD", "-0.0ff", "0dF", "0fD", "0 D", "0.0 f", "0Dtail",
+        "-0e0FX", "0e", "0e+", "0e-D", repeat('0', 31) + "DX",
+        repeat('0', 32) + "fX", "0e" + repeat('0', 29) + "dX"};
+    for (String input : inputs) {
+      Assertions.assertThrows(NumberFormatException.class, () -> Double.parseDouble(input));
+      Assertions.assertThrows(NumberFormatException.class, () -> Float.parseFloat(input));
+      for (DType outputType : new DType[] {DType.FLOAT32, DType.FLOAT64}) {
+        try (ColumnVector in = ColumnVector.fromStrings(input);
+             ColumnVector got = CastStrings.toFloat(in, false, outputType);
+             HostColumnVector hostGot = got.copyToHost()) {
+          assertTrue(hostGot.isNull(0), "input=" + input + " type=" + outputType);
+        }
+        try (ColumnVector in = ColumnVector.fromStrings(input)) {
+          Assertions.assertThrows(CastException.class, () -> {
+            try (ColumnVector ignored = CastStrings.toFloat(in, true, outputType)) {
+              // ANSI casts must reject invalid suffixes.
+            }
+          }, "input=" + input + " type=" + outputType);
         }
       }
     }
