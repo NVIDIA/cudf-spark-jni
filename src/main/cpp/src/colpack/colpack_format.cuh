@@ -57,10 +57,11 @@ namespace spark_rapids_jni::colpack::detail {
 //   - DICT_BITPACK (2): STRING only. DictPayloadHeader + dict_offsets + dict_chars + FOR256 codes.
 //                       extra == dict_size.
 //   - RAW_STRING (3):   STRING only. int32 offsets[num_rows + 1] + chars[extra].
-//   - NVCOMP_LZ4 (4):   DECIMAL128/FLOAT32/FLOAT64. If uncomp_bytes <= 64 KiB: raw nvCOMP LZ4
-//                       stream. If uncomp_bytes > 64 KiB: uint32 comp_lens[k] (k = ceil(ub/64KiB))
-//                       followed by k concatenated 64 KiB LZ4 sub-chunks. extra == payload_size.
-//   - STRING_LZ4 (5):   STRING only. int32 offsets[num_rows + 1] + LZ4 stream of extra bytes
+//   - NVCOMP_ANS (4):   DECIMAL128/FLOAT32/FLOAT64. If uncomp_bytes <= 64 KiB: raw nvCOMP rANS
+//                       stream (states_per_lane=1, UCHAR). If uncomp_bytes > 64 KiB: uint32
+//                       comp_lens[k] (k = ceil(ub/64KiB)) followed by k concatenated 64 KiB rANS
+//                       sub-chunks. extra == payload_size.
+//   - STRING_ANS (5):   STRING only. int32 offsets[num_rows + 1] + rANS stream of extra bytes
 //                       (same single/multi-64 KiB sub-chunk rule using ub = offsets[num_rows]).
 //   - FLOAT_ALP (6):    FLOAT32/FLOAT64. FOR256 of llround(x * 10^extra), extra in [0, 4].
 //
@@ -74,18 +75,27 @@ constexpr uint32_t kMaxDictSize    = 1024u;
 constexpr uint32_t kMaxDictBytes   = 20480u;
 constexpr uint32_t kProbeMaxDist   = 512u;
 constexpr uint32_t kProbeSlots     = 1024u;
-constexpr size_t kMinLz4ChunkBytes = 256u;
-constexpr size_t kLz4SubChunkBytes = 65536u;  // 64 KiB sub-chunks for parallel GPU nvCOMP LZ4
-constexpr size_t kMinLz4TotalBytes = 65536u;
+constexpr size_t kMinAnsChunkBytes = 1024u;
+constexpr size_t kAnsSubChunkBytes = 65536u;  // 64 KiB sub-chunks for parallel GPU nvCOMP rANS
+constexpr size_t kMinAnsTotalBytes = 65536u;
 
-struct Lz4ScatterTask {
-  uint64_t src_off;
-  uint64_t dst_off;
+struct ChunkCopyTask {
+  uint8_t const* src_ptr;
+  uint8_t* dst_ptr;
   uint32_t size;
-  uint32_t from_hdr;  // 0 = copy from d_all_lz4_comp, 1 = copy from d_lz4_hdr_slab
+  uint32_t pad;
+};
+
+struct AnsScatterTask {
+  uint64_t src_off;
+  uint8_t* dst_ptr;
+  uint32_t size;
+  uint32_t from_hdr;  // 0 = copy from d_all_ans_comp, 1 = copy from d_ans_hdr_slab
 };
 
 __host__ __device__ constexpr uint64_t align8(uint64_t v) noexcept { return (v + 7ULL) & ~7ULL; }
+
+__host__ __device__ constexpr uint64_t align16(uint64_t v) noexcept { return (v + 15ULL) & ~15ULL; }
 
 __host__ __device__ constexpr size_t align64(size_t v) noexcept
 {
@@ -97,8 +107,8 @@ enum class ShufEnc : uint8_t {
   FOR_BITPACK  = 1,
   DICT_BITPACK = 2,
   RAW_STRING   = 3,
-  NVCOMP_LZ4   = 4,
-  STRING_LZ4   = 5,
+  NVCOMP_ANS   = 4,
+  STRING_ANS   = 5,
   FLOAT_ALP    = 6,
 };
 
@@ -191,6 +201,70 @@ void to_host_async(rmm::device_uvector<T> const& d, std::vector<T>& h, cuda::str
   h.resize(d.size());
   copy_async(h.data(), d.data(), d.size() * sizeof(T), stream);
 }
+
+// Batches arbitrary device->host metadata reads into a single GPU gather + single D2H transfer
+// to avoid per-item implicit stream synchronizations on pageable host memory.
+struct D2HBatch {
+  struct Item {
+    uint8_t const* d_src;
+    uint8_t* h_dst;
+    size_t bytes;
+    size_t pack_off;
+  };
+  std::vector<Item> items;
+  size_t total_bytes = 0u;
+
+  void add(void const* d_src, void* h_dst, size_t bytes)
+  {
+    if (bytes == 0u) { return; }
+    size_t const off = static_cast<size_t>(align8(total_bytes));
+    items.push_back({static_cast<uint8_t const*>(d_src), static_cast<uint8_t*>(h_dst), bytes, off});
+    total_bytes = off + bytes;
+  }
+
+  template <typename T>
+  void add_vec(rmm::device_uvector<T> const& d_vec, std::vector<T>& h_vec)
+  {
+    h_vec.resize(d_vec.size());
+    add(d_vec.data(), h_vec.data(), d_vec.size() * sizeof(T));
+  }
+
+  template <typename CopyLauncher>
+  void flush_sync(CopyLauncher&& launch_copy,
+                  cuda::stream_ref stream,
+                  rmm::device_async_resource_ref mr)
+  {
+    if (items.empty()) { return; }
+    if (items.size() == 1u) {
+      copy_async(items[0].h_dst, items[0].d_src, items[0].bytes, stream);
+      stream.sync();
+      items.clear();
+      total_bytes = 0u;
+      return;
+    }
+    rmm::device_buffer d_pack(total_bytes, stream, mr);
+    auto* d_base = static_cast<uint8_t*>(d_pack.data());
+    std::vector<ChunkCopyTask> tasks;
+    tasks.reserve(items.size());
+    constexpr size_t kCopyChunk = 65536u;
+    for (auto const& it : items) {
+      for (size_t off = 0u; off < it.bytes; off += kCopyChunk) {
+        uint32_t const sz = static_cast<uint32_t>(std::min(kCopyChunk, it.bytes - off));
+        tasks.push_back({it.d_src + off, d_base + it.pack_off + off, sz, 0u});
+      }
+    }
+    auto d_tasks = to_device_async(tasks, stream, mr);
+    launch_copy(d_tasks.data(), static_cast<uint32_t>(tasks.size()));
+    std::vector<uint8_t> h_pack(total_bytes);
+    copy_async(h_pack.data(), d_base, total_bytes, stream);
+    stream.sync();
+    for (auto const& it : items) {
+      std::memcpy(it.h_dst, h_pack.data() + it.pack_off, it.bytes);
+    }
+    items.clear();
+    total_bytes = 0u;
+  }
+};
 
 inline void write_be32(uint8_t* p, uint32_t v) noexcept
 {

@@ -157,7 +157,7 @@ __global__ void gather_slice_str_lz4_meta_kernel(int32_t const* __restrict__ d_o
   uint32_t const i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= ntk) { return; }
   DecodeSliceTask const tk = tasks[i];
-  if (tk.encoding == static_cast<uint8_t>(ShufEnc::STRING_LZ4)) {
+  if (tk.encoding == static_cast<uint8_t>(ShufEnc::STRING_ANS)) {
     out_dst_ch[i] = d_oo[tk.out_row_off];
     if (need_uncomp_ch) {
       uint8_t const* p =
@@ -242,7 +242,7 @@ __global__ void batched_decode_str_lens_kernel(uint8_t const* __restrict__ d_dat
           }
         }
       }
-    } else if (tk.encoding == static_cast<uint8_t>(ShufEnc::STRING_LZ4)) {
+    } else if (tk.encoding == static_cast<uint8_t>(ShufEnc::STRING_ANS)) {
       auto const* s_offs    = reinterpret_cast<int32_t const*>(d_pay);
       int32_t const first_o = s_offs[0];
       int32_t const total_o = s_offs[n];
@@ -344,6 +344,33 @@ __global__ void batched_decode_str_copy_kernel(uint8_t const* __restrict__ d_dat
       for (int32_t k = 0; k < len; ++k) {
         out_chars[dst + k] = s_chars[src + k];
       }
+    }
+  }
+}
+
+// Batched device-to-device copy kernel used to stage unaligned ANS inputs/outputs to 16B bounds.
+__global__ void copy_chunk_tasks_dec_kernel(ChunkCopyTask const* __restrict__ tasks,
+                                            uint32_t num_tasks)
+{
+  uint32_t const idx = blockIdx.x;
+  if (idx >= num_tasks) { return; }
+  ChunkCopyTask const tk = tasks[idx];
+  uint8_t const* s       = tk.src_ptr;
+  uint8_t* d             = tk.dst_ptr;
+  uint32_t const nb      = tk.size;
+  if (((reinterpret_cast<uintptr_t>(s) | reinterpret_cast<uintptr_t>(d)) & 3u) == 0u) {
+    uint32_t const n4 = nb >> 2;
+    auto const* s4    = reinterpret_cast<uint32_t const*>(s);
+    auto* d4          = reinterpret_cast<uint32_t*>(d);
+    for (uint32_t i = threadIdx.x; i < n4; i += blockDim.x) {
+      d4[i] = s4[i];
+    }
+    for (uint32_t i = (n4 << 2) + threadIdx.x; i < nb; i += blockDim.x) {
+      d[i] = s[i];
+    }
+  } else {
+    for (uint32_t i = threadIdx.x; i < nb; i += blockDim.x) {
+      d[i] = s[i];
     }
   }
 }

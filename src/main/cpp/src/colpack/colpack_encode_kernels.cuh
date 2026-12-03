@@ -86,8 +86,7 @@ __global__ void pack_for256_direct_kernel(T const* __restrict__ data,
                                           int64_t const* __restrict__ min_vals,
                                           uint8_t const* __restrict__ bit_widths,
                                           uint32_t const* __restrict__ blk_word_offs,
-                                          uint64_t const* __restrict__ dst_payload_offs,
-                                          uint8_t* __restrict__ d_out)
+                                          uint8_t* const* __restrict__ dst_payload_ptrs)
 {
   __shared__ unsigned long long s_words[260];
 
@@ -96,7 +95,7 @@ __global__ void pack_for256_direct_kernel(T const* __restrict__ data,
   uint32_t const b0      = part_blk_start[p];
   uint32_t const local_b = b - b0;
   uint32_t const local_w = blk_word_offs[b] - blk_word_offs[b0];
-  uint8_t* const dst     = d_out + dst_payload_offs[p];
+  uint8_t* const dst     = dst_payload_ptrs[p];
   For256Layout const fl  = For256Layout::compute(part_nblks[p]);
   uint32_t const bw      = bit_widths[b];
   int64_t const base     = min_vals[b];
@@ -298,8 +297,7 @@ __global__ void gather_str_boundary_offs_kernel(int32_t const* __restrict__ in_o
 }
 
 __global__ void scatter_headers_kernel(uint8_t const* __restrict__ src_hdrs,
-                                       uint8_t* __restrict__ d_out,
-                                       int64_t const* __restrict__ part_offs,
+                                       uint8_t* const* __restrict__ part_dst_ptrs,
                                        uint32_t const* __restrict__ part_lens,
                                        size_t hdr_stride,
                                        uint32_t num_parts)
@@ -307,7 +305,7 @@ __global__ void scatter_headers_kernel(uint8_t const* __restrict__ src_hdrs,
   uint32_t const p = blockIdx.x;
   if (p >= num_parts || part_lens[p] == 0u) { return; }
   uint8_t const* s = src_hdrs + static_cast<size_t>(p) * hdr_stride;
-  uint8_t* d       = d_out + part_offs[p];
+  uint8_t* d       = part_dst_ptrs[p];
   for (size_t i = threadIdx.x; i < hdr_stride; i += blockDim.x) {
     d[i] = s[i];
   }
@@ -315,14 +313,13 @@ __global__ void scatter_headers_kernel(uint8_t const* __restrict__ src_hdrs,
 
 __global__ void scatter_dict_blob_kernel(uint8_t const* __restrict__ d_blob,
                                          size_t blob_sz,
-                                         uint8_t* __restrict__ d_out,
-                                         uint64_t const* __restrict__ dst_payload_offs,
+                                         uint8_t* const* __restrict__ dst_payload_ptrs,
                                          uint32_t const* __restrict__ part_row_len,
                                          uint32_t num_parts)
 {
   uint32_t const p = blockIdx.x;
   if (p >= num_parts || part_row_len[p] == 0u) { return; }
-  uint8_t* dst          = d_out + dst_payload_offs[p];
+  uint8_t* dst          = dst_payload_ptrs[p];
   uint32_t const tid    = blockIdx.y * blockDim.x + threadIdx.x;
   uint32_t const stride = gridDim.y * blockDim.x;
   for (size_t i = tid; i < blob_sz; i += stride) {
@@ -330,18 +327,44 @@ __global__ void scatter_dict_blob_kernel(uint8_t const* __restrict__ d_blob,
   }
 }
 
-// Copies compressed 64 KiB LZ4 sub-chunks and multi-chunk headers directly into final output.
-__global__ void scatter_lz4_tasks_kernel(uint8_t const* __restrict__ comp_base,
+// Batched device-to-device staging copy for 16-byte alignment of unaligned ANS input chunks.
+__global__ void copy_chunk_tasks_enc_kernel(ChunkCopyTask const* __restrict__ tasks,
+                                            uint32_t num_tasks)
+{
+  uint32_t const idx = blockIdx.x;
+  if (idx >= num_tasks) { return; }
+  ChunkCopyTask const tk = tasks[idx];
+  uint8_t const* s       = tk.src_ptr;
+  uint8_t* d             = tk.dst_ptr;
+  uint32_t const nb      = tk.size;
+  if (((reinterpret_cast<uintptr_t>(s) | reinterpret_cast<uintptr_t>(d)) & 3u) == 0u) {
+    uint32_t const n4 = nb >> 2;
+    auto const* s4    = reinterpret_cast<uint32_t const*>(s);
+    auto* d4          = reinterpret_cast<uint32_t*>(d);
+    for (uint32_t i = threadIdx.x; i < n4; i += blockDim.x) {
+      d4[i] = s4[i];
+    }
+    for (uint32_t i = (n4 << 2) + threadIdx.x; i < nb; i += blockDim.x) {
+      d[i] = s[i];
+    }
+  } else {
+    for (uint32_t i = threadIdx.x; i < nb; i += blockDim.x) {
+      d[i] = s[i];
+    }
+  }
+}
+
+// Copies compressed 64 KiB rANS sub-chunks and multi-chunk headers directly into final output.
+__global__ void scatter_ans_tasks_kernel(uint8_t const* __restrict__ comp_base,
                                          uint8_t const* __restrict__ hdr_base,
-                                         uint8_t* __restrict__ d_out,
-                                         Lz4ScatterTask const* __restrict__ tasks,
+                                         AnsScatterTask const* __restrict__ tasks,
                                          uint32_t num_tasks)
 {
   uint32_t const idx = blockIdx.x;
   if (idx >= num_tasks) { return; }
-  Lz4ScatterTask const tk = tasks[idx];
+  AnsScatterTask const tk = tasks[idx];
   uint8_t const* s        = (tk.from_hdr ? hdr_base : comp_base) + tk.src_off;
-  uint8_t* d              = d_out + tk.dst_off;
+  uint8_t* d              = tk.dst_ptr;
   uint32_t const nb       = tk.size;
   if (((reinterpret_cast<uintptr_t>(s) | reinterpret_cast<uintptr_t>(d)) & 3u) == 0u) {
     uint32_t const n4 = nb >> 2;
@@ -362,8 +385,7 @@ __global__ void scatter_lz4_tasks_kernel(uint8_t const* __restrict__ comp_base,
 
 // Scatters raw fixed-width partition bytes (skipping partitions encoded via LZ4).
 __global__ void scatter_fixed_raw_kernel(uint8_t const* __restrict__ raw_base,
-                                         uint8_t* __restrict__ d_out,
-                                         uint64_t const* __restrict__ dst_payload_offs,
+                                         uint8_t* const* __restrict__ dst_payload_ptrs,
                                          uint64_t const* __restrict__ lz4_comp_szs,
                                          uint32_t const* __restrict__ part_row_start,
                                          uint32_t const* __restrict__ part_row_len,
@@ -373,7 +395,7 @@ __global__ void scatter_fixed_raw_kernel(uint8_t const* __restrict__ raw_base,
   uint32_t const p = blockIdx.x;
   if (p >= num_parts || part_row_len[p] == 0u) { return; }
   if (lz4_comp_szs != nullptr && lz4_comp_szs[p] > 0ULL) { return; }
-  uint8_t* d            = d_out + dst_payload_offs[p];
+  uint8_t* d            = dst_payload_ptrs[p];
   size_t const nb       = static_cast<size_t>(part_row_len[p]) * elem_size;
   uint8_t const* s      = raw_base + static_cast<size_t>(part_row_start[p]) * elem_size;
   uint32_t const tid    = blockIdx.y * blockDim.x + threadIdx.x;
@@ -399,8 +421,7 @@ __global__ void scatter_fixed_raw_kernel(uint8_t const* __restrict__ raw_base,
 __global__ void scatter_string_kernel(int32_t const* __restrict__ in_offs,
                                       char const* __restrict__ raw_chars,
                                       uint32_t src_col_off,
-                                      uint8_t* __restrict__ d_out,
-                                      uint64_t const* __restrict__ dst_payload_offs,
+                                      uint8_t* const* __restrict__ dst_payload_ptrs,
                                       uint64_t const* __restrict__ lz4_comp_szs,
                                       uint32_t const* __restrict__ part_row_start,
                                       uint32_t const* __restrict__ part_row_len,
@@ -411,7 +432,7 @@ __global__ void scatter_string_kernel(int32_t const* __restrict__ in_offs,
   uint32_t const len    = part_row_len[p];
   uint32_t const r0     = src_col_off + part_row_start[p];
   int32_t const base    = in_offs[r0];
-  uint8_t* dst          = d_out + dst_payload_offs[p];
+  uint8_t* dst          = dst_payload_ptrs[p];
   uint32_t const tid    = blockIdx.y * blockDim.x + threadIdx.x;
   uint32_t const stride = gridDim.y * blockDim.x;
   for (uint32_t i = tid; i <= len; i += stride) {
@@ -427,8 +448,7 @@ __global__ void scatter_string_kernel(int32_t const* __restrict__ in_offs,
 
 __global__ void scatter_bitmask_kernel(cudf::bitmask_type const* __restrict__ src_mask,
                                        uint32_t src_col_off,
-                                       uint8_t* __restrict__ d_out,
-                                       uint64_t const* __restrict__ dst_null_offs,
+                                       uint8_t* const* __restrict__ dst_null_ptrs,
                                        uint32_t const* __restrict__ part_row_start,
                                        uint32_t const* __restrict__ part_row_len,
                                        uint32_t num_parts)
@@ -438,7 +458,7 @@ __global__ void scatter_bitmask_kernel(cudf::bitmask_type const* __restrict__ sr
   uint32_t const len    = part_row_len[p];
   uint32_t const r0     = src_col_off + part_row_start[p];
   uint32_t const nwords = (len + 31u) >> 5;
-  uint8_t* dst          = d_out + dst_null_offs[p];
+  uint8_t* dst          = dst_null_ptrs[p];
   uint32_t const tid    = blockIdx.y * blockDim.x + threadIdx.x;
   uint32_t const stride = gridDim.y * blockDim.x;
   for (uint32_t w = tid; w < nwords; w += stride) {

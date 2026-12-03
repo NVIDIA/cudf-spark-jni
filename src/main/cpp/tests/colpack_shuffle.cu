@@ -332,7 +332,7 @@ TEST_F(ColPackShuffleTest, Int64ExtremeRangeNoOverflowAndAllNullBlocks)
   verify_roundtrip(tv, tv, {256, 512});
 }
 
-TEST_F(ColPackShuffleTest, FloatUnsampledNegZeroAndNullableLz4Encoding)
+TEST_F(ColPackShuffleTest, FloatUnsampledNegZeroAndNullableAnsEncoding)
 {
   // 16384 doubles = 128 KiB (> kMinLz4TotalBytes = 64 KiB) so nullable sparse doubles hit LZ4,
   // and dense ALP column puts -0.0 at row 1 (skipped by stride=8 probe!) to exercise full-pass
@@ -372,7 +372,7 @@ TEST_F(ColPackShuffleTest, FloatUnsampledNegZeroAndNullableLz4Encoding)
   auto const* metas = reinterpret_cast<ShufColMeta const*>(h_frame0.data() + sizeof(ColPackHeader));
   EXPECT_EQ(metas[0].encoding, static_cast<uint8_t>(ShufEnc::RAW_FIXED));
   EXPECT_EQ(metas[1].encoding, static_cast<uint8_t>(ShufEnc::FLOAT_ALP));
-  EXPECT_EQ(metas[2].encoding, static_cast<uint8_t>(ShufEnc::NVCOMP_LZ4));
+  EXPECT_EQ(metas[2].encoding, static_cast<uint8_t>(ShufEnc::NVCOMP_ANS));
 
   auto dec     = decode_device_buffers({static_cast<uint8_t const*>(enc.data->data())},
                                        {static_cast<size_t>(h_offs[1])},
@@ -383,7 +383,7 @@ TEST_F(ColPackShuffleTest, FloatUnsampledNegZeroAndNullableLz4Encoding)
   EXPECT_TRUE(h_val == 0.0 && std::signbit(h_val));
 }
 
-TEST_F(ColPackShuffleTest, StringDictLz4AndNonEmptyNullPhysicalPreservation)
+TEST_F(ColPackShuffleTest, StringDictAnsAndNonEmptyNullPhysicalPreservation)
 {
   constexpr int N = 4096;
   std::vector<std::string> low_card(N);
@@ -428,7 +428,7 @@ TEST_F(ColPackShuffleTest, StringDictLz4AndNonEmptyNullPhysicalPreservation)
                            h_p1.size(),
                            cudaMemcpyDefault));
   auto const* m1 = reinterpret_cast<ShufColMeta const*>(h_p1.data() + sizeof(ColPackHeader));
-  EXPECT_EQ(m1[0].encoding, static_cast<uint8_t>(ShufEnc::STRING_LZ4));
+  EXPECT_EQ(m1[0].encoding, static_cast<uint8_t>(ShufEnc::STRING_ANS));
 
   std::vector<uint8_t const*> ptrs;
   std::vector<size_t> lens;
@@ -696,7 +696,7 @@ TEST_F(ColPackShuffleTest, CoalescedStringOverflowThrowsStdOverflowError)
                std::overflow_error);
 }
 
-TEST_F(ColPackShuffleTest, MultiChunkLz4RoundtripAndCorruptSubChunkRejected)
+TEST_F(ColPackShuffleTest, MultiChunkAnsRoundtripAndCorruptSubChunkRejected)
 {
   // Single partition > 256 KiB exercises 64 KiB multi-chunk NVCOMP_LZ4 and STRING_LZ4 on both
   // KCPK (host-mirrored) and UCX (device-only) decode paths.
@@ -720,8 +720,8 @@ TEST_F(ColPackShuffleTest, MultiChunkLz4RoundtripAndCorruptSubChunkRejected)
   std::vector<uint8_t> frame(static_cast<size_t>(h_offs[1]));
   CUDF_CUDA_TRY(cudaMemcpy(frame.data(), enc.data->data(), frame.size(), cudaMemcpyDefault));
   auto const* metas = reinterpret_cast<ShufColMeta const*>(frame.data() + sizeof(ColPackHeader));
-  ASSERT_EQ(metas[0].encoding, static_cast<uint8_t>(ShufEnc::NVCOMP_LZ4));
-  ASSERT_EQ(metas[1].encoding, static_cast<uint8_t>(ShufEnc::STRING_LZ4));
+  ASSERT_EQ(metas[0].encoding, static_cast<uint8_t>(ShufEnc::NVCOMP_ANS));
+  ASSERT_EQ(metas[1].encoding, static_cast<uint8_t>(ShufEnc::STRING_ANS));
   auto* sub0_len = reinterpret_cast<uint32_t*>(frame.data() + metas[0].payload_offset);
   *sub0_len += 1u;  // Breaks sum(sub_lens) == payload_size - k * 4
   rmm::device_buffer d_bad(frame.data(), frame.size(), cudf::get_default_stream());

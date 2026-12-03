@@ -34,7 +34,7 @@
 #include <cuda_runtime_api.h>
 #include <thrust/scan.h>
 
-#include <nvcomp/lz4.h>
+#include <nvcomp/ans.h>
 
 #include <algorithm>
 #include <climits>
@@ -231,7 +231,12 @@ colpack_split_result split_and_encode(cudf::table_view const& table,
     }
   }
 
-  auto launch_for_stats = [&]<typename T>(ColWork& w, T const* d_in, cudf::column_view const& cv) {
+  auto launch_copy_enc = [&](ChunkCopyTask const* d_tasks, uint32_t n) {
+    if (n > 0u) { copy_chunk_tasks_enc_kernel<<<n, 256, 0, stream.get()>>>(d_tasks, n); }
+  };
+
+  auto launch_for_stats = [&]<typename T>(
+                            ColWork& w, T const* d_in, cudf::column_view const& cv, D2HBatch& d2h) {
     w.d_mins.resize(total_blks, stream);
     w.d_bws.resize(total_blks, stream);
     w.d_word_offs.resize(stride_wo, stream);
@@ -252,7 +257,7 @@ colpack_split_result split_and_encode(cudf::table_view const& table,
                            w.d_word_offs.begin(),
                            w.d_word_offs.end(),
                            w.d_word_offs.begin());
-    to_host_async(w.d_word_offs, w.h_word_offs, stream);
+    d2h.add_vec(w.d_word_offs, w.h_word_offs);
   };
 
   auto compute_for_part_sizes =
@@ -281,6 +286,7 @@ colpack_split_result split_and_encode(cudf::table_view const& table,
   std::vector<uint32_t> h_str_probe_kb;
 
   {
+    D2HBatch s1_d2h;
     for (uint32_t c = 0; c < ncols; ++c) {
       ColWork& w    = works[c];
       auto const cv = table.column(static_cast<cudf::size_type>(c));
@@ -289,7 +295,7 @@ colpack_split_result split_and_encode(cudf::table_view const& table,
         w.elem_size = static_cast<uint32_t>(cudf::size_of(cv.type()));
         dispatch_for_type(w.tid, [&]<typename T>() {
           launch_for_stats.template operator()<T>(
-            w, static_cast<T const*>(cv.head()) + cv.offset(), cv);
+            w, static_cast<T const*>(cv.head()) + cv.offset(), cv, s1_d2h);
         });
         phase1_for_cols.push_back(c);
       } else if (w.tid == cudf::type_id::STRING) {
@@ -317,7 +323,7 @@ colpack_split_result split_and_encode(cudf::table_view const& table,
             static_cast<FT const*>(cv.head()) + cv.offset(), nrows, d_alp_ok.data() + i * 5u);
         });
       }
-      to_host_async(d_alp_ok, h_alp_ok, stream);
+      s1_d2h.add_vec(d_alp_ok, h_alp_ok);
     }
 
     rmm::device_uvector<StrProbeDesc> d_str_probes(0, stream, temp_mr);
@@ -343,8 +349,8 @@ colpack_split_result split_and_encode(cudf::table_view const& table,
                                                  static_cast<uint32_t>(str_probe_cols.size()),
                                                  d_str_probe_dist.data(),
                                                  d_str_probe_kb.data());
-      to_host_async(d_str_probe_dist, h_str_probe_dist, stream);
-      to_host_async(d_str_probe_kb, h_str_probe_kb, stream);
+      s1_d2h.add_vec(d_str_probe_dist, h_str_probe_dist);
+      s1_d2h.add_vec(d_str_probe_kb, h_str_probe_kb);
     }
 
     rmm::device_uvector<int32_t> d_str_chars(str_cols.size() * n_parts, stream, temp_mr);
@@ -365,14 +371,11 @@ colpack_split_result split_and_encode(cudf::table_view const& table,
           d_str_starts.data() + i * n_parts,
           static_cast<uint32_t>(n_parts));
       }
-      to_host_async(d_str_chars, h_str_chars, stream);
-      to_host_async(d_str_starts, h_str_starts, stream);
+      s1_d2h.add_vec(d_str_chars, h_str_chars);
+      s1_d2h.add_vec(d_str_starts, h_str_starts);
     }
 
-    if (!phase1_for_cols.empty() || !alp_cand_cols.empty() || !str_probe_cols.empty() ||
-        !str_cols.empty()) {
-      stream.sync();
-    }
+    s1_d2h.flush_sync(launch_copy_enc, stream, temp_mr);
 
     for (size_t i = 0; i < str_cols.size(); ++i) {
       ColWork& w = works[str_cols[i]];
@@ -422,6 +425,8 @@ colpack_split_result split_and_encode(cudf::table_view const& table,
       }
     }
 
+    D2HBatch s2_d2h;
+
     rmm::device_uvector<uint32_t> d_alp_mis(alp_runs.size(), stream, temp_mr);
     std::vector<uint32_t> h_alp_mis;
     if (!alp_runs.empty()) {
@@ -441,9 +446,9 @@ colpack_split_result split_and_encode(cudf::table_view const& table,
                                               w.d_alp_q.data(),
                                               d_alp_mis.data() + i);
         });
-        launch_for_stats.template operator()<int64_t>(w, w.d_alp_q.data(), cv);
+        launch_for_stats.template operator()<int64_t>(w, w.d_alp_q.data(), cv, s2_d2h);
       }
-      to_host_async(d_alp_mis, h_alp_mis, stream);
+      s2_d2h.add_vec(d_alp_mis, h_alp_mis);
     }
 
     std::vector<uint32_t> dict_final_cols;
@@ -465,13 +470,14 @@ colpack_split_result split_and_encode(cudf::table_view const& table,
     }
     if (!dict_cand_cols.empty()) {
       std::vector<int32_t> h_dict_kb(dict_cand_cols.size(), 0);
+      D2HBatch dict_kb_d2h;
       for (size_t i = 0; i < dict_cand_cols.size(); ++i) {
         cudf::dictionary_column_view const dcv(works[dict_cand_cols[i]].dict_col->view());
         cudf::strings_column_view const ksv(dcv.keys());
-        copy_async(
-          &h_dict_kb[i], ksv.offsets().data<int32_t>() + dcv.keys_size(), sizeof(int32_t), stream);
+        dict_kb_d2h.add(
+          ksv.offsets().data<int32_t>() + dcv.keys_size(), &h_dict_kb[i], sizeof(int32_t));
       }
-      stream.sync();
+      dict_kb_d2h.flush_sync(launch_copy_enc, stream, temp_mr);
       for (size_t i = 0; i < dict_cand_cols.size(); ++i) {
         uint32_t const c = dict_cand_cols[i];
         if (h_dict_kb[i] >= 0 && static_cast<uint32_t>(h_dict_kb[i]) <= kMaxDictBytes) {
@@ -489,13 +495,12 @@ colpack_split_result split_and_encode(cudf::table_view const& table,
           w.h_dict_blob.assign(o_cd, 0u);
           DictPayloadHeader const dh{ds, kb, o_cd};
           std::memcpy(w.h_dict_blob.data(), &dh, sizeof(dh));
-          copy_async(w.h_dict_blob.data() + o_do,
-                     ksv.offsets().data<int32_t>(),
-                     static_cast<size_t>(ds + 1u) * sizeof(int32_t),
-                     stream);
-          copy_async(w.h_dict_blob.data() + o_dc, ksv.chars_begin(stream), kb, stream);
+          s2_d2h.add(ksv.offsets().data<int32_t>(),
+                     w.h_dict_blob.data() + o_do,
+                     static_cast<size_t>(ds + 1u) * sizeof(int32_t));
+          s2_d2h.add(ksv.chars_begin(stream), w.h_dict_blob.data() + o_dc, kb);
           launch_for_stats.template operator()<int32_t>(
-            w, dcv.indices().data<int32_t>() + dcv.offset(), cv);
+            w, dcv.indices().data<int32_t>() + dcv.offset(), cv, s2_d2h);
           dict_final_cols.push_back(c);
         } else {
           works[c].dict_col.reset();
@@ -503,17 +508,19 @@ colpack_split_result split_and_encode(cudf::table_view const& table,
       }
     }
 
-    struct Lz4PartGroup {
+    struct AnsPartGroup {
       uint32_t c;
       size_t p;
       uint32_t first_job;
       uint32_t num_sub;
       size_t raw_bytes;
     };
-    std::vector<Lz4PartGroup> lz4_groups;
+    std::vector<AnsPartGroup> lz4_groups;
     std::vector<void const*> h_lz4_in_ptrs;
     std::vector<size_t> h_lz4_in_szs;
     std::vector<nvcompStatus_t> h_lz4_st;
+    rmm::device_buffer d_ans_in_stage(0u, stream, temp_mr);
+    rmm::device_uvector<ChunkCopyTask> d_ans_stage_tasks(0, stream, temp_mr);
     rmm::device_uvector<void const*> d_lz4_ip(0, stream, temp_mr);
     rmm::device_uvector<size_t> d_lz4_is(0, stream, temp_mr);
     rmm::device_uvector<void*> d_lz4_op(0, stream, temp_mr);
@@ -527,8 +534,8 @@ colpack_split_result split_and_encode(cudf::table_view const& table,
     auto push_lz4_part = [&](uint32_t c, size_t p, uint8_t const* base_ptr, size_t rb) {
       uint32_t const first_job = static_cast<uint32_t>(h_lz4_in_ptrs.size());
       uint32_t n_sub           = 0u;
-      for (size_t off = 0u; off < rb; off += kLz4SubChunkBytes) {
-        size_t const sub_sz = std::min(kLz4SubChunkBytes, rb - off);
+      for (size_t off = 0u; off < rb; off += kAnsSubChunkBytes) {
+        size_t const sub_sz = std::min(kAnsSubChunkBytes, rb - off);
         h_lz4_in_ptrs.push_back(base_ptr + off);
         h_lz4_in_szs.push_back(sub_sz);
         max_chunk_b = std::max(max_chunk_b, sub_sz);
@@ -550,7 +557,7 @@ colpack_split_result split_and_encode(cudf::table_view const& table,
         auto const* ch_base = reinterpret_cast<uint8_t const*>(scv.chars_begin(stream));
         for (size_t p = 0; p < n_parts; ++p) {
           size_t const rb = static_cast<size_t>(w.h_str_part_chars[p]);
-          if (h_part_len[p] > 0u && rb >= kMinLz4ChunkBytes) {
+          if (h_part_len[p] > 0u && rb >= kMinAnsChunkBytes) {
             push_lz4_part(c, p, ch_base + w.h_str_part_starts[p], rb);
           }
         }
@@ -559,33 +566,66 @@ colpack_split_result split_and_encode(cudf::table_view const& table,
           static_cast<uint8_t const*>(cv.head()) + static_cast<size_t>(cv.offset()) * w.elem_size;
         for (size_t p = 0; p < n_parts; ++p) {
           size_t const rb = static_cast<size_t>(h_part_len[p]) * w.elem_size;
-          if (rb >= kMinLz4ChunkBytes) {
+          if (rb >= kMinAnsChunkBytes) {
             push_lz4_part(c, p, col_base + static_cast<size_t>(h_part_start[p]) * w.elem_size, rb);
           }
         }
       }
     }
 
-    if (!h_lz4_in_ptrs.empty() && total_raw_b >= kMinLz4TotalBytes) {
-      size_t const bn                           = h_lz4_in_ptrs.size();
-      nvcompBatchedLZ4CompressOpts_t const opts = nvcompBatchedLZ4CompressDefaultOpts;
-      size_t temp_b                             = 0u;
+    if (!h_lz4_in_ptrs.empty() && total_raw_b >= kMinAnsTotalBytes) {
+      size_t const bn                     = h_lz4_in_ptrs.size();
+      nvcompBatchedANSCompressOpts_t opts = nvcompBatchedANSCompressDefaultOpts;
+      opts.states_per_lane                = 1u;
+      size_t temp_b                       = 0u;
       bool sizes_ok =
-        (nvcompBatchedLZ4CompressGetTempSize(
+        (nvcompBatchedANSCompressGetTempSize(
            bn, max_chunk_b, opts, &temp_b, total_raw_b, stream.get()) == nvcompSuccess);
       h_lz4_out_offs.resize(bn);
       size_t total_out_cap = 0u;
       for (size_t i = 0; sizes_ok && i < bn; ++i) {
         size_t chunk_max = 0u;
-        if (nvcompBatchedLZ4CompressGetMaxOutputChunkSize(h_lz4_in_szs[i], opts, &chunk_max) !=
+        if (nvcompBatchedANSCompressGetMaxOutputChunkSize(h_lz4_in_szs[i], opts, &chunk_max) !=
             nvcompSuccess) {
           sizes_ok = false;
           break;
         }
         h_lz4_out_offs[i] = total_out_cap;
-        total_out_cap += static_cast<size_t>(align8(chunk_max));
+        total_out_cap += static_cast<size_t>(align16(chunk_max));
       }
       if (sizes_ok && total_out_cap > 0u) {
+        // nvCOMP rANS requires 16-byte alignment on input and output chunk pointers.
+        // DECIMAL128 slices are natively 16B-aligned; stage only unaligned slices into one buffer.
+        size_t in_stage_bytes = 0u;
+        for (size_t i = 0; i < bn; ++i) {
+          if ((reinterpret_cast<uintptr_t>(h_lz4_in_ptrs[i]) & 15u) != 0u) {
+            in_stage_bytes += static_cast<size_t>(align16(h_lz4_in_szs[i]));
+          }
+        }
+        if (in_stage_bytes > 0u) {
+          d_ans_in_stage = rmm::device_buffer(in_stage_bytes, stream, temp_mr);
+          auto* st_base  = static_cast<uint8_t*>(d_ans_in_stage.data());
+          std::vector<ChunkCopyTask> h_st_tasks;
+          size_t st_cur = 0u;
+          for (size_t i = 0; i < bn; ++i) {
+            if ((reinterpret_cast<uintptr_t>(h_lz4_in_ptrs[i]) & 15u) != 0u) {
+              uint8_t* dst = st_base + st_cur;
+              h_st_tasks.push_back({static_cast<uint8_t const*>(h_lz4_in_ptrs[i]),
+                                    dst,
+                                    static_cast<uint32_t>(h_lz4_in_szs[i]),
+                                    0u});
+              h_lz4_in_ptrs[i] = dst;
+              st_cur += static_cast<size_t>(align16(h_lz4_in_szs[i]));
+            }
+          }
+          d_ans_stage_tasks = to_device_async(h_st_tasks, stream, temp_mr);
+          copy_chunk_tasks_enc_kernel<<<static_cast<uint32_t>(h_st_tasks.size()),
+                                        256,
+                                        0,
+                                        stream.get()>>>(d_ans_stage_tasks.data(),
+                                                        static_cast<uint32_t>(h_st_tasks.size()));
+        }
+
         d_all_lz4_comp = rmm::device_buffer(total_out_cap, stream, temp_mr);
         std::vector<void*> h_out_ptrs(bn);
         auto* comp_base = static_cast<uint8_t*>(d_all_lz4_comp.data());
@@ -598,7 +638,7 @@ colpack_split_result split_and_encode(cudf::table_view const& table,
         d_lz4_os  = rmm::device_uvector<size_t>(bn, stream, temp_mr);
         d_lz4_st  = rmm::device_uvector<nvcompStatus_t>(bn, stream, temp_mr);
         d_lz4_tmp = rmm::device_buffer(std::max<size_t>(temp_b, 64u), stream, temp_mr);
-        if (nvcompBatchedLZ4CompressAsync(d_lz4_ip.data(),
+        if (nvcompBatchedANSCompressAsync(d_lz4_ip.data(),
                                           d_lz4_is.data(),
                                           max_chunk_b,
                                           bn,
@@ -609,14 +649,14 @@ colpack_split_result split_and_encode(cudf::table_view const& table,
                                           opts,
                                           d_lz4_st.data(),
                                           stream.get()) == nvcompSuccess) {
-          to_host_async(d_lz4_os, h_lz4_os, stream);
-          to_host_async(d_lz4_st, h_lz4_st, stream);
+          s2_d2h.add_vec(d_lz4_os, h_lz4_os);
+          s2_d2h.add_vec(d_lz4_st, h_lz4_st);
           launched_lz4 = true;
         }
       }
     }
 
-    if (!alp_runs.empty() || !dict_final_cols.empty() || launched_lz4) { stream.sync(); }
+    s2_d2h.flush_sync(launch_copy_enc, stream, temp_mr);
 
     for (size_t i = 0; i < alp_runs.size(); ++i) {
       ColWork& w    = works[alp_runs[i].col];
@@ -685,7 +725,7 @@ colpack_split_result split_and_encode(cudf::table_view const& table,
       for (uint32_t c = 0; c < ncols; ++c) {
         if (col_raw[c] > 0u && col_comp[c] * 100u < col_raw[c] * 85u) {
           works[c].enc =
-            (works[c].enc == ShufEnc::RAW_STRING) ? ShufEnc::STRING_LZ4 : ShufEnc::NVCOMP_LZ4;
+            (works[c].enc == ShufEnc::RAW_STRING) ? ShufEnc::STRING_ANS : ShufEnc::NVCOMP_ANS;
           works[c].h_lz4_comp_szs.assign(n_parts, 0u);
           works[c].h_lz4_first_sub.assign(n_parts, 0u);
           works[c].h_lz4_num_sub.assign(n_parts, 0u);
@@ -696,12 +736,12 @@ colpack_split_result split_and_encode(cudf::table_view const& table,
         if (grp_comp_sz[g] == 0u) { continue; }
         auto const& grp = lz4_groups[g];
         ColWork& w      = works[grp.c];
-        if (w.enc != ShufEnc::NVCOMP_LZ4 && w.enc != ShufEnc::STRING_LZ4) { continue; }
+        if (w.enc != ShufEnc::NVCOMP_ANS && w.enc != ShufEnc::STRING_ANS) { continue; }
         w.h_lz4_comp_szs[grp.p]  = grp_comp_sz[g];
         w.h_lz4_first_sub[grp.p] = grp.first_job;
         w.h_lz4_num_sub[grp.p]   = grp.num_sub;
         w.part_payload_sz[grp.p] =
-          (w.enc == ShufEnc::STRING_LZ4)
+          (w.enc == ShufEnc::STRING_ANS)
             ? (static_cast<size_t>(h_part_len[grp.p] + 1u) * sizeof(int32_t) + grp_comp_sz[g])
             : grp_comp_sz[g];
       }
@@ -709,31 +749,32 @@ colpack_split_result split_and_encode(cudf::table_view const& table,
     if (!any_lz4_kept) { d_all_lz4_comp = rmm::device_buffer(0u, stream, temp_mr); }
   }  // Stage-2 temporary scratch buffers freed automatically on scope exit.
 
-  // Stage 3: Plan partition layout, allocate & zero output buffer, and pack directly.
+  // Stage 3: Plan partition layout, allocate & zero output buffer(s), and pack directly.
   std::vector<int64_t> h_part_offsets(n_parts + 1u, 0);
-  std::vector<std::vector<uint64_t>> col_dst_pay(ncols, std::vector<uint64_t>(n_parts, 0u));
-  std::vector<std::vector<uint64_t>> col_dst_null(ncols, std::vector<uint64_t>(n_parts, 0u));
+  std::vector<size_t> h_part_frame_bytes(n_parts, 0u);
+  std::vector<std::vector<uint64_t>> col_local_pay(ncols, std::vector<uint64_t>(n_parts, 0u));
+  std::vector<std::vector<uint64_t>> col_local_null(ncols, std::vector<uint64_t>(n_parts, 0u));
 
   size_t total_out = 0u;
   for (size_t p = 0; p < n_parts; ++p) {
     h_part_offsets[p] = static_cast<int64_t>(total_out);
     if (h_part_len[p] == 0u) { continue; }
-    size_t const colpack_base = total_out + kudo_hdr;
     size_t cur = static_cast<size_t>(align8(sizeof(ColPackHeader) + ncols * sizeof(ShufColMeta)));
     for (uint32_t c = 0; c < ncols; ++c) {
-      col_dst_pay[c][p] = colpack_base + cur;
-      cur               = static_cast<size_t>(align8(cur + works[c].part_payload_sz[p]));
+      col_local_pay[c][p] = cur;
+      cur                 = static_cast<size_t>(align8(cur + works[c].part_payload_sz[p]));
       if (works[c].has_nulls) {
-        col_dst_null[c][p] = colpack_base + cur;
-        cur                = static_cast<size_t>(align8(cur + works[c].part_null_sz[p]));
+        col_local_null[c][p] = cur;
+        cur                  = static_cast<size_t>(align8(cur + works[c].part_null_sz[p]));
       }
     }
-    if (include_kudo_header) {
+    if (kudo_hdr > 0u) {
       CUDF_EXPECTS(
         cur <= static_cast<size_t>(INT32_MAX),
         "colpack::split_and_encode: single partition exceeds 2 GiB KudoTableHeader limit");
     }
-    total_out += kudo_hdr + cur;
+    h_part_frame_bytes[p] = kudo_hdr + cur;
+    total_out += h_part_frame_bytes[p];
   }
   h_part_offsets[n_parts] = static_cast<int64_t>(total_out);
 
@@ -741,15 +782,18 @@ colpack_split_result split_and_encode(cudf::table_view const& table,
   auto* d_base = static_cast<uint8_t*>(d_data->data());
   CUDF_CUDA_TRY(cudaMemsetAsync(d_base, 0, d_data->size(), stream.get()));
   auto d_offs = to_device_async(h_part_offsets, stream, mr);
+  std::vector<uint8_t*> h_part_base_ptrs(n_parts, nullptr);
+  for (size_t p = 0; p < n_parts; ++p) {
+    if (h_part_frame_bytes[p] > 0u) { h_part_base_ptrs[p] = d_base + h_part_offsets[p]; }
+  }
 
   size_t const hdr_stride = kudo_hdr + sizeof(ColPackHeader) + ncols * sizeof(ShufColMeta);
   std::vector<uint8_t> h_hdrs(n_parts * hdr_stride, 0u);
   for (size_t p = 0; p < n_parts; ++p) {
     if (h_part_len[p] == 0u) { continue; }
-    uint8_t* hp = h_hdrs.data() + p * hdr_stride;
-    size_t const colpack_bytes =
-      static_cast<size_t>(h_part_offsets[p + 1u] - h_part_offsets[p]) - kudo_hdr;
-    if (include_kudo_header) {
+    uint8_t* hp                = h_hdrs.data() + p * hdr_stride;
+    size_t const colpack_bytes = h_part_frame_bytes[p] - kudo_hdr;
+    if (kudo_hdr > 0u) {
       write_be32(hp + 0, kKudoColPackMagic);
       write_be32(hp + 8, h_part_len[p]);
       write_be32(hp + 20, static_cast<uint32_t>(colpack_bytes));
@@ -757,20 +801,19 @@ colpack_split_result split_and_encode(cudf::table_view const& table,
     }
     ColPackHeader const lh{kColPackMagic, h_part_len[p], ncols, kColPackVersion};
     std::memcpy(hp + kudo_hdr, &lh, sizeof(lh));
-    size_t const colpack_base = static_cast<size_t>(h_part_offsets[p]) + kudo_hdr;
     for (uint32_t c = 0; c < ncols; ++c) {
       ColWork const& w = works[c];
       ShufColMeta m{};
-      m.payload_offset = col_dst_pay[c][p] - colpack_base;
+      m.payload_offset = col_local_pay[c][p];
       m.payload_size   = w.part_payload_sz[p];
-      m.null_offset    = w.has_nulls ? (col_dst_null[c][p] - colpack_base) : 0ULL;
+      m.null_offset    = w.has_nulls ? col_local_null[c][p] : 0ULL;
       m.null_size      = w.part_null_sz[p];
       m.has_nulls      = w.has_nulls ? 1u : 0u;
       m.scale          = w.scale;
       m.type_id        = static_cast<uint8_t>(w.tid);
-      if (w.enc == ShufEnc::NVCOMP_LZ4 && w.h_lz4_comp_szs[p] == 0u) {
+      if (w.enc == ShufEnc::NVCOMP_ANS && w.h_lz4_comp_szs[p] == 0u) {
         m.encoding = static_cast<uint8_t>(ShufEnc::RAW_FIXED);
-      } else if (w.enc == ShufEnc::STRING_LZ4 && w.h_lz4_comp_szs[p] == 0u) {
+      } else if (w.enc == ShufEnc::STRING_ANS && w.h_lz4_comp_szs[p] == 0u) {
         m.encoding = static_cast<uint8_t>(ShufEnc::RAW_STRING);
         m.extra    = static_cast<uint32_t>(w.h_str_part_chars[p]);
       } else {
@@ -781,61 +824,66 @@ colpack_split_result split_and_encode(cudf::table_view const& table,
           m.extra = w.alp_exp;
         } else if (w.enc == ShufEnc::RAW_STRING) {
           m.extra = static_cast<uint32_t>(w.h_str_part_chars[p]);
-        } else if (w.enc == ShufEnc::NVCOMP_LZ4 || w.enc == ShufEnc::STRING_LZ4) {
+        } else if (w.enc == ShufEnc::NVCOMP_ANS || w.enc == ShufEnc::STRING_ANS) {
           m.extra = static_cast<uint32_t>(w.h_lz4_comp_szs[p]);
         }
       }
       std::memcpy(hp + kudo_hdr + sizeof(lh) + c * sizeof(ShufColMeta), &m, sizeof(m));
     }
   }
+
+  auto d_part_base_ptrs = to_device_async(h_part_base_ptrs, stream, temp_mr);
   rmm::device_buffer d_hdrs(h_hdrs.size(), stream, temp_mr);
   copy_async(d_hdrs.data(), h_hdrs.data(), h_hdrs.size(), stream);
   if (!h_hdrs.empty()) {
     scatter_headers_kernel<<<static_cast<uint32_t>(n_parts), 64, 0, stream.get()>>>(
       static_cast<uint8_t const*>(d_hdrs.data()),
-      d_base,
-      d_offs.data(),
+      d_part_base_ptrs.data(),
       d_part_len,
       hdr_stride,
       static_cast<uint32_t>(n_parts));
   }
 
   size_t const null_slab_base = static_cast<size_t>(ncols) * n_parts;
-  std::vector<uint64_t> h_offset_slab(2u * null_slab_base, 0u);
+  std::vector<uint8_t*> h_ptr_slab(2u * null_slab_base, nullptr);
+  std::vector<uint64_t> h_lz4_sz_slab;
   std::vector<size_t> dict_code_off(ncols, 0u), lz4_sz_off(ncols, 0u);
   std::vector<uint8_t> h_dict_slab;
   std::vector<size_t> dict_blob_off(ncols, 0u);
-  std::vector<Lz4ScatterTask> h_lz4_scatter;
+  std::vector<AnsScatterTask> h_lz4_scatter;
   std::vector<uint32_t> h_lz4_hdr_u32;
 
   for (uint32_t c = 0; c < ncols; ++c) {
-    std::memcpy(h_offset_slab.data() + static_cast<size_t>(c) * n_parts,
-                col_dst_pay[c].data(),
-                n_parts * sizeof(uint64_t));
-    if (works[c].has_nulls) {
-      std::memcpy(h_offset_slab.data() + null_slab_base + static_cast<size_t>(c) * n_parts,
-                  col_dst_null[c].data(),
-                  n_parts * sizeof(uint64_t));
+    for (size_t p = 0; p < n_parts; ++p) {
+      if (h_part_base_ptrs[p] == nullptr) { continue; }
+      uint8_t* colpack_ptr                             = h_part_base_ptrs[p] + kudo_hdr;
+      h_ptr_slab[static_cast<size_t>(c) * n_parts + p] = colpack_ptr + col_local_pay[c][p];
+      if (works[c].has_nulls) {
+        h_ptr_slab[null_slab_base + static_cast<size_t>(c) * n_parts + p] =
+          colpack_ptr + col_local_null[c][p];
+      }
     }
     if (works[c].enc == ShufEnc::DICT_BITPACK) {
       dict_blob_off[c] = h_dict_slab.size();
       h_dict_slab.insert(
         h_dict_slab.end(), works[c].h_dict_blob.begin(), works[c].h_dict_blob.end());
-      dict_code_off[c] = h_offset_slab.size();
+      dict_code_off[c] = h_ptr_slab.size();
       for (size_t p = 0; p < n_parts; ++p) {
-        h_offset_slab.push_back(
-          (h_part_len[p] > 0u) ? (col_dst_pay[c][p] + works[c].h_dict_blob.size()) : 0ULL);
+        h_ptr_slab.push_back(
+          (h_part_base_ptrs[p] != nullptr)
+            ? (h_part_base_ptrs[p] + kudo_hdr + col_local_pay[c][p] + works[c].h_dict_blob.size())
+            : nullptr);
       }
-    } else if (works[c].enc == ShufEnc::NVCOMP_LZ4 || works[c].enc == ShufEnc::STRING_LZ4) {
-      lz4_sz_off[c] = h_offset_slab.size();
-      h_offset_slab.insert(
-        h_offset_slab.end(), works[c].h_lz4_comp_szs.begin(), works[c].h_lz4_comp_szs.end());
+    } else if (works[c].enc == ShufEnc::NVCOMP_ANS || works[c].enc == ShufEnc::STRING_ANS) {
+      lz4_sz_off[c] = h_lz4_sz_slab.size();
+      h_lz4_sz_slab.insert(
+        h_lz4_sz_slab.end(), works[c].h_lz4_comp_szs.begin(), works[c].h_lz4_comp_szs.end());
       for (size_t p = 0; p < n_parts; ++p) {
         if (works[c].h_lz4_comp_szs[p] == 0u) { continue; }
-        uint64_t dst_cur =
-          col_dst_pay[c][p] + ((works[c].enc == ShufEnc::STRING_LZ4)
-                                 ? (static_cast<uint64_t>(h_part_len[p] + 1u) * sizeof(int32_t))
-                                 : 0ULL);
+        uint8_t* dst_cur = h_part_base_ptrs[p] + kudo_hdr + col_local_pay[c][p] +
+                           ((works[c].enc == ShufEnc::STRING_ANS)
+                              ? (static_cast<size_t>(h_part_len[p] + 1u) * sizeof(int32_t))
+                              : 0u);
         uint32_t const first_sub = works[c].h_lz4_first_sub[p];
         uint32_t const n_sub     = works[c].h_lz4_num_sub[p];
         if (n_sub > 1u) {
@@ -857,24 +905,24 @@ colpack_split_result split_and_encode(cudf::table_view const& table,
       }
     }
   }
-  auto d_offset_slab = to_device_async(h_offset_slab, stream, temp_mr);
+  auto d_ptr_slab    = to_device_async(h_ptr_slab, stream, temp_mr);
+  auto d_lz4_sz_slab = to_device_async(h_lz4_sz_slab, stream, temp_mr);
   rmm::device_buffer d_dict_slab(h_dict_slab.size(), stream, temp_mr);
   copy_async(d_dict_slab.data(), h_dict_slab.data(), h_dict_slab.size(), stream);
   auto d_lz4_scatter = to_device_async(h_lz4_scatter, stream, temp_mr);
   auto d_lz4_hdr_u32 = to_device_async(h_lz4_hdr_u32, stream, temp_mr);
 
   if (!h_lz4_scatter.empty()) {
-    scatter_lz4_tasks_kernel<<<static_cast<uint32_t>(h_lz4_scatter.size()), 256, 0, stream.get()>>>(
+    scatter_ans_tasks_kernel<<<static_cast<uint32_t>(h_lz4_scatter.size()), 256, 0, stream.get()>>>(
       static_cast<uint8_t const*>(d_all_lz4_comp.data()),
       reinterpret_cast<uint8_t const*>(d_lz4_hdr_u32.data()),
-      d_base,
       d_lz4_scatter.data(),
       static_cast<uint32_t>(h_lz4_scatter.size()));
   }
 
   auto launch_pack_direct =
     [&]<typename T>(
-      ColWork const& w, T const* d_in, cudf::column_view const& cv, uint64_t const* d_dst_offs) {
+      ColWork const& w, T const* d_in, cudf::column_view const& cv, uint8_t* const* d_dst_ptrs) {
       if (total_blks == 0u) { return; }
       pack_for256_direct_kernel<T>
         <<<total_blks, 256, 0, stream.get()>>>(d_in,
@@ -888,8 +936,7 @@ colpack_split_result split_and_encode(cudf::table_view const& table,
                                                w.d_mins.data(),
                                                w.d_bws.data(),
                                                w.d_word_offs.data(),
-                                               d_dst_offs,
-                                               d_base);
+                                               d_dst_ptrs);
     };
 
   uint32_t const avg_part_rows =
@@ -899,51 +946,46 @@ colpack_split_result split_and_encode(cudf::table_view const& table,
   dim3 const sc_grid(static_cast<uint32_t>(n_parts), y_sc);
 
   for (uint32_t c = 0; c < ncols; ++c) {
-    ColWork const& w          = works[c];
-    auto const cv             = table.column(static_cast<cudf::size_type>(c));
-    uint64_t const* d_col_dst = d_offset_slab.data() + static_cast<size_t>(c) * n_parts;
+    ColWork const& w           = works[c];
+    auto const cv              = table.column(static_cast<cudf::size_type>(c));
+    uint8_t* const* d_col_ptrs = d_ptr_slab.data() + static_cast<size_t>(c) * n_parts;
 
     if (w.enc == ShufEnc::FOR_BITPACK) {
       dispatch_for_type(w.tid, [&]<typename T>() {
         launch_pack_direct.template operator()<T>(
-          w, static_cast<T const*>(cv.head()) + cv.offset(), cv, d_col_dst);
+          w, static_cast<T const*>(cv.head()) + cv.offset(), cv, d_col_ptrs);
       });
     } else if (w.enc == ShufEnc::FLOAT_ALP) {
-      launch_pack_direct.template operator()<int64_t>(w, w.d_alp_q.data(), cv, d_col_dst);
+      launch_pack_direct.template operator()<int64_t>(w, w.d_alp_q.data(), cv, d_col_ptrs);
     } else if (w.enc == ShufEnc::DICT_BITPACK) {
       scatter_dict_blob_kernel<<<sc_grid, 256, 0, stream.get()>>>(
         static_cast<uint8_t const*>(d_dict_slab.data()) + dict_blob_off[c],
         w.h_dict_blob.size(),
-        d_base,
-        d_col_dst,
+        d_col_ptrs,
         d_part_len,
         static_cast<uint32_t>(n_parts));
       cudf::dictionary_column_view const dcv(w.dict_col->view());
-      launch_pack_direct.template operator()<int32_t>(w,
-                                                      dcv.indices().data<int32_t>() + dcv.offset(),
-                                                      cv,
-                                                      d_offset_slab.data() + dict_code_off[c]);
-    } else if (w.enc == ShufEnc::NVCOMP_LZ4 || w.enc == ShufEnc::RAW_FIXED) {
-      bool const is_lz4 = (w.enc == ShufEnc::NVCOMP_LZ4);
+      launch_pack_direct.template operator()<int32_t>(
+        w, dcv.indices().data<int32_t>() + dcv.offset(), cv, d_ptr_slab.data() + dict_code_off[c]);
+    } else if (w.enc == ShufEnc::NVCOMP_ANS || w.enc == ShufEnc::RAW_FIXED) {
+      bool const is_lz4 = (w.enc == ShufEnc::NVCOMP_ANS);
       scatter_fixed_raw_kernel<<<sc_grid, 256, 0, stream.get()>>>(
         static_cast<uint8_t const*>(cv.head()) + static_cast<size_t>(cv.offset()) * w.elem_size,
-        d_base,
-        d_col_dst,
-        is_lz4 ? (d_offset_slab.data() + lz4_sz_off[c]) : nullptr,
+        d_col_ptrs,
+        is_lz4 ? (d_lz4_sz_slab.data() + lz4_sz_off[c]) : nullptr,
         d_part_start,
         d_part_len,
         w.elem_size,
         static_cast<uint32_t>(n_parts));
     } else {
-      bool const is_lz4 = (w.enc == ShufEnc::STRING_LZ4);
+      bool const is_lz4 = (w.enc == ShufEnc::STRING_ANS);
       cudf::strings_column_view const scv(cv);
       scatter_string_kernel<<<sc_grid, 256, 0, stream.get()>>>(
         scv.offsets().data<int32_t>(),
         scv.chars_begin(stream),
         static_cast<uint32_t>(cv.offset()),
-        d_base,
-        d_col_dst,
-        is_lz4 ? (d_offset_slab.data() + lz4_sz_off[c]) : nullptr,
+        d_col_ptrs,
+        is_lz4 ? (d_lz4_sz_slab.data() + lz4_sz_off[c]) : nullptr,
         d_part_start,
         d_part_len,
         static_cast<uint32_t>(n_parts));
@@ -953,8 +995,7 @@ colpack_split_result split_and_encode(cudf::table_view const& table,
       scatter_bitmask_kernel<<<sc_grid, 256, 0, stream.get()>>>(
         cv.null_mask(),
         static_cast<uint32_t>(cv.offset()),
-        d_base,
-        d_offset_slab.data() + null_slab_base + static_cast<size_t>(c) * n_parts,
+        d_ptr_slab.data() + null_slab_base + static_cast<size_t>(c) * n_parts,
         d_part_start,
         d_part_len,
         static_cast<uint32_t>(n_parts));

@@ -30,7 +30,7 @@
 #include <cuda_runtime_api.h>
 #include <thrust/scan.h>
 
-#include <nvcomp/lz4.h>
+#include <nvcomp/ans.h>
 
 #include <algorithm>
 #include <climits>
@@ -108,7 +108,7 @@ void validate_column_meta(ShufColMeta const& m,
                      m.payload_size >= fl.off_pack && ((m.payload_size - fl.off_pack) & 7u) == 0u,
                    "colpack::assemble_and_decode: invalid FLOAT_ALP column metadata");
       break;
-    case ShufEnc::NVCOMP_LZ4:
+    case ShufEnc::NVCOMP_ANS:
       CUDF_EXPECTS((tid == cudf::type_id::DECIMAL128 || cudf::is_floating_point(expected_dtype)) &&
                      m.payload_size > 0u && m.extra == m.payload_size,
                    "colpack::assemble_and_decode: invalid NVCOMP_LZ4 column metadata");
@@ -119,7 +119,7 @@ void validate_column_meta(ShufColMeta const& m,
                                          static_cast<uint64_t>(m.extra),
                    "colpack::assemble_and_decode: invalid RAW_STRING column metadata");
       break;
-    case ShufEnc::STRING_LZ4:
+    case ShufEnc::STRING_ANS:
       CUDF_EXPECTS(tid == cudf::type_id::STRING && m.extra > 0u &&
                      m.payload_size == (static_cast<uint64_t>(num_rows) + 1ULL) * sizeof(int32_t) +
                                          static_cast<uint64_t>(m.extra),
@@ -286,7 +286,7 @@ colpack_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
     if (col_types[c].id() == cudf::type_id::STRING) {
       bool const any_lz4 =
         std::any_of(col_tasks[c].begin(), col_tasks[c].end(), [](DecodeSliceTask const& tk) {
-          return tk.encoding == static_cast<uint8_t>(ShufEnc::STRING_LZ4);
+          return tk.encoding == static_cast<uint8_t>(ShufEnc::STRING_ANS);
         });
       uint32_t const ntk = static_cast<uint32_t>(col_tasks[c].size());
       col_to_str_idx[c]  = static_cast<int32_t>(str_infos.size());
@@ -329,11 +329,15 @@ colpack_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
           need_uncomp_d2h ? (d_str_lz4_uncomp_ch.data() + si.meta_base) : nullptr);
       }
     }
-    copy_async(&h_corrupt, d_corrupt.data(), sizeof(uint32_t), stream);
-    to_host_async(d_str_tot_ch64, h_str_tot_ch64, stream);
-    to_host_async(d_str_lz4_dst_ch, h_str_lz4_dst_ch, stream);
-    if (need_uncomp_d2h) { to_host_async(d_str_lz4_uncomp_ch, h_str_lz4_uncomp_ch, stream); }
-    stream.sync();
+    auto launch_copy_dec = [&](ChunkCopyTask const* d_tasks, uint32_t n) {
+      if (n > 0u) { copy_chunk_tasks_dec_kernel<<<n, 256, 0, stream.get()>>>(d_tasks, n); }
+    };
+    D2HBatch str_d2h;
+    str_d2h.add(d_corrupt.data(), &h_corrupt, sizeof(uint32_t));
+    str_d2h.add_vec(d_str_tot_ch64, h_str_tot_ch64);
+    str_d2h.add_vec(d_str_lz4_dst_ch, h_str_lz4_dst_ch);
+    if (need_uncomp_d2h) { str_d2h.add_vec(d_str_lz4_uncomp_ch, h_str_lz4_uncomp_ch); }
+    str_d2h.flush_sync(launch_copy_dec, stream, temp_mr);
 
     CUDF_EXPECTS(h_corrupt == 0u,
                  "colpack::assemble_and_decode: malformed string offsets or dictionary payload");
@@ -369,6 +373,141 @@ colpack_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
   rmm::device_buffer shared_buf(std::max<size_t>(shared_cur, kSharedBufAlign), stream, mr);
   auto* const sb_base = static_cast<uint8_t*>(shared_buf.data());
 
+  auto launch_copy_dec = [&](ChunkCopyTask const* d_tasks, uint32_t n) {
+    if (n > 0u) { copy_chunk_tasks_dec_kernel<<<n, 256, 0, stream.get()>>>(d_tasks, n); }
+  };
+
+  struct Lz4SliceReq {
+    uint64_t src_off;
+    size_t comp_total;
+    uint8_t* dst_ptr;
+    size_t uncomp_bytes;
+    size_t hdr_slot_off;
+    uint32_t num_sub;
+  };
+  std::vector<Lz4SliceReq> lz4_reqs;
+  size_t total_multi_sub_u32 = 0u;
+
+  struct NonLz4Dispatch {
+    uint32_t col;
+    size_t task_off;
+    uint32_t ntk;
+  };
+  std::vector<DecodeSliceTask> h_non_lz4_tasks;
+  std::vector<NonLz4Dispatch> non_lz4_dispatches;
+  std::vector<uint32_t> full_str_copy_cols;
+  std::vector<uint32_t> full_fixed_cols;
+
+  auto record_lz4_req = [&](uint64_t src_off, size_t comp_total, uint8_t* dst_ptr, size_t ub) {
+    uint32_t const n_sub = static_cast<uint32_t>((ub + kAnsSubChunkBytes - 1u) / kAnsSubChunkBytes);
+    size_t hdr_slot      = 0u;
+    if (n_sub > 1u) {
+      CUDF_EXPECTS(comp_total > static_cast<size_t>(n_sub) * sizeof(uint32_t),
+                   "colpack::assemble_and_decode: truncated multi-chunk ANS header");
+      hdr_slot = total_multi_sub_u32;
+      total_multi_sub_u32 += n_sub;
+    }
+    lz4_reqs.push_back({src_off, comp_total, dst_ptr, ub, hdr_slot, n_sub});
+  };
+
+  // Collect multi-chunk ANS requests BEFORE launching decode kernels so UCX length headers are
+  // fetched in one coalesced D2H readback and ANS decompression overlaps with non-ANS decoding.
+  for (uint32_t c = 0; c < ncols; ++c) {
+    if (col_types[c].id() == cudf::type_id::STRING) {
+      size_t const sidx = static_cast<size_t>(col_to_str_idx[c]);
+      auto const& si    = str_infos[sidx];
+      if (h_str_tot_ch64[sidx] == 0ULL) { continue; }
+      uint8_t* out_ch_u8 = sb_base + col_data_off[c];
+      if (si.any_lz4) {
+        size_t const start_non = h_non_lz4_tasks.size();
+        for (size_t i = 0; i < si.ntk; ++i) {
+          DecodeSliceTask const& tk = col_tasks[c][i];
+          if (tk.encoding == static_cast<uint8_t>(ShufEnc::STRING_ANS)) {
+            int32_t uncomp_ch = 0;
+            if (h_data != nullptr) {
+              std::memcpy(
+                &uncomp_ch,
+                h_data + tk.payload_off + static_cast<size_t>(tk.num_rows) * sizeof(int32_t),
+                sizeof(int32_t));
+            } else {
+              uncomp_ch = h_str_lz4_uncomp_ch[si.meta_base + i];
+            }
+            if (uncomp_ch > 0) {
+              size_t const ub  = static_cast<size_t>(uncomp_ch);
+              size_t const dst = static_cast<size_t>(h_str_lz4_dst_ch[si.meta_base + i]);
+              CUDF_EXPECTS(
+                dst <= static_cast<size_t>(h_str_tot_ch64[sidx]) &&
+                  ub <= static_cast<size_t>(h_str_tot_ch64[sidx]) - dst,
+                "colpack::assemble_and_decode: STRING_ANS output exceeds character buffer");
+              record_lz4_req(
+                tk.payload_off + static_cast<uint64_t>(tk.num_rows + 1u) * sizeof(int32_t),
+                tk.extra,
+                out_ch_u8 + dst,
+                ub);
+            }
+          } else {
+            h_non_lz4_tasks.push_back(tk);
+          }
+        }
+        if (h_non_lz4_tasks.size() > start_non) {
+          non_lz4_dispatches.push_back(
+            {c, start_non, static_cast<uint32_t>(h_non_lz4_tasks.size() - start_non)});
+        }
+      } else {
+        full_str_copy_cols.push_back(c);
+      }
+    } else {
+      size_t const esz  = cudf::size_of(col_types[c]);
+      uint8_t* col_base = sb_base + col_data_off[c];
+      bool const any_lz4 =
+        std::any_of(col_tasks[c].begin(), col_tasks[c].end(), [](DecodeSliceTask const& tk) {
+          return tk.encoding == static_cast<uint8_t>(ShufEnc::NVCOMP_ANS);
+        });
+      if (any_lz4) {
+        size_t const start_non = h_non_lz4_tasks.size();
+        for (auto const& tk : col_tasks[c]) {
+          if (tk.encoding == static_cast<uint8_t>(ShufEnc::NVCOMP_ANS)) {
+            record_lz4_req(tk.payload_off,
+                           tk.extra,
+                           col_base + static_cast<size_t>(tk.out_row_off) * esz,
+                           static_cast<size_t>(tk.num_rows) * esz);
+          } else {
+            h_non_lz4_tasks.push_back(tk);
+          }
+        }
+        if (h_non_lz4_tasks.size() > start_non) {
+          non_lz4_dispatches.push_back(
+            {c, start_non, static_cast<uint32_t>(h_non_lz4_tasks.size() - start_non)});
+        }
+      } else {
+        full_fixed_cols.push_back(c);
+      }
+    }
+  }
+
+  std::vector<uint32_t> h_multi_sub_lens(total_multi_sub_u32, 0u);
+  if (total_multi_sub_u32 > 0u) {
+    if (h_data != nullptr) {
+      for (auto const& req : lz4_reqs) {
+        if (req.num_sub > 1u) {
+          std::memcpy(h_multi_sub_lens.data() + req.hdr_slot_off,
+                      h_data + req.src_off,
+                      static_cast<size_t>(req.num_sub) * sizeof(uint32_t));
+        }
+      }
+    } else {
+      D2HBatch hdr_d2h;
+      for (auto const& req : lz4_reqs) {
+        if (req.num_sub > 1u) {
+          hdr_d2h.add(d_data + req.src_off,
+                      h_multi_sub_lens.data() + req.hdr_slot_off,
+                      static_cast<size_t>(req.num_sub) * sizeof(uint32_t));
+        }
+      }
+      hdr_d2h.flush_sync(launch_copy_dec, stream, temp_mr);
+    }
+  }
+
   rmm::device_uvector<uint32_t> d_col_null_counts(ncols, stream, temp_mr);
   std::vector<uint32_t> h_col_null_counts(ncols, 0u);
   bool const any_nullable_col =
@@ -389,128 +528,34 @@ colpack_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
     }
   }
 
-  struct Lz4SliceReq {
-    uint64_t src_off;
-    size_t comp_total;
-    uint8_t* dst_ptr;
-    size_t uncomp_bytes;
-    size_t hdr_slot_off;
-    uint32_t num_sub;
-  };
-  std::vector<Lz4SliceReq> lz4_reqs;
-  size_t total_multi_sub_u32 = 0u;
-
-  struct NonLz4Dispatch {
-    uint32_t col;
-    size_t task_off;
-    uint32_t ntk;
-  };
-  std::vector<DecodeSliceTask> h_non_lz4_tasks;
-  std::vector<NonLz4Dispatch> non_lz4_dispatches;
-
-  auto record_lz4_req = [&](uint64_t src_off, size_t comp_total, uint8_t* dst_ptr, size_t ub) {
-    uint32_t const n_sub = static_cast<uint32_t>((ub + kLz4SubChunkBytes - 1u) / kLz4SubChunkBytes);
-    size_t hdr_slot      = 0u;
-    if (n_sub > 1u) {
-      CUDF_EXPECTS(comp_total > static_cast<size_t>(n_sub) * sizeof(uint32_t),
-                   "colpack::assemble_and_decode: truncated multi-chunk LZ4 header");
-      hdr_slot = total_multi_sub_u32;
-      total_multi_sub_u32 += n_sub;
-    }
-    lz4_reqs.push_back({src_off, comp_total, dst_ptr, ub, hdr_slot, n_sub});
-  };
-
   for (uint32_t c = 0; c < ncols; ++c) {
     if (col_types[c].id() == cudf::type_id::STRING) {
-      size_t const sidx = static_cast<size_t>(col_to_str_idx[c]);
-      auto const& si    = str_infos[sidx];
-      auto* d_dst_offs  = reinterpret_cast<int32_t*>(sb_base + col_offs_off[c]);
-      copy_async(d_dst_offs,
+      auto const& si = str_infos[static_cast<size_t>(col_to_str_idx[c])];
+      copy_async(reinterpret_cast<int32_t*>(sb_base + col_offs_off[c]),
                  d_str_offs_tmp.data() + si.offs_elem_base,
                  (static_cast<size_t>(total_rows) + 1u) * sizeof(int32_t),
                  stream);
-      if (h_str_tot_ch64[sidx] == 0ULL) { continue; }
-      uint8_t* out_ch_u8 = sb_base + col_data_off[c];
-      if (si.any_lz4) {
-        size_t const start_non = h_non_lz4_tasks.size();
-        for (size_t i = 0; i < si.ntk; ++i) {
-          DecodeSliceTask const& tk = col_tasks[c][i];
-          if (tk.encoding == static_cast<uint8_t>(ShufEnc::STRING_LZ4)) {
-            int32_t uncomp_ch = 0;
-            if (h_data != nullptr) {
-              std::memcpy(
-                &uncomp_ch,
-                h_data + tk.payload_off + static_cast<size_t>(tk.num_rows) * sizeof(int32_t),
-                sizeof(int32_t));
-            } else {
-              uncomp_ch = h_str_lz4_uncomp_ch[si.meta_base + i];
-            }
-            if (uncomp_ch > 0) {
-              size_t const ub  = static_cast<size_t>(uncomp_ch);
-              size_t const dst = static_cast<size_t>(h_str_lz4_dst_ch[si.meta_base + i]);
-              CUDF_EXPECTS(
-                dst <= static_cast<size_t>(h_str_tot_ch64[sidx]) &&
-                  ub <= static_cast<size_t>(h_str_tot_ch64[sidx]) - dst,
-                "colpack::assemble_and_decode: STRING_LZ4 output exceeds character buffer");
-              record_lz4_req(
-                tk.payload_off + static_cast<uint64_t>(tk.num_rows + 1u) * sizeof(int32_t),
-                tk.extra,
-                out_ch_u8 + dst,
-                ub);
-            }
-          } else {
-            h_non_lz4_tasks.push_back(tk);
-          }
-        }
-        if (h_non_lz4_tasks.size() > start_non) {
-          non_lz4_dispatches.push_back(
-            {c, start_non, static_cast<uint32_t>(h_non_lz4_tasks.size() - start_non)});
-        }
-      } else {
-        batched_decode_str_copy_kernel<<<slice_grid_for(si.ntk, total_rows),
-                                         256,
-                                         0,
-                                         stream.get()>>>(d_data,
-                                                         d_all_tasks.data() + col_task_off[c],
-                                                         si.ntk,
-                                                         d_dst_offs,
-                                                         reinterpret_cast<char*>(out_ch_u8),
-                                                         d_corrupt.data());
-      }
-    } else {
-      size_t const esz  = cudf::size_of(col_types[c]);
-      uint8_t* col_base = sb_base + col_data_off[c];
-      bool const any_lz4 =
-        std::any_of(col_tasks[c].begin(), col_tasks[c].end(), [](DecodeSliceTask const& tk) {
-          return tk.encoding == static_cast<uint8_t>(ShufEnc::NVCOMP_LZ4);
-        });
-      if (any_lz4) {
-        size_t const start_non = h_non_lz4_tasks.size();
-        for (auto const& tk : col_tasks[c]) {
-          if (tk.encoding == static_cast<uint8_t>(ShufEnc::NVCOMP_LZ4)) {
-            record_lz4_req(tk.payload_off,
-                           tk.extra,
-                           col_base + static_cast<size_t>(tk.out_row_off) * esz,
-                           static_cast<size_t>(tk.num_rows) * esz);
-          } else {
-            h_non_lz4_tasks.push_back(tk);
-          }
-        }
-        if (h_non_lz4_tasks.size() > start_non) {
-          non_lz4_dispatches.push_back(
-            {c, start_non, static_cast<uint32_t>(h_non_lz4_tasks.size() - start_non)});
-        }
-      } else {
-        dispatch_non_lz4_fixed_column(col_types[c],
-                                      d_data,
-                                      d_all_tasks.data() + col_task_off[c],
-                                      static_cast<uint32_t>(col_tasks[c].size()),
-                                      total_rows,
-                                      col_base,
-                                      d_corrupt.data(),
-                                      stream);
-      }
     }
+  }
+  for (uint32_t const c : full_str_copy_cols) {
+    auto const& si = str_infos[static_cast<size_t>(col_to_str_idx[c])];
+    batched_decode_str_copy_kernel<<<slice_grid_for(si.ntk, total_rows), 256, 0, stream.get()>>>(
+      d_data,
+      d_all_tasks.data() + col_task_off[c],
+      si.ntk,
+      reinterpret_cast<int32_t const*>(sb_base + col_offs_off[c]),
+      reinterpret_cast<char*>(sb_base + col_data_off[c]),
+      d_corrupt.data());
+  }
+  for (uint32_t const c : full_fixed_cols) {
+    dispatch_non_lz4_fixed_column(col_types[c],
+                                  d_data,
+                                  d_all_tasks.data() + col_task_off[c],
+                                  static_cast<uint32_t>(col_tasks[c].size()),
+                                  total_rows,
+                                  sb_base + col_data_off[c],
+                                  d_corrupt.data(),
+                                  stream);
   }
 
   auto d_non_lz4_tasks = to_device_async(h_non_lz4_tasks, stream, temp_mr);
@@ -540,29 +585,6 @@ colpack_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
     }
   }
 
-  std::vector<uint32_t> h_multi_sub_lens(total_multi_sub_u32, 0u);
-  if (total_multi_sub_u32 > 0u) {
-    if (h_data != nullptr) {
-      for (auto const& req : lz4_reqs) {
-        if (req.num_sub > 1u) {
-          std::memcpy(h_multi_sub_lens.data() + req.hdr_slot_off,
-                      h_data + req.src_off,
-                      static_cast<size_t>(req.num_sub) * sizeof(uint32_t));
-        }
-      }
-    } else {
-      for (auto const& req : lz4_reqs) {
-        if (req.num_sub > 1u) {
-          copy_async(h_multi_sub_lens.data() + req.hdr_slot_off,
-                     d_data + req.src_off,
-                     static_cast<size_t>(req.num_sub) * sizeof(uint32_t),
-                     stream);
-        }
-      }
-      stream.sync();
-    }
-  }
-
   std::vector<void const*> h_lz4_ip;
   std::vector<size_t> h_lz4_is, h_lz4_os;
   std::vector<void*> h_lz4_op;
@@ -582,8 +604,8 @@ colpack_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
         uint32_t const cl = h_multi_sub_lens[req.hdr_slot_off + j];
         CUDF_EXPECTS(cl > 0u && cl <= req.comp_total - cur_c,
                      "colpack::assemble_and_decode: invalid multi-chunk LZ4 sub-chunk length");
-        size_t const u_off = static_cast<size_t>(j) * kLz4SubChunkBytes;
-        size_t const u_sz  = std::min(kLz4SubChunkBytes, req.uncomp_bytes - u_off);
+        size_t const u_off = static_cast<size_t>(j) * kAnsSubChunkBytes;
+        size_t const u_sz  = std::min(kAnsSubChunkBytes, req.uncomp_bytes - u_off);
         h_lz4_ip.push_back(d_data + req.src_off + cur_c);
         h_lz4_is.push_back(cl);
         h_lz4_op.push_back(req.dst_ptr + u_off);
@@ -599,6 +621,10 @@ colpack_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
   }
 
   size_t const lz4_bn = h_lz4_ip.size();
+  rmm::device_buffer d_ans_in_stage(0u, stream, temp_mr);
+  rmm::device_buffer d_ans_out_stage(0u, stream, temp_mr);
+  rmm::device_uvector<ChunkCopyTask> d_in_stage_tasks(0, stream, temp_mr);
+  rmm::device_uvector<ChunkCopyTask> d_out_scatter_tasks(0, stream, temp_mr);
   rmm::device_uvector<void const*> d_dec_ip(0, stream, temp_mr);
   rmm::device_uvector<size_t> d_dec_is(0, stream, temp_mr), d_dec_os(0, stream, temp_mr);
   rmm::device_uvector<void*> d_dec_op(0, stream, temp_mr);
@@ -609,17 +635,69 @@ colpack_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
   std::vector<nvcompStatus_t> h_dec_st;
 
   if (lz4_bn > 0u) {
-    nvcompBatchedLZ4DecompressOpts_t const dopts = nvcompBatchedLZ4DecompressDefaultOpts;
-    size_t temp_b                                = 0u;
-    CUDF_EXPECTS(nvcompBatchedLZ4DecompressGetTempSize(
+    // Stage any compressed input or decompressed output chunks that are not 16-byte aligned.
+    size_t in_stage_bytes  = 0u;
+    size_t out_stage_bytes = 0u;
+    for (size_t i = 0; i < lz4_bn; ++i) {
+      if ((reinterpret_cast<uintptr_t>(h_lz4_ip[i]) & 15u) != 0u) {
+        in_stage_bytes += static_cast<size_t>(align16(h_lz4_is[i]));
+      }
+      if ((reinterpret_cast<uintptr_t>(h_lz4_op[i]) & 15u) != 0u) {
+        out_stage_bytes += static_cast<size_t>(align16(h_lz4_os[i]));
+      }
+    }
+    if (in_stage_bytes > 0u) {
+      d_ans_in_stage = rmm::device_buffer(in_stage_bytes, stream, temp_mr);
+      auto* st_base  = static_cast<uint8_t*>(d_ans_in_stage.data());
+      std::vector<ChunkCopyTask> h_in_tasks;
+      size_t cur = 0u;
+      for (size_t i = 0; i < lz4_bn; ++i) {
+        if ((reinterpret_cast<uintptr_t>(h_lz4_ip[i]) & 15u) != 0u) {
+          uint8_t* dst = st_base + cur;
+          h_in_tasks.push_back({static_cast<uint8_t const*>(h_lz4_ip[i]),
+                                dst,
+                                static_cast<uint32_t>(h_lz4_is[i]),
+                                0u});
+          h_lz4_ip[i] = dst;
+          cur += static_cast<size_t>(align16(h_lz4_is[i]));
+        }
+      }
+      d_in_stage_tasks = to_device_async(h_in_tasks, stream, temp_mr);
+      copy_chunk_tasks_dec_kernel<<<static_cast<uint32_t>(h_in_tasks.size()),
+                                    256,
+                                    0,
+                                    stream.get()>>>(d_in_stage_tasks.data(),
+                                                    static_cast<uint32_t>(h_in_tasks.size()));
+    }
+    std::vector<ChunkCopyTask> h_out_tasks;
+    if (out_stage_bytes > 0u) {
+      d_ans_out_stage = rmm::device_buffer(out_stage_bytes, stream, temp_mr);
+      auto* st_base   = static_cast<uint8_t*>(d_ans_out_stage.data());
+      size_t cur      = 0u;
+      for (size_t i = 0; i < lz4_bn; ++i) {
+        if ((reinterpret_cast<uintptr_t>(h_lz4_op[i]) & 15u) != 0u) {
+          uint8_t* staged = st_base + cur;
+          h_out_tasks.push_back(
+            {staged, static_cast<uint8_t*>(h_lz4_op[i]), static_cast<uint32_t>(h_lz4_os[i]), 0u});
+          h_lz4_op[i] = staged;
+          cur += static_cast<size_t>(align16(h_lz4_os[i]));
+        }
+      }
+    }
+
+    nvcompBatchedANSDecompressOpts_t dopts = nvcompBatchedANSDecompressDefaultOpts;
+    dopts.data_type                        = NVCOMP_TYPE_CHAR;
+    dopts.states_per_lane                  = 1u;
+    size_t temp_b                          = 0u;
+    CUDF_EXPECTS(nvcompBatchedANSDecompressGetTempSize(
                    lz4_bn, lz4_max_ub, dopts, &temp_b, lz4_tot_ub, stream.get()) == nvcompSuccess,
-                 "colpack::assemble_and_decode: nvCOMP LZ4 decompress GetTempSize failed");
+                 "colpack::assemble_and_decode: nvCOMP ANS decompress GetTempSize failed");
     d_dec_tmp = rmm::device_buffer(std::max<size_t>(temp_b, 64u), stream, temp_mr);
     d_dec_ip  = to_device_async(h_lz4_ip, stream, temp_mr);
     d_dec_is  = to_device_async(h_lz4_is, stream, temp_mr);
     d_dec_op  = to_device_async(h_lz4_op, stream, temp_mr);
     d_dec_os  = to_device_async(h_lz4_os, stream, temp_mr);
-    CUDF_EXPECTS(nvcompBatchedLZ4DecompressAsync(d_dec_ip.data(),
+    CUDF_EXPECTS(nvcompBatchedANSDecompressAsync(d_dec_ip.data(),
                                                  d_dec_is.data(),
                                                  d_dec_os.data(),
                                                  d_dec_act.data(),
@@ -630,20 +708,31 @@ colpack_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
                                                  dopts,
                                                  d_dec_st.data(),
                                                  stream.get()) == nvcompSuccess,
-                 "colpack::assemble_and_decode: nvCOMP LZ4 decompress launch failed");
-    to_host_async(d_dec_act, h_dec_act, stream);
-    to_host_async(d_dec_st, h_dec_st, stream);
+                 "colpack::assemble_and_decode: nvCOMP ANS decompress launch failed");
+    if (!h_out_tasks.empty()) {
+      d_out_scatter_tasks = to_device_async(h_out_tasks, stream, temp_mr);
+      copy_chunk_tasks_dec_kernel<<<static_cast<uint32_t>(h_out_tasks.size()),
+                                    256,
+                                    0,
+                                    stream.get()>>>(d_out_scatter_tasks.data(),
+                                                    static_cast<uint32_t>(h_out_tasks.size()));
+    }
   }
 
-  if (any_nullable_col) { to_host_async(d_col_null_counts, h_col_null_counts, stream); }
-  copy_async(&h_corrupt, d_corrupt.data(), sizeof(uint32_t), stream);
-  stream.sync();
+  D2HBatch final_d2h;
+  if (lz4_bn > 0u) {
+    final_d2h.add_vec(d_dec_act, h_dec_act);
+    final_d2h.add_vec(d_dec_st, h_dec_st);
+  }
+  if (any_nullable_col) { final_d2h.add_vec(d_col_null_counts, h_col_null_counts); }
+  final_d2h.add(d_corrupt.data(), &h_corrupt, sizeof(uint32_t));
+  final_d2h.flush_sync(launch_copy_dec, stream, temp_mr);
 
   CUDF_EXPECTS(h_corrupt == 0u,
                "colpack::assemble_and_decode: malformed FOR256 or dictionary payload");
   for (size_t i = 0; i < lz4_bn; ++i) {
     CUDF_EXPECTS(h_dec_st[i] == nvcompSuccess && h_dec_act[i] == h_lz4_os[i],
-                 "colpack::assemble_and_decode: nvCOMP LZ4 decompression error or size mismatch");
+                 "colpack::assemble_and_decode: nvCOMP ANS decompression error or size mismatch");
   }
 
   colpack_assemble_result result(std::move(shared_buf));
@@ -742,18 +831,34 @@ colpack_assemble_result decode_device_buffers(std::vector<uint8_t const*> const&
     d_src_len     = d_lens[0];
     frame_offs[0] = 0;
     copy_async(h_hdrs.data(), d_bufs[0], std::min(d_lens[0], hdr_stride), stream);
+    stream.sync();
   } else {
     d_staged.resize(total_staged, stream);
     auto* d_dst = static_cast<uint8_t*>(d_staged.data());
+    rmm::device_buffer d_hdrs(nbuf * hdr_stride, stream, temp_mr);
+    auto* d_hdr_base = static_cast<uint8_t*>(d_hdrs.data());
+    CUDF_CUDA_TRY(cudaMemsetAsync(d_hdr_base, 0, d_hdrs.size(), stream.get()));
+    std::vector<ChunkCopyTask> tasks;
+    tasks.reserve(nbuf * 2u);
+    constexpr size_t kCopyChunk = 65536u;
     for (size_t i = 0; i < nbuf; ++i) {
       if (d_lens[i] == 0u) { continue; }
-      copy_async(d_dst + frame_offs[i], d_bufs[i], d_lens[i], stream);
-      copy_async(
-        h_hdrs.data() + i * hdr_stride, d_bufs[i], std::min(d_lens[i], hdr_stride), stream);
+      for (size_t off = 0u; off < d_lens[i]; off += kCopyChunk) {
+        uint32_t const sz = static_cast<uint32_t>(std::min(kCopyChunk, d_lens[i] - off));
+        tasks.push_back({d_bufs[i] + off, d_dst + frame_offs[i] + off, sz, 0u});
+      }
+      uint32_t const hsz = static_cast<uint32_t>(std::min(d_lens[i], hdr_stride));
+      tasks.push_back({d_bufs[i], d_hdr_base + i * hdr_stride, hsz, 0u});
     }
+    auto d_tasks = to_device_async(tasks, stream, temp_mr);
+    if (!tasks.empty()) {
+      copy_chunk_tasks_dec_kernel<<<static_cast<uint32_t>(tasks.size()), 256, 0, stream.get()>>>(
+        d_tasks.data(), static_cast<uint32_t>(tasks.size()));
+    }
+    copy_async(h_hdrs.data(), d_hdr_base, h_hdrs.size(), stream);
+    stream.sync();
     d_src_all = d_dst;
   }
-  stream.sync();
 
   return assemble_and_decode_impl(nullptr,
                                   0u,
