@@ -16,7 +16,7 @@ mvn --batch-mode --no-transfer-progress \
   --settings "$GITHUB_WORKSPACE/workflow/.github/scripts/gpu-ci/${MVN_SETTINGS_FILE:-settings.xml}" \
   -DskipTests=true -Dmaven.antrun.skip=true test-compile
 
-if ! find target/classes -type f -name '*.class' -print -quit | grep -q .; then
+if ! grep -q . < <(find target/classes -type f -name '*.class' -print -quit); then
   echo 'Java compilation produced no class files for Sonar.' >&2
   exit 1
 fi

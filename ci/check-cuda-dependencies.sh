@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# Copyright (c) 2024, NVIDIA CORPORATION. All rights reserved.
+# Copyright (c) 2024-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -42,7 +42,7 @@ fi
 
 find "$tmp_path" -type f -name "*.so" | while read -r so_file; do
     # Check if *.so file has a dynamic link to CUDA Runtime
-    if objdump -p "$so_file" | grep NEEDED | grep -qi cudart; then
+    if grep -qi cudart < <(objdump -p "$so_file" | grep NEEDED); then
         echo "Dynamic link to CUDA Runtime found in $so_file..."
         ldd "$so_file"
         exit 1
