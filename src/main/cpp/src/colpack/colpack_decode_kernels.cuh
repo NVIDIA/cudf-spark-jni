@@ -16,7 +16,7 @@
 
 #pragma once
 
-#include "lshf_format.cuh"
+#include "colpack_format.cuh"
 
 #include <cudf/types.hpp>
 #include <cudf/utilities/bit.hpp>
@@ -31,7 +31,7 @@
 #include <cstdint>
 #include <type_traits>
 
-namespace spark_rapids_jni::lshf::detail {
+namespace spark_rapids_jni::colpack::detail {
 
 // ============================================================================
 // Read-Side CUDA Kernels (with device-side payload bounds validation)
@@ -348,4 +348,4 @@ __global__ void batched_decode_str_copy_kernel(uint8_t const* __restrict__ d_dat
   }
 }
 
-}  // namespace spark_rapids_jni::lshf::detail
+}  // namespace spark_rapids_jni::colpack::detail

@@ -42,9 +42,9 @@ public final class KudoTableHeader {
   private static final int SER_FORMAT_MAGIC_NUMBER = 0x4B554430;
 
   /**
-   * Magic number "KLSH" in ASCII for Kudo-framed LSHF payloads.
+   * Magic number "KCPK" in ASCII for Kudo-framed ColPack payloads.
    */
-  private static final int SER_FORMAT_LSHF_MAGIC_NUMBER = 0x4B4C5348;
+  private static final int SER_FORMAT_COLPACK_MAGIC_NUMBER = 0x4B43504B;
 
   // The offset in the original table where row starts. For example, if we want to serialize rows [3, 9) of the
   // original table, offset would be 3, and numRows would be 6.
@@ -56,7 +56,7 @@ public final class KudoTableHeader {
   private final int numColumns;
   // A bit set to indicate if a column has a validity buffer or not. Each column is represented by a single bit.
   private final byte[] hasValidityBuffer;
-  private final boolean isLshf;
+  private final boolean isColPack;
 
   /**
    * Reads the table header from the given input stream.
@@ -67,16 +67,16 @@ public final class KudoTableHeader {
    */
   public static Optional<KudoTableHeader> readFrom(DataInputStream din) throws IOException {
     int num;
-    boolean isLshf;
+    boolean isColPack;
     try {
       num = din.readInt();
       if (num == SER_FORMAT_MAGIC_NUMBER) {
-        isLshf = false;
-      } else if (num == SER_FORMAT_LSHF_MAGIC_NUMBER) {
-        isLshf = true;
+        isColPack = false;
+      } else if (num == SER_FORMAT_COLPACK_MAGIC_NUMBER) {
+        isColPack = true;
       } else {
         throw new IllegalStateException("Kudo format error, expected magic number " + SER_FORMAT_MAGIC_NUMBER +
-            " or " + SER_FORMAT_LSHF_MAGIC_NUMBER + " found " + num);
+            " or " + SER_FORMAT_COLPACK_MAGIC_NUMBER + " found " + num);
       }
     } catch (EOFException e) {
       // If we get an EOF at the very beginning don't treat it as an error because we may
@@ -96,7 +96,7 @@ public final class KudoTableHeader {
     din.readFully(hasValidityBuffer);
 
     return Optional.of(new KudoTableHeader(offset, numRows, validityBufferLen, offsetBufferLen, totalDataLen, numColumns,
-        hasValidityBuffer, isLshf));
+        hasValidityBuffer, isColPack));
   }
 
   KudoTableHeader(int offset, int numRows, int validityBufferLen, int offsetBufferLen,
@@ -106,7 +106,7 @@ public final class KudoTableHeader {
   }
 
   KudoTableHeader(int offset, int numRows, int validityBufferLen, int offsetBufferLen,
-                  int totalDataLen, int numColumns, byte[] hasValidityBuffer, boolean isLshf) {
+                  int totalDataLen, int numColumns, byte[] hasValidityBuffer, boolean isColPack) {
     this.offset = ensureNonNegative(offset, "offset");
     this.numRows = ensureNonNegative(numRows, "numRows");
     this.validityBufferLen = ensureNonNegative(validityBufferLen, "validityBufferLen");
@@ -119,14 +119,14 @@ public final class KudoTableHeader {
         () -> numColumns + " columns expects hasValidityBuffer with length " + lengthOfHasValidityBuffer(numColumns) +
             ", but found " + hasValidityBuffer.length);
     this.hasValidityBuffer = hasValidityBuffer;
-    this.isLshf = isLshf;
+    this.isColPack = isColPack;
   }
 
   /**
-   * Returns true if the payload following this header is LSHF-encoded ("KLSH" framing).
+   * Returns true if the payload following this header is ColPack-encoded ("KCPK" framing).
    */
-  public boolean isLshf() {
-    return isLshf;
+  public boolean isColPack() {
+    return isColPack;
   }
 
   /**
@@ -213,7 +213,7 @@ public final class KudoTableHeader {
 
   public void writeTo(DataWriter dout) throws IOException {
     // Now write out the data
-    dout.writeInt(isLshf ? SER_FORMAT_LSHF_MAGIC_NUMBER : SER_FORMAT_MAGIC_NUMBER);
+    dout.writeInt(isColPack ? SER_FORMAT_COLPACK_MAGIC_NUMBER : SER_FORMAT_MAGIC_NUMBER);
 
     dout.writeInt(offset);
     dout.writeInt(numRows);
@@ -234,7 +234,7 @@ public final class KudoTableHeader {
   }
 
   public long writeTo(HostMemoryBuffer hmb, long hmbOffset) {
-    setInt(hmb, hmbOffset, isLshf ? SER_FORMAT_LSHF_MAGIC_NUMBER : SER_FORMAT_MAGIC_NUMBER);
+    setInt(hmb, hmbOffset, isColPack ? SER_FORMAT_COLPACK_MAGIC_NUMBER : SER_FORMAT_MAGIC_NUMBER);
     setInt(hmb, hmbOffset + 4, offset);
     setInt(hmb, hmbOffset + 8, numRows);
     setInt(hmb, hmbOffset + 12, validityBufferLen);

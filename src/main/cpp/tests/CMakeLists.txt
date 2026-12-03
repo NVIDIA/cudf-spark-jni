@@ -132,8 +132,8 @@ ConfigureTest(REVERSE_STRINGS
 ConfigureTest(SHUFFLE_SPLIT
     shuffle_split.cu)
 
-ConfigureTest(LSHF_SHUFFLE
-    lshf_shuffle.cu)
+ConfigureTest(COLPACK_SHUFFLE
+    colpack_shuffle.cu)
     
 ConfigureTest(HLLPP
     hyper_log_log_plus_plus.cu)

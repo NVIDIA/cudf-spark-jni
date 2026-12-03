@@ -14,9 +14,9 @@
  * limitations under the License.
  */
 
-#include "lshf_decode_kernels.cuh"
-#include "lshf_format.cuh"
-#include "lshf_shuffle.hpp"
+#include "colpack_decode_kernels.cuh"
+#include "colpack_format.cuh"
+#include "colpack_shuffle.hpp"
 #include "nvtx_ranges.hpp"
 
 #include <cudf/null_mask.hpp>
@@ -39,17 +39,17 @@
 #include <stdexcept>
 #include <vector>
 
-namespace spark_rapids_jni::lshf {
+namespace spark_rapids_jni::colpack {
 
 using namespace detail;
 
 namespace {
 
-lshf_assemble_result build_empty_result(std::vector<cudf::data_type> const& col_types,
-                                        cuda::stream_ref stream,
-                                        rmm::device_async_resource_ref mr)
+colpack_assemble_result build_empty_result(std::vector<cudf::data_type> const& col_types,
+                                           cuda::stream_ref stream,
+                                           rmm::device_async_resource_ref mr)
 {
-  lshf_assemble_result res(rmm::device_buffer(0u, stream, mr));
+  colpack_assemble_result res(rmm::device_buffer(0u, stream, mr));
   res.column_views.reserve(col_types.size());
   for (auto const& dt : col_types) {
     res.column_views.push_back(std::make_unique<cudf::column_view>(dt, 0, nullptr, nullptr, 0));
@@ -64,28 +64,28 @@ void validate_column_meta(ShufColMeta const& m,
 {
   auto const tid = expected_dtype.id();
   CUDF_EXPECTS(is_type_supported(expected_dtype),
-               "lshf::assemble_and_decode: unsupported target column type");
+               "colpack::assemble_and_decode: unsupported target column type");
   CUDF_EXPECTS(m.type_id == static_cast<uint8_t>(tid),
-               "lshf::assemble_and_decode: column type_id mismatch");
+               "colpack::assemble_and_decode: column type_id mismatch");
   if (cudf::is_fixed_point(expected_dtype)) {
     CUDF_EXPECTS(m.scale == static_cast<int8_t>(expected_dtype.scale()),
-                 "lshf::assemble_and_decode: decimal scale mismatch");
+                 "colpack::assemble_and_decode: decimal scale mismatch");
   }
   CUDF_EXPECTS((m.payload_offset & 7u) == 0u,
-               "lshf::assemble_and_decode: unaligned column payload offset");
+               "colpack::assemble_and_decode: unaligned column payload offset");
   CUDF_EXPECTS(m.payload_offset <= frame_len && m.payload_size <= frame_len - m.payload_offset,
-               "lshf::assemble_and_decode: column payload out of frame bounds");
-  CUDF_EXPECTS(m.has_nulls <= 1u, "lshf::assemble_and_decode: invalid has_nulls flag");
+               "colpack::assemble_and_decode: column payload out of frame bounds");
+  CUDF_EXPECTS(m.has_nulls <= 1u, "colpack::assemble_and_decode: invalid has_nulls flag");
 
   if (m.has_nulls == 1u) {
     uint64_t const min_mask_bytes =
       ((static_cast<uint64_t>(num_rows) + 31ULL) >> 5) * sizeof(cudf::bitmask_type);
     CUDF_EXPECTS((m.null_offset & 7u) == 0u && m.null_size >= min_mask_bytes &&
                    m.null_offset <= frame_len && m.null_size <= frame_len - m.null_offset,
-                 "lshf::assemble_and_decode: invalid column null mask metadata");
+                 "colpack::assemble_and_decode: invalid column null mask metadata");
   } else {
     CUDF_EXPECTS(m.null_offset == 0u && m.null_size == 0u,
-                 "lshf::assemble_and_decode: unexpected null mask metadata");
+                 "colpack::assemble_and_decode: unexpected null mask metadata");
   }
 
   uint32_t const nc     = (num_rows + kShufBlkSize - 1u) / kShufBlkSize;
@@ -96,41 +96,41 @@ void validate_column_meta(ShufColMeta const& m,
       CUDF_EXPECTS(
         tid != cudf::type_id::STRING &&
           m.payload_size == static_cast<uint64_t>(num_rows) * cudf::size_of(expected_dtype),
-        "lshf::assemble_and_decode: invalid RAW_FIXED column metadata");
+        "colpack::assemble_and_decode: invalid RAW_FIXED column metadata");
       break;
     case ShufEnc::FOR_BITPACK:
       CUDF_EXPECTS(is_for_supported_type(tid) && m.payload_size >= fl.off_pack &&
                      ((m.payload_size - fl.off_pack) & 7u) == 0u,
-                   "lshf::assemble_and_decode: invalid FOR_BITPACK column metadata");
+                   "colpack::assemble_and_decode: invalid FOR_BITPACK column metadata");
       break;
     case ShufEnc::FLOAT_ALP:
       CUDF_EXPECTS(cudf::is_floating_point(expected_dtype) && m.extra <= 4u &&
                      m.payload_size >= fl.off_pack && ((m.payload_size - fl.off_pack) & 7u) == 0u,
-                   "lshf::assemble_and_decode: invalid FLOAT_ALP column metadata");
+                   "colpack::assemble_and_decode: invalid FLOAT_ALP column metadata");
       break;
     case ShufEnc::NVCOMP_LZ4:
       CUDF_EXPECTS((tid == cudf::type_id::DECIMAL128 || cudf::is_floating_point(expected_dtype)) &&
                      m.payload_size > 0u && m.extra == m.payload_size,
-                   "lshf::assemble_and_decode: invalid NVCOMP_LZ4 column metadata");
+                   "colpack::assemble_and_decode: invalid NVCOMP_LZ4 column metadata");
       break;
     case ShufEnc::RAW_STRING:
       CUDF_EXPECTS(tid == cudf::type_id::STRING &&
                      m.payload_size == (static_cast<uint64_t>(num_rows) + 1ULL) * sizeof(int32_t) +
                                          static_cast<uint64_t>(m.extra),
-                   "lshf::assemble_and_decode: invalid RAW_STRING column metadata");
+                   "colpack::assemble_and_decode: invalid RAW_STRING column metadata");
       break;
     case ShufEnc::STRING_LZ4:
       CUDF_EXPECTS(tid == cudf::type_id::STRING && m.extra > 0u &&
                      m.payload_size == (static_cast<uint64_t>(num_rows) + 1ULL) * sizeof(int32_t) +
                                          static_cast<uint64_t>(m.extra),
-                   "lshf::assemble_and_decode: invalid STRING_LZ4 column metadata");
+                   "colpack::assemble_and_decode: invalid STRING_LZ4 column metadata");
       break;
     case ShufEnc::DICT_BITPACK:
       CUDF_EXPECTS(
         tid == cudf::type_id::STRING && m.extra > 0u && m.payload_size >= sizeof(DictPayloadHeader),
-        "lshf::assemble_and_decode: invalid DICT_BITPACK column metadata");
+        "colpack::assemble_and_decode: invalid DICT_BITPACK column metadata");
       break;
-    default: CUDF_FAIL("lshf::assemble_and_decode: unknown column encoding");
+    default: CUDF_FAIL("colpack::assemble_and_decode: unknown column encoding");
   }
 }
 
@@ -173,18 +173,18 @@ void dispatch_non_lz4_fixed_column(cudf::data_type dtype,
   }
 }
 
-lshf_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
-                                              size_t host_data_len,
-                                              uint8_t const* h_hdrs,
-                                              size_t hdr_stride,
-                                              uint8_t const* d_data,
-                                              size_t dev_data_len,
-                                              int64_t const* frame_offs,
-                                              size_t const* frame_lens,
-                                              size_t num_tables,
-                                              std::vector<cudf::data_type> const& col_types,
-                                              cuda::stream_ref stream,
-                                              rmm::device_async_resource_ref mr)
+colpack_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
+                                                 size_t host_data_len,
+                                                 uint8_t const* h_hdrs,
+                                                 size_t hdr_stride,
+                                                 uint8_t const* d_data,
+                                                 size_t dev_data_len,
+                                                 int64_t const* frame_offs,
+                                                 size_t const* frame_lens,
+                                                 size_t num_tables,
+                                                 std::vector<cudf::data_type> const& col_types,
+                                                 cuda::stream_ref stream,
+                                                 rmm::device_async_resource_ref mr)
 {
   uint32_t const ncols = static_cast<uint32_t>(col_types.size());
   if (ncols == 0u || num_tables == 0u) { return build_empty_result(col_types, stream, mr); }
@@ -192,37 +192,39 @@ lshf_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
   bool has_any_string_col = false;
   for (auto const& dt : col_types) {
     CUDF_EXPECTS(is_type_supported(dt),
-                 "lshf::assemble_and_decode: unsupported target column type");
+                 "colpack::assemble_and_decode: unsupported target column type");
     if (dt.id() == cudf::type_id::STRING) { has_any_string_col = true; }
   }
 
-  size_t const min_hdr_sz = sizeof(LshfHeader) + static_cast<size_t>(ncols) * sizeof(ShufColMeta);
+  size_t const min_hdr_sz =
+    sizeof(ColPackHeader) + static_cast<size_t>(ncols) * sizeof(ShufColMeta);
   std::vector<std::vector<DecodeSliceTask>> col_tasks(ncols);
   std::vector<uint8_t> col_any_nulls(ncols, 0u);
   uint64_t total_rows_u64 = 0ULL;
 
   for (size_t t = 0; t < num_tables; ++t) {
-    CUDF_EXPECTS(frame_offs[t] >= 0, "lshf::assemble_and_decode: negative frame offset");
+    CUDF_EXPECTS(frame_offs[t] >= 0, "colpack::assemble_and_decode: negative frame offset");
     size_t const frame_off = static_cast<size_t>(frame_offs[t]);
     size_t const plen      = frame_lens[t];
     CUDF_EXPECTS(frame_off <= dev_data_len && plen <= dev_data_len - frame_off,
-                 "lshf::assemble_and_decode: frame exceeds device buffer length");
+                 "colpack::assemble_and_decode: frame exceeds device buffer length");
     if (h_data != nullptr) {
       CUDF_EXPECTS(frame_off <= host_data_len && plen <= host_data_len - frame_off,
-                   "lshf::assemble_and_decode: frame exceeds host buffer length");
+                   "colpack::assemble_and_decode: frame exceeds host buffer length");
     }
     if (plen == 0u) { continue; }
     CUDF_EXPECTS(plen >= min_hdr_sz && (frame_off & 7u) == 0u,
-                 "lshf::assemble_and_decode: truncated or unaligned LSHF frame");
+                 "colpack::assemble_and_decode: truncated or unaligned ColPack frame");
 
-    uint8_t const* h_lshf = (h_data != nullptr) ? (h_data + frame_off) : (h_hdrs + t * hdr_stride);
-    LshfHeader lh{};
-    std::memcpy(&lh, h_lshf, sizeof(lh));
-    CUDF_EXPECTS(lh.magic == kLshfMagic && lh.version == kLshfVersion && lh.num_cols == ncols,
-                 "lshf::assemble_and_decode: invalid LSHF header");
+    uint8_t const* h_colpack =
+      (h_data != nullptr) ? (h_data + frame_off) : (h_hdrs + t * hdr_stride);
+    ColPackHeader lh{};
+    std::memcpy(&lh, h_colpack, sizeof(lh));
+    CUDF_EXPECTS(lh.magic == kColPackMagic && lh.version == kColPackVersion && lh.num_cols == ncols,
+                 "colpack::assemble_and_decode: invalid ColPack header");
     if (lh.num_rows == 0u) { continue; }
 
-    auto const* metas = reinterpret_cast<ShufColMeta const*>(h_lshf + sizeof(lh));
+    auto const* metas = reinterpret_cast<ShufColMeta const*>(h_colpack + sizeof(lh));
     for (uint32_t c = 0; c < ncols; ++c) {
       validate_column_meta(metas[c], col_types[c], lh.num_rows, plen);
     }
@@ -232,7 +234,7 @@ lshf_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
                                                   : static_cast<uint64_t>(INT32_MAX);
     if (next_rows > row_limit) {
       throw std::overflow_error(
-        "lshf::assemble_and_decode: coalesced row count exceeds 32-bit cuDF column limit");
+        "colpack::assemble_and_decode: coalesced row count exceeds 32-bit cuDF column limit");
     }
 
     for (uint32_t c = 0; c < ncols; ++c) {
@@ -334,11 +336,11 @@ lshf_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
     stream.sync();
 
     CUDF_EXPECTS(h_corrupt == 0u,
-                 "lshf::assemble_and_decode: malformed string offsets or dictionary payload");
+                 "colpack::assemble_and_decode: malformed string offsets or dictionary payload");
     for (auto const tot_ch : h_str_tot_ch64) {
       if (tot_ch > static_cast<unsigned long long>(INT32_MAX)) {
         throw std::overflow_error(
-          "lshf::assemble_and_decode: coalesced string column exceeds 2 GiB INT32 limit");
+          "colpack::assemble_and_decode: coalesced string column exceeds 2 GiB INT32 limit");
       }
     }
   }
@@ -411,7 +413,7 @@ lshf_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
     size_t hdr_slot      = 0u;
     if (n_sub > 1u) {
       CUDF_EXPECTS(comp_total > static_cast<size_t>(n_sub) * sizeof(uint32_t),
-                   "lshf::assemble_and_decode: truncated multi-chunk LZ4 header");
+                   "colpack::assemble_and_decode: truncated multi-chunk LZ4 header");
       hdr_slot = total_multi_sub_u32;
       total_multi_sub_u32 += n_sub;
     }
@@ -446,9 +448,10 @@ lshf_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
             if (uncomp_ch > 0) {
               size_t const ub  = static_cast<size_t>(uncomp_ch);
               size_t const dst = static_cast<size_t>(h_str_lz4_dst_ch[si.meta_base + i]);
-              CUDF_EXPECTS(dst <= static_cast<size_t>(h_str_tot_ch64[sidx]) &&
-                             ub <= static_cast<size_t>(h_str_tot_ch64[sidx]) - dst,
-                           "lshf::assemble_and_decode: STRING_LZ4 output exceeds character buffer");
+              CUDF_EXPECTS(
+                dst <= static_cast<size_t>(h_str_tot_ch64[sidx]) &&
+                  ub <= static_cast<size_t>(h_str_tot_ch64[sidx]) - dst,
+                "colpack::assemble_and_decode: STRING_LZ4 output exceeds character buffer");
               record_lz4_req(
                 tk.payload_off + static_cast<uint64_t>(tk.num_rows + 1u) * sizeof(int32_t),
                 tk.extra,
@@ -578,7 +581,7 @@ lshf_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
       for (uint32_t j = 0u; j < req.num_sub; ++j) {
         uint32_t const cl = h_multi_sub_lens[req.hdr_slot_off + j];
         CUDF_EXPECTS(cl > 0u && cl <= req.comp_total - cur_c,
-                     "lshf::assemble_and_decode: invalid multi-chunk LZ4 sub-chunk length");
+                     "colpack::assemble_and_decode: invalid multi-chunk LZ4 sub-chunk length");
         size_t const u_off = static_cast<size_t>(j) * kLz4SubChunkBytes;
         size_t const u_sz  = std::min(kLz4SubChunkBytes, req.uncomp_bytes - u_off);
         h_lz4_ip.push_back(d_data + req.src_off + cur_c);
@@ -590,7 +593,7 @@ lshf_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
         cur_c += cl;
       }
       CUDF_EXPECTS(cur_c == req.comp_total,
-                   "lshf::assemble_and_decode: multi-chunk LZ4 sub-chunk lengths do not sum to "
+                   "colpack::assemble_and_decode: multi-chunk LZ4 sub-chunk lengths do not sum to "
                    "payload size");
     }
   }
@@ -610,7 +613,7 @@ lshf_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
     size_t temp_b                                = 0u;
     CUDF_EXPECTS(nvcompBatchedLZ4DecompressGetTempSize(
                    lz4_bn, lz4_max_ub, dopts, &temp_b, lz4_tot_ub, stream.get()) == nvcompSuccess,
-                 "lshf::assemble_and_decode: nvCOMP LZ4 decompress GetTempSize failed");
+                 "colpack::assemble_and_decode: nvCOMP LZ4 decompress GetTempSize failed");
     d_dec_tmp = rmm::device_buffer(std::max<size_t>(temp_b, 64u), stream, temp_mr);
     d_dec_ip  = to_device_async(h_lz4_ip, stream, temp_mr);
     d_dec_is  = to_device_async(h_lz4_is, stream, temp_mr);
@@ -627,7 +630,7 @@ lshf_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
                                                  dopts,
                                                  d_dec_st.data(),
                                                  stream.get()) == nvcompSuccess,
-                 "lshf::assemble_and_decode: nvCOMP LZ4 decompress launch failed");
+                 "colpack::assemble_and_decode: nvCOMP LZ4 decompress launch failed");
     to_host_async(d_dec_act, h_dec_act, stream);
     to_host_async(d_dec_st, h_dec_st, stream);
   }
@@ -637,13 +640,13 @@ lshf_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
   stream.sync();
 
   CUDF_EXPECTS(h_corrupt == 0u,
-               "lshf::assemble_and_decode: malformed FOR256 or dictionary payload");
+               "colpack::assemble_and_decode: malformed FOR256 or dictionary payload");
   for (size_t i = 0; i < lz4_bn; ++i) {
     CUDF_EXPECTS(h_dec_st[i] == nvcompSuccess && h_dec_act[i] == h_lz4_os[i],
-                 "lshf::assemble_and_decode: nvCOMP LZ4 decompression error or size mismatch");
+                 "colpack::assemble_and_decode: nvCOMP LZ4 decompression error or size mismatch");
   }
 
-  lshf_assemble_result result(std::move(shared_buf));
+  colpack_assemble_result result(std::move(shared_buf));
   result.column_views.reserve(ncols);
   auto const* const_sb = static_cast<uint8_t const*>(result.shared_buffer.data());
 
@@ -674,22 +677,22 @@ lshf_assemble_result assemble_and_decode_impl(uint8_t const* h_data,
 
 }  // namespace
 
-lshf_assemble_result assemble_and_decode_from_device(uint8_t const* h_data,
-                                                     size_t host_data_len,
-                                                     uint8_t const* d_data,
-                                                     size_t dev_data_len,
-                                                     int64_t const* host_offsets,
-                                                     size_t num_tables,
-                                                     std::vector<cudf::data_type> const& dtypes,
-                                                     cuda::stream_ref stream,
-                                                     rmm::device_async_resource_ref mr)
+colpack_assemble_result assemble_and_decode_from_device(uint8_t const* h_data,
+                                                        size_t host_data_len,
+                                                        uint8_t const* d_data,
+                                                        size_t dev_data_len,
+                                                        int64_t const* host_offsets,
+                                                        size_t num_tables,
+                                                        std::vector<cudf::data_type> const& dtypes,
+                                                        cuda::stream_ref stream,
+                                                        rmm::device_async_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   std::vector<int64_t> frame_offs(num_tables, 0);
   std::vector<size_t> frame_lens(num_tables, 0u);
   for (size_t t = 0; t < num_tables; ++t) {
     CUDF_EXPECTS(host_offsets[t] >= 0 && host_offsets[t + 1] >= host_offsets[t],
-                 "lshf::assemble_and_decode: invalid frame offsets");
+                 "colpack::assemble_and_decode: invalid frame offsets");
     frame_offs[t] = host_offsets[t];
     frame_lens[t] = static_cast<size_t>(host_offsets[t + 1] - host_offsets[t]);
   }
@@ -707,17 +710,17 @@ lshf_assemble_result assemble_and_decode_from_device(uint8_t const* h_data,
                                   mr);
 }
 
-lshf_assemble_result decode_device_buffers(std::vector<uint8_t const*> const& d_bufs,
-                                           std::vector<size_t> const& d_lens,
-                                           std::vector<cudf::data_type> const& dtypes,
-                                           cuda::stream_ref stream,
-                                           rmm::device_async_resource_ref mr)
+colpack_assemble_result decode_device_buffers(std::vector<uint8_t const*> const& d_bufs,
+                                              std::vector<size_t> const& d_lens,
+                                              std::vector<cudf::data_type> const& dtypes,
+                                              cuda::stream_ref stream,
+                                              rmm::device_async_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
-  CUDF_EXPECTS(d_bufs.size() == d_lens.size(), "lshf::decode_device_buffers: size mismatch");
+  CUDF_EXPECTS(d_bufs.size() == d_lens.size(), "colpack::decode_device_buffers: size mismatch");
   size_t const nbuf       = d_bufs.size();
   size_t const ncols      = dtypes.size();
-  size_t const hdr_stride = sizeof(LshfHeader) + ncols * sizeof(ShufColMeta);
+  size_t const hdr_stride = sizeof(ColPackHeader) + ncols * sizeof(ShufColMeta);
   if (nbuf == 0u || ncols == 0u) { return build_empty_result(dtypes, stream, mr); }
 
   std::vector<int64_t> frame_offs(nbuf, 0);
@@ -766,4 +769,4 @@ lshf_assemble_result decode_device_buffers(std::vector<uint8_t const*> const& d_
                                   mr);
 }
 
-}  // namespace spark_rapids_jni::lshf
+}  // namespace spark_rapids_jni::colpack

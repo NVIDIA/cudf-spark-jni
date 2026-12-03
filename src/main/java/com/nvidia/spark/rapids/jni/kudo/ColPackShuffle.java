@@ -24,27 +24,27 @@ import ai.rapids.cudf.NativeDepsLoader;
 import ai.rapids.cudf.Table;
 
 /**
- * GPU-native Lightweight Shuffle Format (LSHF v1) columnar compression and coalescing
+ * GPU-native Columnar Pack (ColPack v1) columnar compression and coalescing
  * decompression for flat (non-nested) Spark shuffle tables.
  *
- * Supports both Kudo-framed (MULTITHREADED, outer magic "KLSH") and unframed device-buffer
+ * Supports both Kudo-framed (MULTITHREADED, outer magic "KCPK") and unframed device-buffer
  * (UCX) shuffle paths without modifying Kudo's core split/assemble wire format ("KUD0").
  */
-public final class LshfShuffle {
-  /** Little-endian inner LSHF frame magic ("LSHF"). */
-  public static final int MAGIC = 0x4648534C;
+public final class ColPackShuffle {
+  /** Little-endian inner ColPack frame magic ("CPK1"). */
+  public static final int MAGIC = 0x314B5043;
 
-  /** Current LSHF wire format version. */
+  /** Current ColPack wire format version. */
   public static final int VERSION = 1;
 
   static {
     NativeDepsLoader.loadNativeDeps();
   }
 
-  private LshfShuffle() {}
+  private ColPackShuffle() {}
 
   /**
-   * Returns true if {@code dtype} is supported by LSHF v1.
+   * Returns true if {@code dtype} is supported by ColPack v1.
    */
   public static boolean isTypeSupported(DType dtype) {
     if (dtype == null || dtype.isNestedType()) {
@@ -84,7 +84,7 @@ public final class LshfShuffle {
 
   /**
    * Returns true if every column in {@code table} (including physical 32-bit string offsets) is
-   * supported by LSHF v1.
+   * supported by ColPack v1.
    */
   public static boolean isTableSupported(Table table) {
     if (table == null || table.getNumberOfColumns() <= 0) {
@@ -95,7 +95,7 @@ public final class LshfShuffle {
 
   /**
    * Returns true if every column in {@code columns} (including physical 32-bit string offsets) is
-   * supported by LSHF v1.
+   * supported by ColPack v1.
    */
   public static boolean areColumnsSupported(ColumnVector[] columns) {
     if (columns == null || columns.length == 0) {
@@ -113,10 +113,10 @@ public final class LshfShuffle {
 
   /**
    * Splits {@code table} at row indices {@code splits} and encodes each partition into a single
-   * contiguous GPU buffer using LSHF v1.
+   * contiguous GPU buffer using ColPack v1.
    *
    * @param table               input table on GPU
-   * @param includeKudoHeader   if true, prefix each non-empty partition with a KLSH KudoTableHeader
+   * @param includeKudoHeader   if true, prefix each non-empty partition with a KCPK KudoTableHeader
    * @param splits              sorted partition split row indices
    * @return array of 2 DeviceMemoryBuffers: [encodedData, partitionByteOffsets(int64)]
    */
@@ -149,7 +149,7 @@ public final class LshfShuffle {
   }
 
   /**
-   * Coalesces and decodes LSHF frames staged in {@code hostData} and mirrored on GPU in
+   * Coalesces and decodes ColPack frames staged in {@code hostData} and mirrored on GPU in
    * {@code devData} at byte offsets {@code hostOffsets} into a cuDF {@link Table}.
    */
   public static Table assembleAndDecodeFromDevice(HostMemoryBuffer hostData,
@@ -170,7 +170,7 @@ public final class LshfShuffle {
   }
 
   /**
-   * Decodes and coalesces a list of device-resident LSHF buffers (UCX path, no Kudo header)
+   * Decodes and coalesces a list of device-resident ColPack buffers (UCX path, no Kudo header)
    * directly into a cuDF {@link Table}.
    */
   public static Table decodeDeviceBuffers(DeviceMemoryBuffer[] buffers, DType[] dtypes) {

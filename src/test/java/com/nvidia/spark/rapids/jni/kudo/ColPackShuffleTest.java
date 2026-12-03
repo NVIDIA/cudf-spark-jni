@@ -37,7 +37,7 @@ import java.util.Optional;
 import static ai.rapids.cudf.AssertUtils.assertTablesAreEqual;
 import static org.junit.jupiter.api.Assertions.*;
 
-public class LshfShuffleTest {
+public class ColPackShuffleTest {
 
   private static Table buildTestTable(int numRows) {
     Integer[] ints = new Integer[numRows];
@@ -73,17 +73,17 @@ public class LshfShuffleTest {
     int numRows = 4096;
     int[] splits = new int[]{0, 513, 513, 2048, 3500};
     try (Table input = buildTestTable(numRows)) {
-      assertTrue(LshfShuffle.isTableSupported(input));
+      assertTrue(ColPackShuffle.isTableSupported(input));
       ColumnVector[] inputCols = new ColumnVector[input.getNumberOfColumns()];
       DType[] dtypes = new DType[input.getNumberOfColumns()];
       for (int i = 0; i < dtypes.length; i++) {
         inputCols[i] = input.getColumn(i);
         dtypes[i] = inputCols[i].getType();
       }
-      assertTrue(LshfShuffle.areColumnsSupported(inputCols));
+      assertTrue(ColPackShuffle.areColumnsSupported(inputCols));
 
       // 1. Kudo-framed MULTITHREADED path parsed through real KudoTableHeader.readFrom
-      DeviceMemoryBuffer[] kudoBufs = LshfShuffle.splitAndEncodeToDevice(input, true, splits);
+      DeviceMemoryBuffer[] kudoBufs = ColPackShuffle.splitAndEncodeToDevice(input, true, splits);
       try {
         DeviceMemoryBuffer dData = kudoBufs[0];
         DeviceMemoryBuffer dOffs = kudoBufs[1];
@@ -113,7 +113,7 @@ public class LshfShuffleTest {
               Optional<KudoTableHeader> optHdr = KudoTableHeader.readFrom(din);
               assertTrue(optHdr.isPresent());
               KudoTableHeader hdr = optHdr.get();
-              assertTrue(hdr.isLshf(), "Expected KLSH outer framing on LSHF partition");
+              assertTrue(hdr.isColPack(), "Expected KCPK outer framing on ColPack partition");
               assertEquals(expectedRows, hdr.getNumRows());
               assertEquals(dtypes.length, hdr.getNumColumns());
               assertEquals(plen - hdr.getSerializedSize(), hdr.getTotalDataLen());
@@ -141,7 +141,7 @@ public class LshfShuffleTest {
               stagedHost.setBytes(frameOffs[i], pl, 0, pl.length);
             }
             stagedDev.copyFromHostBuffer(stagedHost);
-            try (Table decoded = LshfShuffle.assembleAndDecodeFromDevice(
+            try (Table decoded = ColPackShuffle.assembleAndDecodeFromDevice(
                 stagedHost, stagedDev, frameOffs, dtypes)) {
               assertTablesAreEqual(input, decoded);
             }
@@ -153,7 +153,7 @@ public class LshfShuffleTest {
       }
 
       // 2. Unframed UCX device buffers path
-      DeviceMemoryBuffer[] ucxBufs = LshfShuffle.splitAndEncodeToDevice(input, false, splits);
+      DeviceMemoryBuffer[] ucxBufs = ColPackShuffle.splitAndEncodeToDevice(input, false, splits);
       List<DeviceMemoryBuffer> partBufs = new ArrayList<>();
       try {
         DeviceMemoryBuffer dData = ucxBufs[0];
@@ -173,7 +173,7 @@ public class LshfShuffleTest {
           }
           Cuda.DEFAULT_STREAM.sync();
         }
-        try (Table decoded = LshfShuffle.decodeDeviceBuffers(
+        try (Table decoded = ColPackShuffle.decodeDeviceBuffers(
             partBufs.toArray(new DeviceMemoryBuffer[0]), dtypes)) {
           assertTablesAreEqual(input, decoded);
         }
@@ -198,7 +198,7 @@ public class LshfShuffleTest {
     try (ai.rapids.cudf.Scalar s = ai.rapids.cudf.Scalar.fromString(oneKib);
          ColumnVector col = ColumnVector.fromScalar(s, n);
          Table tbl = new Table(col)) {
-      DeviceMemoryBuffer[] enc = LshfShuffle.splitAndEncodeToDevice(tbl, false);
+      DeviceMemoryBuffer[] enc = ColPackShuffle.splitAndEncodeToDevice(tbl, false);
       try {
         DeviceMemoryBuffer dData = enc[0];
         DeviceMemoryBuffer dOffs = enc[1];
@@ -211,7 +211,7 @@ public class LshfShuffleTest {
           frame.copyFromDeviceBufferAsync(0L, dData, 0L, frameLen, Cuda.DEFAULT_STREAM);
           Cuda.DEFAULT_STREAM.sync();
           assertThrows(CudfColumnSizeOverflowException.class, () -> {
-            try (Table ignored = LshfShuffle.decodeDeviceBuffers(
+            try (Table ignored = ColPackShuffle.decodeDeviceBuffers(
                 new DeviceMemoryBuffer[]{frame, frame}, new DType[]{DType.STRING})) {
               fail("Expected CudfColumnSizeOverflowException");
             }
@@ -232,8 +232,8 @@ public class LshfShuffleTest {
                  new ai.rapids.cudf.HostColumnVector.BasicType(true, DType.INT32)),
              Arrays.asList(1, 2), Arrays.asList(3), Arrays.asList());
          Table nested = new Table(ints, listCol)) {
-      assertFalse(LshfShuffle.isTableSupported(nested));
-      assertFalse(LshfShuffle.areColumnsSupported(new ColumnVector[]{ints, listCol}));
+      assertFalse(ColPackShuffle.isTableSupported(nested));
+      assertFalse(ColPackShuffle.areColumnsSupported(new ColumnVector[]{ints, listCol}));
     }
   }
 }

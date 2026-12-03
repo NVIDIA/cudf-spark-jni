@@ -16,7 +16,7 @@
 
 #pragma once
 
-#include "lshf_shuffle.hpp"
+#include "colpack_shuffle.hpp"
 
 #include <cudf/types.hpp>
 #include <cudf/utilities/error.hpp>
@@ -30,23 +30,23 @@
 #include <cstdint>
 #include <vector>
 
-namespace spark_rapids_jni::lshf::detail {
+namespace spark_rapids_jni::colpack::detail {
 
 // ============================================================================
-// LSHF v1 Wire Format Specification (little-endian host/device layout)
+// ColPack v1 Wire Format Specification (little-endian host/device layout)
 // ============================================================================
 //
 // Outer framing:
 //   - Kudo-framed mode (include_kudo_header = true):
 //       Each non-empty partition begins with a big-endian KudoTableHeader of
-//       28 + ceil(num_cols / 8) bytes carrying magic kKudoLshfMagic ("KLSH",
-//       0x4B4C5348) and totalDataLen = LSHF frame byte length.
+//       28 + ceil(num_cols / 8) bytes carrying magic kKudoColPackMagic ("KCPK",
+//       0x4B43504B) and totalDataLen = ColPack frame byte length.
 //   - Unframed mode (include_kudo_header = false, UCX):
-//       Each non-empty partition starts directly at LshfHeader (8B-aligned).
+//       Each non-empty partition starts directly at ColPackHeader (8B-aligned).
 //
-// Inner LSHF v1 frame (little-endian; all offsets relative to start of LshfHeader;
+// Inner ColPack v1 frame (little-endian; all offsets relative to start of ColPackHeader;
 // all column payloads and null masks 8B-aligned; padding bytes zero-filled):
-//   [0 .. 16)                          LshfHeader
+//   [0 .. 16)                          ColPackHeader
 //   [16 .. 16 + num_cols * 40)         ShufColMeta[num_cols]
 //   [align8(16 + num_cols * 40) ..)    Column payloads & optional validity masks
 //
@@ -123,13 +123,13 @@ struct ShufColMeta {
 };
 static_assert(sizeof(ShufColMeta) == 40);
 
-struct LshfHeader {
+struct ColPackHeader {
   uint32_t magic;
   uint32_t num_rows;
   uint32_t num_cols;
   uint32_t version;
 };
-static_assert(sizeof(LshfHeader) == 16);
+static_assert(sizeof(ColPackHeader) == 16);
 
 struct For256Layout {
   size_t off_min;
@@ -228,7 +228,7 @@ void dispatch_for_type(cudf::type_id tid, Fn&& fn)
       case 2u: fn.template operator()<int16_t>(); break;
       case 4u: fn.template operator()<int32_t>(); break;
       case 8u: fn.template operator()<int64_t>(); break;
-      default: CUDF_FAIL("lshf: unsupported FOR256 column width");
+      default: CUDF_FAIL("colpack: unsupported FOR256 column width");
     }
   }
 }
@@ -342,4 +342,4 @@ __device__ __forceinline__ int64_t decode_for256_i64_at(uint8_t const* d_pay,
   return static_cast<int64_t>(static_cast<uint64_t>(base) + (val & mask));
 }
 
-}  // namespace spark_rapids_jni::lshf::detail
+}  // namespace spark_rapids_jni::colpack::detail

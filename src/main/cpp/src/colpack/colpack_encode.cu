@@ -14,9 +14,9 @@
  * limitations under the License.
  */
 
-#include "lshf_encode_kernels.cuh"
-#include "lshf_format.cuh"
-#include "lshf_shuffle.hpp"
+#include "colpack_encode_kernels.cuh"
+#include "colpack_format.cuh"
+#include "colpack_shuffle.hpp"
 #include "nvtx_ranges.hpp"
 
 #include <cudf/column/column.hpp>
@@ -42,7 +42,7 @@
 #include <memory>
 #include <vector>
 
-namespace spark_rapids_jni::lshf {
+namespace spark_rapids_jni::colpack {
 
 using namespace detail;
 
@@ -72,15 +72,15 @@ bool is_table_supported(cudf::table_view const& table) noexcept
   return true;
 }
 
-lshf_split_result split_and_encode(cudf::table_view const& table,
-                                   std::vector<cudf::size_type> const& splits,
-                                   bool include_kudo_header,
-                                   cuda::stream_ref stream,
-                                   rmm::device_async_resource_ref mr)
+colpack_split_result split_and_encode(cudf::table_view const& table,
+                                      std::vector<cudf::size_type> const& splits,
+                                      bool include_kudo_header,
+                                      cuda::stream_ref stream,
+                                      rmm::device_async_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
-  CUDF_EXPECTS(table.num_columns() > 0, "lshf::split_and_encode: table has no columns");
+  CUDF_EXPECTS(table.num_columns() > 0, "colpack::split_and_encode: table has no columns");
   uint32_t const ncols  = static_cast<uint32_t>(table.num_columns());
   uint32_t const nrows  = static_cast<uint32_t>(table.num_rows());
   size_t const n_parts  = splits.size() + 1u;
@@ -89,12 +89,12 @@ lshf_split_result split_and_encode(cudf::table_view const& table,
   cudf::size_type prev_sp = 0;
   for (auto const sp : splits) {
     CUDF_EXPECTS(sp >= prev_sp && sp <= table.num_rows(),
-                 "lshf::split_and_encode: split index out of range or unsorted");
+                 "colpack::split_and_encode: split index out of range or unsorted");
     prev_sp = sp;
   }
   for (uint32_t c = 0; c < ncols; ++c) {
     CUDF_EXPECTS(is_column_supported(table.column(static_cast<cudf::size_type>(c))),
-                 "lshf::split_and_encode: unsupported column type or 64-bit string offsets");
+                 "colpack::split_and_encode: unsupported column type or 64-bit string offsets");
   }
 
   if (nrows == 0u) {
@@ -718,19 +718,20 @@ lshf_split_result split_and_encode(cudf::table_view const& table,
   for (size_t p = 0; p < n_parts; ++p) {
     h_part_offsets[p] = static_cast<int64_t>(total_out);
     if (h_part_len[p] == 0u) { continue; }
-    size_t const lshf_base = total_out + kudo_hdr;
-    size_t cur = static_cast<size_t>(align8(sizeof(LshfHeader) + ncols * sizeof(ShufColMeta)));
+    size_t const colpack_base = total_out + kudo_hdr;
+    size_t cur = static_cast<size_t>(align8(sizeof(ColPackHeader) + ncols * sizeof(ShufColMeta)));
     for (uint32_t c = 0; c < ncols; ++c) {
-      col_dst_pay[c][p] = lshf_base + cur;
+      col_dst_pay[c][p] = colpack_base + cur;
       cur               = static_cast<size_t>(align8(cur + works[c].part_payload_sz[p]));
       if (works[c].has_nulls) {
-        col_dst_null[c][p] = lshf_base + cur;
+        col_dst_null[c][p] = colpack_base + cur;
         cur                = static_cast<size_t>(align8(cur + works[c].part_null_sz[p]));
       }
     }
     if (include_kudo_header) {
-      CUDF_EXPECTS(cur <= static_cast<size_t>(INT32_MAX),
-                   "lshf::split_and_encode: single partition exceeds 2 GiB KudoTableHeader limit");
+      CUDF_EXPECTS(
+        cur <= static_cast<size_t>(INT32_MAX),
+        "colpack::split_and_encode: single partition exceeds 2 GiB KudoTableHeader limit");
     }
     total_out += kudo_hdr + cur;
   }
@@ -741,28 +742,28 @@ lshf_split_result split_and_encode(cudf::table_view const& table,
   CUDF_CUDA_TRY(cudaMemsetAsync(d_base, 0, d_data->size(), stream.get()));
   auto d_offs = to_device_async(h_part_offsets, stream, mr);
 
-  size_t const hdr_stride = kudo_hdr + sizeof(LshfHeader) + ncols * sizeof(ShufColMeta);
+  size_t const hdr_stride = kudo_hdr + sizeof(ColPackHeader) + ncols * sizeof(ShufColMeta);
   std::vector<uint8_t> h_hdrs(n_parts * hdr_stride, 0u);
   for (size_t p = 0; p < n_parts; ++p) {
     if (h_part_len[p] == 0u) { continue; }
     uint8_t* hp = h_hdrs.data() + p * hdr_stride;
-    size_t const lshf_bytes =
+    size_t const colpack_bytes =
       static_cast<size_t>(h_part_offsets[p + 1u] - h_part_offsets[p]) - kudo_hdr;
     if (include_kudo_header) {
-      write_be32(hp + 0, kKudoLshfMagic);
+      write_be32(hp + 0, kKudoColPackMagic);
       write_be32(hp + 8, h_part_len[p]);
-      write_be32(hp + 20, static_cast<uint32_t>(lshf_bytes));
+      write_be32(hp + 20, static_cast<uint32_t>(colpack_bytes));
       write_be32(hp + 24, ncols);
     }
-    LshfHeader const lh{kLshfMagic, h_part_len[p], ncols, kLshfVersion};
+    ColPackHeader const lh{kColPackMagic, h_part_len[p], ncols, kColPackVersion};
     std::memcpy(hp + kudo_hdr, &lh, sizeof(lh));
-    size_t const lshf_base = static_cast<size_t>(h_part_offsets[p]) + kudo_hdr;
+    size_t const colpack_base = static_cast<size_t>(h_part_offsets[p]) + kudo_hdr;
     for (uint32_t c = 0; c < ncols; ++c) {
       ColWork const& w = works[c];
       ShufColMeta m{};
-      m.payload_offset = col_dst_pay[c][p] - lshf_base;
+      m.payload_offset = col_dst_pay[c][p] - colpack_base;
       m.payload_size   = w.part_payload_sz[p];
-      m.null_offset    = w.has_nulls ? (col_dst_null[c][p] - lshf_base) : 0ULL;
+      m.null_offset    = w.has_nulls ? (col_dst_null[c][p] - colpack_base) : 0ULL;
       m.null_size      = w.part_null_sz[p];
       m.has_nulls      = w.has_nulls ? 1u : 0u;
       m.scale          = w.scale;
@@ -964,4 +965,4 @@ lshf_split_result split_and_encode(cudf::table_view const& table,
   return {std::move(d_data), std::move(d_offs)};
 }
 
-}  // namespace spark_rapids_jni::lshf
+}  // namespace spark_rapids_jni::colpack

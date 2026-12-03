@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-#include "lshf/lshf_format.cuh"
-#include "lshf/lshf_shuffle.hpp"
+#include "colpack/colpack_format.cuh"
+#include "colpack/colpack_shuffle.hpp"
 
 #include <cudf_test/base_fixture.hpp>
 #include <cudf_test/column_utilities.hpp>
@@ -46,12 +46,12 @@
 
 namespace {
 
-using namespace spark_rapids_jni::lshf;
-using namespace spark_rapids_jni::lshf::detail;
+using namespace spark_rapids_jni::colpack;
+using namespace spark_rapids_jni::colpack::detail;
 
-struct LshfShuffleTest : public cudf::test::BaseFixture {};
+struct ColPackShuffleTest : public cudf::test::BaseFixture {};
 
-cudf::table_view make_view(lshf_assemble_result const& res)
+cudf::table_view make_view(colpack_assemble_result const& res)
 {
   std::vector<cudf::column_view> views;
   views.reserve(res.column_views.size());
@@ -82,7 +82,7 @@ uint32_t read_be32(uint8_t const* p) noexcept
          (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]);
 }
 
-// Roundtrips through BOTH include_kudo_header=true (KLSH) and include_kudo_header=false (UCX),
+// Roundtrips through BOTH include_kudo_header=true (KCPK) and include_kudo_header=false (UCX),
 // and verifies each individual partition against cudf::slice as well as reversed-order decoding.
 void verify_roundtrip(cudf::table_view const& input,
                       cudf::table_view const& expected,
@@ -94,7 +94,7 @@ void verify_roundtrip(cudf::table_view const& input,
   size_t const n_parts  = splits.size() + 1u;
   size_t const kudo_hdr = kudo_header_size(static_cast<uint32_t>(input.num_columns()));
 
-  // Path 1: KLSH Kudo-framed (MULTITHREADED)
+  // Path 1: KCPK Kudo-framed (MULTITHREADED)
   {
     auto enc = split_and_encode(input, splits, /*include_kudo_header=*/true, stream, mr);
     ASSERT_EQ(enc.offsets.size(), n_parts + 1u);
@@ -119,15 +119,15 @@ void verify_roundtrip(cudf::table_view const& input,
       } else {
         ASSERT_GT(plen, kudo_hdr);
         uint8_t const* hp = h_raw.data() + h_offs[p];
-        EXPECT_EQ(read_be32(hp + 0), kKudoLshfMagic);
+        EXPECT_EQ(read_be32(hp + 0), kKudoColPackMagic);
         EXPECT_EQ(read_be32(hp + 8), static_cast<uint32_t>(p_rows));
         EXPECT_EQ(read_be32(hp + 20), static_cast<uint32_t>(plen - kudo_hdr));
         EXPECT_EQ(read_be32(hp + 24), static_cast<uint32_t>(input.num_columns()));
-        size_t const lshf_len    = plen - kudo_hdr;
+        size_t const colpack_len = plen - kudo_hdr;
         size_t const start       = staged.size();
-        size_t const aligned_len = static_cast<size_t>(align8(lshf_len));
+        size_t const aligned_len = static_cast<size_t>(align8(colpack_len));
         staged.resize(start + aligned_len, 0u);
-        std::memcpy(staged.data() + start, hp + kudo_hdr, lshf_len);
+        std::memcpy(staged.data() + start, hp + kudo_hdr, colpack_len);
       }
       prev_row = end_row;
     }
@@ -223,7 +223,7 @@ rmm::mr::callback_memory_resource make_poisoning_mr(rmm::device_async_resource_r
     });
 }
 
-TEST_F(LshfShuffleTest, AllFixedWidthTypesAndNulls)
+TEST_F(ColPackShuffleTest, AllFixedWidthTypesAndNulls)
 {
   constexpr int N = 2000;
   std::vector<int8_t> i8(N);
@@ -306,7 +306,7 @@ TEST_F(LshfShuffleTest, AllFixedWidthTypesAndNulls)
   verify_roundtrip(tv, tv, {0, 257, 257, 1024, 1999, 2000});
 }
 
-TEST_F(LshfShuffleTest, Int64ExtremeRangeNoOverflowAndAllNullBlocks)
+TEST_F(ColPackShuffleTest, Int64ExtremeRangeNoOverflowAndAllNullBlocks)
 {
   constexpr int N = 768;
   std::vector<int64_t> vals(N, 0);
@@ -332,7 +332,7 @@ TEST_F(LshfShuffleTest, Int64ExtremeRangeNoOverflowAndAllNullBlocks)
   verify_roundtrip(tv, tv, {256, 512});
 }
 
-TEST_F(LshfShuffleTest, FloatUnsampledNegZeroAndNullableLz4Encoding)
+TEST_F(ColPackShuffleTest, FloatUnsampledNegZeroAndNullableLz4Encoding)
 {
   // 16384 doubles = 128 KiB (> kMinLz4TotalBytes = 64 KiB) so nullable sparse doubles hit LZ4,
   // and dense ALP column puts -0.0 at row 1 (skipped by stride=8 probe!) to exercise full-pass
@@ -369,7 +369,7 @@ TEST_F(LshfShuffleTest, FloatUnsampledNegZeroAndNullableLz4Encoding)
     cudaMemcpy(h_offs.data(), enc.offsets.data(), 5 * sizeof(int64_t), cudaMemcpyDefault));
   std::vector<uint8_t> h_frame0(static_cast<size_t>(h_offs[1]));
   CUDF_CUDA_TRY(cudaMemcpy(h_frame0.data(), enc.data->data(), h_frame0.size(), cudaMemcpyDefault));
-  auto const* metas = reinterpret_cast<ShufColMeta const*>(h_frame0.data() + sizeof(LshfHeader));
+  auto const* metas = reinterpret_cast<ShufColMeta const*>(h_frame0.data() + sizeof(ColPackHeader));
   EXPECT_EQ(metas[0].encoding, static_cast<uint8_t>(ShufEnc::RAW_FIXED));
   EXPECT_EQ(metas[1].encoding, static_cast<uint8_t>(ShufEnc::FLOAT_ALP));
   EXPECT_EQ(metas[2].encoding, static_cast<uint8_t>(ShufEnc::NVCOMP_LZ4));
@@ -383,7 +383,7 @@ TEST_F(LshfShuffleTest, FloatUnsampledNegZeroAndNullableLz4Encoding)
   EXPECT_TRUE(h_val == 0.0 && std::signbit(h_val));
 }
 
-TEST_F(LshfShuffleTest, StringDictLz4AndNonEmptyNullPhysicalPreservation)
+TEST_F(ColPackShuffleTest, StringDictLz4AndNonEmptyNullPhysicalPreservation)
 {
   constexpr int N = 4096;
   std::vector<std::string> low_card(N);
@@ -427,7 +427,7 @@ TEST_F(LshfShuffleTest, StringDictLz4AndNonEmptyNullPhysicalPreservation)
                            static_cast<uint8_t const*>(enc.data->data()) + h_offs[1],
                            h_p1.size(),
                            cudaMemcpyDefault));
-  auto const* m1 = reinterpret_cast<ShufColMeta const*>(h_p1.data() + sizeof(LshfHeader));
+  auto const* m1 = reinterpret_cast<ShufColMeta const*>(h_p1.data() + sizeof(ColPackHeader));
   EXPECT_EQ(m1[0].encoding, static_cast<uint8_t>(ShufEnc::STRING_LZ4));
 
   std::vector<uint8_t const*> ptrs;
@@ -458,7 +458,7 @@ TEST_F(LshfShuffleTest, StringDictLz4AndNonEmptyNullPhysicalPreservation)
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(c_high_clean, sanitized->view());
 }
 
-TEST_F(LshfShuffleTest, ZeroFilledPaddingAndNoUninitializedLeak)
+TEST_F(ColPackShuffleTest, ZeroFilledPaddingAndNoUninitializedLeak)
 {
   // Pre-fill every output buffer allocation with 0xA5 and encode a 1-row nullable partition
   // with an odd 3-byte RAW_STRING payload so both payload alignment gaps and bitmask padding
@@ -477,7 +477,7 @@ TEST_F(LshfShuffleTest, ZeroFilledPaddingAndNoUninitializedLeak)
 
   // Verify padding gaps in partition 0 (between c_i8 payload & null mask, and c_str payload & null
   // mask) are zero-filled and never retain 0xA5.
-  auto const* metas = reinterpret_cast<ShufColMeta const*>(h_buf.data() + sizeof(LshfHeader));
+  auto const* metas = reinterpret_cast<ShufColMeta const*>(h_buf.data() + sizeof(ColPackHeader));
   for (int c = 0; c < 2; ++c) {
     size_t const pay_end     = static_cast<size_t>(metas[c].payload_offset + metas[c].payload_size);
     size_t const pay_aligned = static_cast<size_t>(align8(pay_end));
@@ -492,7 +492,7 @@ TEST_F(LshfShuffleTest, ZeroFilledPaddingAndNoUninitializedLeak)
   }
 }
 
-TEST_F(LshfShuffleTest, SkewedPartitionsAndSlicedInput)
+TEST_F(ColPackShuffleTest, SkewedPartitionsAndSlicedInput)
 {
   constexpr int N = 20000;
   std::vector<__int128_t> dec128(N);
@@ -519,7 +519,7 @@ TEST_F(LshfShuffleTest, SkewedPartitionsAndSlicedInput)
   verify_roundtrip(sliced, sliced, splits);
 }
 
-TEST_F(LshfShuffleTest, DictionaryInputRejected)
+TEST_F(ColPackShuffleTest, DictionaryInputRejected)
 {
   cudf::test::fixed_width_column_wrapper<int32_t> ints({1, 2, 1, 3, 2});
   auto int_dict = cudf::dictionary::encode(ints);
@@ -535,7 +535,7 @@ TEST_F(LshfShuffleTest, DictionaryInputRejected)
                cudf::logic_error);
 }
 
-TEST_F(LshfShuffleTest, MalformedFramesSingleFieldMutationsRejected)
+TEST_F(ColPackShuffleTest, MalformedFramesSingleFieldMutationsRejected)
 {
   auto const stream = cudf::get_default_stream();
   auto const mr     = cudf::get_current_device_resource_ref();
@@ -591,7 +591,7 @@ TEST_F(LshfShuffleTest, MalformedFramesSingleFieldMutationsRejected)
     std::vector<uint8_t> frame(static_cast<size_t>(h_offs[1]));
     CUDF_CUDA_TRY(cudaMemcpy(frame.data(), enc.data->data(), frame.size(), cudaMemcpyDefault));
 
-    auto* meta      = reinterpret_cast<ShufColMeta*>(frame.data() + sizeof(LshfHeader));
+    auto* meta      = reinterpret_cast<ShufColMeta*>(frame.data() + sizeof(ColPackHeader));
     meta->null_size = 2u;  // Too short for 4 rows (needs >= 4 bytes)
     EXPECT_THROW(decode_mutated(frame, {cudf::data_type{cudf::type_id::INT32}}), cudf::logic_error);
   }
@@ -605,7 +605,7 @@ TEST_F(LshfShuffleTest, MalformedFramesSingleFieldMutationsRejected)
     std::vector<uint8_t> frame(static_cast<size_t>(h_offs[1]));
     CUDF_CUDA_TRY(cudaMemcpy(frame.data(), enc.data->data(), frame.size(), cudaMemcpyDefault));
 
-    auto const* meta = reinterpret_cast<ShufColMeta const*>(frame.data() + sizeof(LshfHeader));
+    auto const* meta = reinterpret_cast<ShufColMeta const*>(frame.data() + sizeof(ColPackHeader));
     auto* s_offs     = reinterpret_cast<int32_t*>(frame.data() + meta->payload_offset);
     s_offs[0]        = 0;
     s_offs[1]        = 128;
@@ -627,7 +627,7 @@ TEST_F(LshfShuffleTest, MalformedFramesSingleFieldMutationsRejected)
     std::vector<uint8_t> frame(static_cast<size_t>(h_offs[1]));
     CUDF_CUDA_TRY(cudaMemcpy(frame.data(), enc.data->data(), frame.size(), cudaMemcpyDefault));
 
-    auto const* meta = reinterpret_cast<ShufColMeta const*>(frame.data() + sizeof(LshfHeader));
+    auto const* meta = reinterpret_cast<ShufColMeta const*>(frame.data() + sizeof(ColPackHeader));
     ASSERT_EQ(meta->encoding, static_cast<uint8_t>(ShufEnc::FOR_BITPACK));
     For256Layout const fl                   = For256Layout::compute(2u);
     frame[meta->payload_offset + fl.off_bw] = 65u;
@@ -647,7 +647,7 @@ TEST_F(LshfShuffleTest, MalformedFramesSingleFieldMutationsRejected)
     std::vector<uint8_t> frame(static_cast<size_t>(h_offs[1]));
     CUDF_CUDA_TRY(cudaMemcpy(frame.data(), enc.data->data(), frame.size(), cudaMemcpyDefault));
 
-    auto const* meta = reinterpret_cast<ShufColMeta const*>(frame.data() + sizeof(LshfHeader));
+    auto const* meta = reinterpret_cast<ShufColMeta const*>(frame.data() + sizeof(ColPackHeader));
     ASSERT_EQ(meta->encoding, static_cast<uint8_t>(ShufEnc::DICT_BITPACK));
     auto const* dh =
       reinterpret_cast<DictPayloadHeader const*>(frame.data() + meta->payload_offset);
@@ -674,7 +674,7 @@ TEST_F(LshfShuffleTest, MalformedFramesSingleFieldMutationsRejected)
   }
 }
 
-TEST_F(LshfShuffleTest, CoalescedStringOverflowThrowsStdOverflowError)
+TEST_F(ColPackShuffleTest, CoalescedStringOverflowThrowsStdOverflowError)
 {
   // Two identical dictionary-encoded frames of 1,048,576 rows x 1 KiB constant string:
   // each frame is tiny (~18 KiB compressed) and decodes to 1 GiB, so coalescing 2 frames produces
@@ -696,10 +696,10 @@ TEST_F(LshfShuffleTest, CoalescedStringOverflowThrowsStdOverflowError)
                std::overflow_error);
 }
 
-TEST_F(LshfShuffleTest, MultiChunkLz4RoundtripAndCorruptSubChunkRejected)
+TEST_F(ColPackShuffleTest, MultiChunkLz4RoundtripAndCorruptSubChunkRejected)
 {
   // Single partition > 256 KiB exercises 64 KiB multi-chunk NVCOMP_LZ4 and STRING_LZ4 on both
-  // KLSH (host-mirrored) and UCX (device-only) decode paths.
+  // KCPK (host-mirrored) and UCX (device-only) decode paths.
   constexpr int N = 20000;
   std::vector<__int128_t> dec128(N);
   std::vector<std::string> strs(N);
@@ -719,7 +719,7 @@ TEST_F(LshfShuffleTest, MultiChunkLz4RoundtripAndCorruptSubChunkRejected)
   CUDF_CUDA_TRY(cudaMemcpy(h_offs, enc.offsets.data(), sizeof(h_offs), cudaMemcpyDefault));
   std::vector<uint8_t> frame(static_cast<size_t>(h_offs[1]));
   CUDF_CUDA_TRY(cudaMemcpy(frame.data(), enc.data->data(), frame.size(), cudaMemcpyDefault));
-  auto const* metas = reinterpret_cast<ShufColMeta const*>(frame.data() + sizeof(LshfHeader));
+  auto const* metas = reinterpret_cast<ShufColMeta const*>(frame.data() + sizeof(ColPackHeader));
   ASSERT_EQ(metas[0].encoding, static_cast<uint8_t>(ShufEnc::NVCOMP_LZ4));
   ASSERT_EQ(metas[1].encoding, static_cast<uint8_t>(ShufEnc::STRING_LZ4));
   auto* sub0_len = reinterpret_cast<uint32_t*>(frame.data() + metas[0].payload_offset);
@@ -731,7 +731,7 @@ TEST_F(LshfShuffleTest, MultiChunkLz4RoundtripAndCorruptSubChunkRejected)
     cudf::logic_error);
 }
 
-TEST_F(LshfShuffleTest, EmptyTableRoundtrip)
+TEST_F(ColPackShuffleTest, EmptyTableRoundtrip)
 {
   cudf::test::fixed_width_column_wrapper<int32_t> empty_i32{};
   cudf::test::strings_column_wrapper empty_str{};

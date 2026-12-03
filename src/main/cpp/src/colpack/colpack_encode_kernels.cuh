@@ -16,7 +16,7 @@
 
 #pragma once
 
-#include "lshf_format.cuh"
+#include "colpack_format.cuh"
 
 #include <cudf/types.hpp>
 #include <cudf/utilities/bit.hpp>
@@ -30,7 +30,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace spark_rapids_jni::lshf::detail {
+namespace spark_rapids_jni::colpack::detail {
 
 template <typename T>
 __global__ void batched_for256_stats_kernel(T const* __restrict__ data,
@@ -452,4 +452,4 @@ __global__ void scatter_bitmask_kernel(cudf::bitmask_type const* __restrict__ sr
   }
 }
 
-}  // namespace spark_rapids_jni::lshf::detail
+}  // namespace spark_rapids_jni::colpack::detail

@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
+#include "colpack/colpack_shuffle.hpp"
 #include "cudf_jni_apis.hpp"
-#include "lshf/lshf_shuffle.hpp"
 
 #include <bit>
 #include <memory>
@@ -45,7 +45,7 @@ std::vector<cudf::data_type> build_dtypes(JNIEnv* env, jintArray j_type_ids, jin
 // Constructs a KudoGpuSerializer$AssembleResult without releasing native ownership until the
 // Java object is successfully created, preventing leaks on Java OOM or JNI exceptions.
 jobject build_assemble_result_jobject(
-  JNIEnv* env, spark_rapids_jni::lshf::lshf_assemble_result&& assemble_result)
+  JNIEnv* env, spark_rapids_jni::colpack::colpack_assemble_result&& assemble_result)
 {
   auto shared_buf_ptr =
     std::make_unique<rmm::device_buffer>(std::move(assemble_result.shared_buffer));
@@ -82,22 +82,23 @@ jobject build_assemble_result_jobject(
 
 extern "C" {
 
-JNIEXPORT jboolean JNICALL Java_com_nvidia_spark_rapids_jni_kudo_LshfShuffle_isTableSupportedNative(
-  JNIEnv* env, jclass, jlong j_table_view)
+JNIEXPORT jboolean JNICALL
+Java_com_nvidia_spark_rapids_jni_kudo_ColPackShuffle_isTableSupportedNative(JNIEnv* env,
+                                                                            jclass,
+                                                                            jlong j_table_view)
 {
   JNI_NULL_CHECK(env, j_table_view, "table is null", JNI_FALSE);
   JNI_TRY
   {
     auto const* table = std::bit_cast<cudf::table_view const*>(j_table_view);
-    return spark_rapids_jni::lshf::is_table_supported(*table) ? JNI_TRUE : JNI_FALSE;
+    return spark_rapids_jni::colpack::is_table_supported(*table) ? JNI_TRUE : JNI_FALSE;
   }
   JNI_CATCH(env, JNI_FALSE);
 }
 
 JNIEXPORT jboolean JNICALL
-Java_com_nvidia_spark_rapids_jni_kudo_LshfShuffle_areColumnsSupportedNative(JNIEnv* env,
-                                                                            jclass,
-                                                                            jlongArray j_col_views)
+Java_com_nvidia_spark_rapids_jni_kudo_ColPackShuffle_areColumnsSupportedNative(
+  JNIEnv* env, jclass, jlongArray j_col_views)
 {
   JNI_NULL_CHECK(env, j_col_views, "colViews is null", JNI_FALSE);
   JNI_TRY
@@ -107,15 +108,17 @@ Java_com_nvidia_spark_rapids_jni_kudo_LshfShuffle_areColumnsSupportedNative(JNIE
     for (int i = 0; i < views.size(); ++i) {
       if (views[i] == 0) { return JNI_FALSE; }
       auto const* cv = std::bit_cast<cudf::column_view const*>(views[i]);
-      if (!spark_rapids_jni::lshf::is_column_supported(*cv)) { return JNI_FALSE; }
+      if (!spark_rapids_jni::colpack::is_column_supported(*cv)) { return JNI_FALSE; }
     }
     return JNI_TRUE;
   }
   JNI_CATCH(env, JNI_FALSE);
 }
 
-JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_kudo_LshfShuffle_destroyDeviceBufferNative(
-  JNIEnv* env, jclass, jlong rmm_handle)
+JNIEXPORT void JNICALL
+Java_com_nvidia_spark_rapids_jni_kudo_ColPackShuffle_destroyDeviceBufferNative(JNIEnv* env,
+                                                                               jclass,
+                                                                               jlong rmm_handle)
 {
   if (rmm_handle == 0) { return; }
   JNI_TRY
@@ -126,8 +129,11 @@ JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_kudo_LshfShuffle_destroy
   JNI_CATCH(env, );
 }
 
-JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_kudo_LshfShuffle_destroyColumnViewsNative(
-  JNIEnv* env, jclass, jlongArray j_handles, jint start_index)
+JNIEXPORT void JNICALL
+Java_com_nvidia_spark_rapids_jni_kudo_ColPackShuffle_destroyColumnViewsNative(JNIEnv* env,
+                                                                              jclass,
+                                                                              jlongArray j_handles,
+                                                                              jint start_index)
 {
   if (j_handles == nullptr) { return; }
   JNI_TRY
@@ -141,7 +147,7 @@ JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_kudo_LshfShuffle_destroy
 }
 
 JNIEXPORT jlongArray JNICALL
-Java_com_nvidia_spark_rapids_jni_kudo_LshfShuffle_splitAndEncodeToDeviceNative(
+Java_com_nvidia_spark_rapids_jni_kudo_ColPackShuffle_splitAndEncodeToDeviceNative(
   JNIEnv* env, jclass, jlong j_table_view, jboolean j_include_kudo_header, jintArray j_splits)
 {
   JNI_NULL_CHECK(env, j_table_view, "table is null", nullptr);
@@ -154,11 +160,11 @@ Java_com_nvidia_spark_rapids_jni_kudo_LshfShuffle_splitAndEncodeToDeviceNative(
     cudf::jni::native_jintArray const n_splits(env, j_splits);
     std::vector<cudf::size_type> splits = n_splits.to_vector<int>();
 
-    auto enc = spark_rapids_jni::lshf::split_and_encode(*table,
-                                                        splits,
-                                                        j_include_kudo_header == JNI_TRUE,
-                                                        cudf::get_default_stream(),
-                                                        cudf::get_current_device_resource_ref());
+    auto enc = spark_rapids_jni::colpack::split_and_encode(*table,
+                                                           splits,
+                                                           j_include_kudo_header == JNI_TRUE,
+                                                           cudf::get_default_stream(),
+                                                           cudf::get_current_device_resource_ref());
 
     auto offsets = std::make_unique<rmm::device_buffer>(std::move(enc.offsets.release()));
 
@@ -182,7 +188,7 @@ Java_com_nvidia_spark_rapids_jni_kudo_LshfShuffle_splitAndEncodeToDeviceNative(
 }
 
 JNIEXPORT jobject JNICALL
-Java_com_nvidia_spark_rapids_jni_kudo_LshfShuffle_assembleAndDecodeFromDeviceNative(
+Java_com_nvidia_spark_rapids_jni_kudo_ColPackShuffle_assembleAndDecodeFromDeviceNative(
   JNIEnv* env,
   jclass,
   jlong host_data_addr,
@@ -212,7 +218,7 @@ Java_com_nvidia_spark_rapids_jni_kudo_LshfShuffle_assembleAndDecodeFromDeviceNat
 
     auto dtypes = build_dtypes(env, j_type_ids, j_scales);
 
-    auto res = spark_rapids_jni::lshf::assemble_and_decode_from_device(
+    auto res = spark_rapids_jni::colpack::assemble_and_decode_from_device(
       std::bit_cast<uint8_t const*>(host_data_addr),
       static_cast<size_t>(host_data_len),
       std::bit_cast<uint8_t const*>(dev_data_addr),
@@ -229,12 +235,12 @@ Java_com_nvidia_spark_rapids_jni_kudo_LshfShuffle_assembleAndDecodeFromDeviceNat
 }
 
 JNIEXPORT jobject JNICALL
-Java_com_nvidia_spark_rapids_jni_kudo_LshfShuffle_decodeDeviceBuffersNative(JNIEnv* env,
-                                                                            jclass,
-                                                                            jlongArray j_addrs,
-                                                                            jlongArray j_lens,
-                                                                            jintArray j_type_ids,
-                                                                            jintArray j_scales)
+Java_com_nvidia_spark_rapids_jni_kudo_ColPackShuffle_decodeDeviceBuffersNative(JNIEnv* env,
+                                                                               jclass,
+                                                                               jlongArray j_addrs,
+                                                                               jlongArray j_lens,
+                                                                               jintArray j_type_ids,
+                                                                               jintArray j_scales)
 {
   JNI_NULL_CHECK(env, j_addrs, "addrs is null", nullptr);
   JNI_NULL_CHECK(env, j_lens, "lens is null", nullptr);
@@ -258,7 +264,7 @@ Java_com_nvidia_spark_rapids_jni_kudo_LshfShuffle_decodeDeviceBuffersNative(JNIE
 
     auto dtypes = build_dtypes(env, j_type_ids, j_scales);
 
-    auto res = spark_rapids_jni::lshf::decode_device_buffers(
+    auto res = spark_rapids_jni::colpack::decode_device_buffers(
       ptrs, lens, dtypes, cudf::get_default_stream(), cudf::get_current_device_resource_ref());
 
     return build_assemble_result_jobject(env, std::move(res));
