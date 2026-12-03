@@ -132,6 +132,42 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_CastStrings_toFloat(
   CATCH_CAST_EXCEPTION(env, 0);
 }
 
+JNIEXPORT jlong JNICALL
+Java_com_nvidia_spark_rapids_jni_CastStrings_parseCsvFloat(JNIEnv* env,
+                                                           jclass,
+                                                           jlong input_column,
+                                                           jint j_dtype,
+                                                           jstring j_nan_value,
+                                                           jstring j_negative_inf,
+                                                           jstring j_positive_inf)
+{
+  JNI_NULL_CHECK(env, input_column, "input column is null", 0);
+  JNI_NULL_CHECK(env, j_nan_value, "nanValue is null", 0);
+  JNI_NULL_CHECK(env, j_negative_inf, "negativeInf is null", 0);
+  JNI_NULL_CHECK(env, j_positive_inf, "positiveInf is null", 0);
+
+  JNI_TRY
+  {
+    cudf::jni::auto_set_device(env);
+
+    auto const nan_jstr      = cudf::jni::native_jstring(env, j_nan_value);
+    auto const neg_inf_jstr  = cudf::jni::native_jstring(env, j_negative_inf);
+    auto const pos_inf_jstr  = cudf::jni::native_jstring(env, j_positive_inf);
+    auto const to_std_string = [](cudf::jni::native_jstring const& jstr) {
+      return jstr.size_bytes() == 0 ? std::string{} : std::string(jstr.get(), jstr.size_bytes());
+    };
+    spark_rapids_jni::csv_float_parse_options const options{
+      .nan_value    = to_std_string(nan_jstr),
+      .negative_inf = to_std_string(neg_inf_jstr),
+      .positive_inf = to_std_string(pos_inf_jstr),
+    };
+    cudf::strings_column_view const scv{*std::bit_cast<cudf::column_view const*>(input_column)};
+    return cudf::jni::release_as_jlong(spark_rapids_jni::parse_csv_float_strings(
+      cudf::jni::make_data_type(j_dtype, 0), scv, options, cudf::get_default_stream()));
+  }
+  CATCH_CAST_EXCEPTION(env, 0);
+}
+
 JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_CastStrings_fromFloat(JNIEnv* env,
                                                                                jclass,
                                                                                jlong input_column,

@@ -2311,3 +2311,299 @@ TYPED_TEST(StringToFloatTests, NonEmptyNulls)
 
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(result->view(), expected);
 }
+
+TYPED_TEST(StringToFloatTests, ParseCsvFloatDefaultOptions)
+{
+  constexpr TypeParam nan = std::numeric_limits<TypeParam>::quiet_NaN();
+  constexpr TypeParam inf = std::numeric_limits<TypeParam>::infinity();
+
+  cudf::test::strings_column_wrapper in{"NaN",
+                                        "NAN",
+                                        "nan",
+                                        "+NaN",
+                                        "-NaN",
+                                        "+nan",
+                                        "-nan",
+                                        "Inf",
+                                        "+Inf",
+                                        "-Inf",
+                                        "INF",
+                                        "+INF",
+                                        "-INF",
+                                        "inf",
+                                        "+inf",
+                                        "-inf",
+                                        "Infinity",
+                                        "+Infinity",
+                                        "-Infinity",
+                                        "infinity",
+                                        "INFINITY",
+                                        "-infinity",
+                                        " NaN ",
+                                        " +NaN ",
+                                        " -NaN ",
+                                        " Inf ",
+                                        " -Inf ",
+                                        " Infinity ",
+                                        " +Infinity ",
+                                        " -Infinity ",
+                                        "\t\r\nNaN\v\f",
+                                        "\t-Infinity\r\n",
+                                        "NaNf",
+                                        "Infinityd",
+                                        "1.25",
+                                        "-0.0",
+                                        " 1e500 ",
+                                        " -1e500 ",
+                                        "",
+                                        "   ",
+                                        "+",
+                                        "-",
+                                        ".",
+                                        "invalid"};
+
+  test::fixed_width_column_wrapper<TypeParam> expected(
+    {nan,
+     TypeParam{0},
+     TypeParam{0},
+     nan,
+     nan,
+     TypeParam{0},
+     TypeParam{0},
+     inf,
+     TypeParam{0},
+     -inf,
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0},
+     inf,
+     inf,
+     -inf,
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0},
+     nan,
+     nan,
+     nan,
+     TypeParam{0},
+     TypeParam{0},
+     inf,
+     inf,
+     -inf,
+     nan,
+     -inf,
+     TypeParam{0},
+     TypeParam{0},
+     static_cast<TypeParam>(1.25),
+     static_cast<TypeParam>(-0.0),
+     inf,
+     -inf,
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0}},
+    {1, 0, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0,
+     1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0});
+
+  auto const result = spark_rapids_jni::parse_csv_float_strings(
+    data_type{type_to_id<TypeParam>()}, strings_column_view{in}, {}, cudf::get_default_stream());
+
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
+}
+
+TYPED_TEST(StringToFloatTests, ParseCsvFloatCustomTokensAndPrecedence)
+{
+  constexpr TypeParam nan = std::numeric_limits<TypeParam>::quiet_NaN();
+  constexpr TypeParam inf = std::numeric_limits<TypeParam>::infinity();
+
+  {
+    spark_rapids_jni::csv_float_parse_options const opts{
+      .nan_value = "NOT_A_NUM", .negative_inf = "NEG_INF", .positive_inf = "POS_INF"};
+    cudf::test::strings_column_wrapper in{"NOT_A_NUM",
+                                          " NOT_A_NUM ",
+                                          "not_a_num",
+                                          "NEG_INF",
+                                          " NEG_INF ",
+                                          "POS_INF",
+                                          " POS_INF ",
+                                          "Inf",
+                                          "-Inf",
+                                          "NaN",
+                                          "Infinity",
+                                          "-Infinity",
+                                          "42.5"};
+    test::fixed_width_column_wrapper<TypeParam> expected({nan,
+                                                          TypeParam{0},
+                                                          TypeParam{0},
+                                                          -inf,
+                                                          TypeParam{0},
+                                                          inf,
+                                                          TypeParam{0},
+                                                          TypeParam{0},
+                                                          TypeParam{0},
+                                                          nan,
+                                                          inf,
+                                                          -inf,
+                                                          static_cast<TypeParam>(42.5)},
+                                                         {1, 0, 0, 1, 0, 1, 0, 0, 0, 1, 1, 1, 1});
+    auto const result =
+      spark_rapids_jni::parse_csv_float_strings(data_type{type_to_id<TypeParam>()},
+                                                strings_column_view{in},
+                                                opts,
+                                                cudf::get_default_stream());
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
+  }
+
+  // Precedence: nanValue > negativeInf > positiveInf > Java Float/Double.parse*.
+  {
+    spark_rapids_jni::csv_float_parse_options const opts{
+      .nan_value = "1.0", .negative_inf = "Infinity", .positive_inf = "1.0"};
+    cudf::test::strings_column_wrapper in{"1.0", " 1.0 ", "Infinity", " Infinity ", "2.0"};
+    test::fixed_width_column_wrapper<TypeParam> expected(
+      {nan, static_cast<TypeParam>(1.0), -inf, inf, static_cast<TypeParam>(2.0)}, {1, 1, 1, 1, 1});
+    auto const result =
+      spark_rapids_jni::parse_csv_float_strings(data_type{type_to_id<TypeParam>()},
+                                                strings_column_view{in},
+                                                opts,
+                                                cudf::get_default_stream());
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
+  }
+
+  // negativeInf takes precedence over positiveInf when both use the same token.
+  {
+    spark_rapids_jni::csv_float_parse_options const opts{
+      .nan_value = "NA", .negative_inf = "SAME", .positive_inf = "SAME"};
+    cudf::test::strings_column_wrapper in{"NA", "SAME"};
+    test::fixed_width_column_wrapper<TypeParam> expected({nan, -inf}, {1, 1});
+    auto const result =
+      spark_rapids_jni::parse_csv_float_strings(data_type{type_to_id<TypeParam>()},
+                                                strings_column_view{in},
+                                                opts,
+                                                cudf::get_default_stream());
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
+  }
+
+  // Whitespace-containing, UTF-8, and empty custom tokens.
+  {
+    spark_rapids_jni::csv_float_parse_options const opts{
+      .nan_value = "", .negative_inf = " -\xE2\x88\x9E ", .positive_inf = " +\xE2\x88\x9E "};
+    cudf::test::strings_column_wrapper in{
+      "", " ", " -\xE2\x88\x9E ", "-\xE2\x88\x9E", " +\xE2\x88\x9E ", "+\xE2\x88\x9E"};
+    test::fixed_width_column_wrapper<TypeParam> expected(
+      {nan, TypeParam{0}, -inf, TypeParam{0}, inf, TypeParam{0}}, {1, 0, 1, 0, 1, 0});
+    auto const result =
+      spark_rapids_jni::parse_csv_float_strings(data_type{type_to_id<TypeParam>()},
+                                                strings_column_view{in},
+                                                opts,
+                                                cudf::get_default_stream());
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
+  }
+}
+
+TYPED_TEST(StringToFloatTests, ParseCsvFloatLongTokensAndWindowBoundaries)
+{
+  constexpr TypeParam nan = std::numeric_limits<TypeParam>::quiet_NaN();
+  constexpr TypeParam inf = std::numeric_limits<TypeParam>::infinity();
+
+  // Combined token length > 64 bytes forces device-buffer fallback, and individual tokens > 32
+  // bytes exercise multi-window exact matching.
+  std::string const long_nan(40, 'N');
+  std::string const long_neg_inf = std::string(35, '-') + "INFINITY_TOKEN";
+  std::string const long_pos_inf = std::string(35, '+') + "INFINITY_TOKEN";
+  std::string const near_nan     = std::string(39, 'N') + "X";
+
+  spark_rapids_jni::csv_float_parse_options const opts{
+    .nan_value = long_nan, .negative_inf = long_neg_inf, .positive_inf = long_pos_inf};
+
+  std::string const sp30(30, ' ');
+  std::string const sp31(31, ' ');
+  std::string const sp35(35, ' ');
+  cudf::test::strings_column_wrapper in{
+    long_nan,
+    near_nan,
+    long_neg_inf,
+    long_pos_inf,
+    sp30 + "NaN",           // "NaN" straddles byte 32 boundary
+    sp30 + "-Infinity   ",  // '-' at 30, "Infinity" straddles 32
+    sp31 + "-Infinity",     // '-' at 31 (end of first window)
+    sp31 + "+NaN",          // '+' at 31 (end of first window)
+    sp31 + "-1.5",          // '-' at 31 followed by number in next window
+    sp31 + "-",             // lone sign at byte 31
+    sp35 + ".",             // no digits after >32 leading spaces
+    "." + sp35,             // no digits before >32 trailing spaces
+    sp35 + "e10",           // exponent without mantissa after >32 spaces
+    sp35 + "f",             // suffix without digits after >32 spaces
+    sp35,                   // all whitespace >32 bytes
+    sp30 + "Infinity!",     // trailing garbage across window boundary
+    sp30 + "NaNfoo"         // trailing garbage after NaN across boundary
+  };
+
+  test::fixed_width_column_wrapper<TypeParam> expected(
+    {nan,
+     TypeParam{0},
+     -inf,
+     inf,
+     nan,
+     -inf,
+     -inf,
+     nan,
+     static_cast<TypeParam>(-1.5),
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0}},
+    {1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0});
+
+  auto const result = spark_rapids_jni::parse_csv_float_strings(
+    data_type{type_to_id<TypeParam>()}, strings_column_view{in}, opts, cudf::get_default_stream());
+
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
+}
+
+TYPED_TEST(StringToFloatTests, ParseCsvFloatEmptyNullsAndSliced)
+{
+  constexpr TypeParam inf = std::numeric_limits<TypeParam>::infinity();
+
+  // Empty column.
+  auto empty           = std::make_unique<column>(data_type{type_id::STRING},
+                                        0,
+                                        rmm::device_buffer{},
+                                        cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED),
+                                        0);
+  auto const empty_res = spark_rapids_jni::parse_csv_float_strings(
+    data_type{type_to_id<TypeParam>()}, strings_column_view{empty->view()});
+  EXPECT_EQ(empty_res->size(), 0);
+
+  // Non-empty underlying bytes on null rows must stay null even if bytes match special tokens.
+  auto const raw =
+    test::strings_column_wrapper{"outside", "NaN", "Inf", "-Inf", "+Inf", "2.5", "outside"}
+      .release();
+  std::vector<bool> const valids{true, false, true, false, true, true, true};
+  auto [null_mask, null_count] = cudf::test::detail::make_null_mask(valids.begin(), valids.end());
+  raw->set_null_mask(null_mask, null_count);
+
+  auto const sliced = cudf::slice(raw->view(), {1, 6})[0];
+  auto const actual = spark_rapids_jni::parse_csv_float_strings(data_type{type_to_id<TypeParam>()},
+                                                                strings_column_view{sliced});
+
+  test::fixed_width_column_wrapper<TypeParam> expected(
+    {TypeParam{0}, inf, TypeParam{0}, TypeParam{0}, static_cast<TypeParam>(2.5)}, {0, 1, 0, 0, 1});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(actual->view(), expected);
+
+  // Non-stream-0 execution.
+  cudf::get_default_stream().sync();
+  rmm::cuda_stream custom_stream{rmm::cuda_stream::flags::non_blocking};
+  auto const stream_res = spark_rapids_jni::parse_csv_float_strings(
+    data_type{type_to_id<TypeParam>()}, strings_column_view{sliced}, {}, custom_stream);
+  custom_stream.synchronize();
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(stream_res->view(), expected);
+}

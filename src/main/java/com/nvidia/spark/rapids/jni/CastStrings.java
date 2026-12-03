@@ -24,6 +24,7 @@ import java.time.format.DateTimeFormatterBuilder;
 import java.time.format.SignStyle;
 import java.time.temporal.ChronoField;
 import java.text.ParsePosition;
+import java.util.Objects;
 
 import ai.rapids.cudf.*;
 
@@ -170,6 +171,37 @@ public class CastStrings {
    */
   public static ColumnVector toFloat(ColumnView cv, boolean ansiMode, DType type) {
     return new ColumnVector(toFloat(cv.getNativeView(), ansiMode, type.getTypeId().getNativeId()));
+  }
+
+  /**
+   * Parse CSV floating-point strings according to Apache Spark's {@code UnivocityParser}
+   * semantics for {@code FloatType} and {@code DoubleType}.
+   *
+   * <p>Each non-null input string is first compared byte-for-byte (case-sensitively and without
+   * whitespace trimming) against {@code nanValue}, {@code negativeInf}, and {@code positiveInf},
+   * in that precedence order. If none match, the string is parsed using Java
+   * {@code Float.parseFloat} / {@code Double.parseDouble} rules (trimming leading and trailing
+   * ASCII characters {@code <= 0x20}, accepting an optional leading {@code +} or {@code -},
+   * restricting special literals to exact case-sensitive {@code NaN} and {@code Infinity}, and
+   * parsing numeric values with standard rounding and overflow). Input nulls and invalid strings
+   * produce nulls.
+   *
+   * @param input the input string column
+   * @param type the output floating-point type ({@code DType.FLOAT32} or {@code DType.FLOAT64})
+   * @param nanValue the CSV {@code nanValue} option (Spark default {@code "NaN"})
+   * @param negativeInf the CSV {@code negativeInf} option (Spark default {@code "-Inf"})
+   * @param positiveInf the CSV {@code positiveInf} option (Spark default {@code "Inf"})
+   * @return a {@code FLOAT32} or {@code FLOAT64} column with nulls for null or invalid inputs
+   */
+  public static ColumnVector parseCsvFloat(ColumnView input, DType type,
+      String nanValue, String negativeInf, String positiveInf) {
+    Objects.requireNonNull(input, "input must not be null");
+    Objects.requireNonNull(type, "type must not be null");
+    Objects.requireNonNull(nanValue, "nanValue must not be null");
+    Objects.requireNonNull(negativeInf, "negativeInf must not be null");
+    Objects.requireNonNull(positiveInf, "positiveInf must not be null");
+    return new ColumnVector(parseCsvFloat(input.getNativeView(), type.getTypeId().getNativeId(),
+        nanValue, negativeInf, positiveInf));
   }
 
 
@@ -561,6 +593,8 @@ public class CastStrings {
 
   private static native long parseCsvDate(long input, String format,
       boolean enableFallback, boolean trimControlCharacters);
+  private static native long parseCsvFloat(long input, int dtype,
+      String nanValue, String negativeInf, String positiveInf);
 
   private static native long toInteger(long nativeColumnView, boolean ansi_enabled, boolean strip,
       int dtype);
