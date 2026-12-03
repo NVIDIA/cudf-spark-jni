@@ -225,8 +225,15 @@ phase1_state_summary run_phase1_state(cudf::column_view const& input,
   // Bundled D→H pull — two async copies, one stream sync.
   std::uint8_t max_state{};
   std::uint8_t min_state{};
-  CUDF_CUDA_TRY(memcpy_async(&max_state, max_state_d.data(), sizeof(std::uint8_t), stream));
-  CUDF_CUDA_TRY(memcpy_async(&min_state, min_state_d.data(), sizeof(std::uint8_t), stream));
+  try {
+    CUDF_CUDA_TRY(memcpy_async(&max_state, max_state_d.data(), sizeof(std::uint8_t), stream));
+    CUDF_CUDA_TRY(memcpy_async(&min_state, min_state_d.data(), sizeof(std::uint8_t), stream));
+  } catch (...) {
+    // On failure an earlier copy may still be queued; it must complete before
+    // the stack locals go out of scope, or it writes to freed memory.
+    static_cast<void>(cudaStreamSynchronize(stream.get()));
+    throw;
+  }
   stream.sync();
 
   return phase1_state_summary{std::move(row_state), std::move(row_size), max_state, min_state};
