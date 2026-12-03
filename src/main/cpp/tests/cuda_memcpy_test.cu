@@ -209,6 +209,14 @@ TEST_F(CudaMemcpyTests, BatchZeroCountIsNoOp)
 
 TEST_F(CudaMemcpyTests, BatchAllInvalidEntriesCopiesNothing)
 {
+#if CUDART_VERSION < 13000
+  GTEST_SKIP() << "batch filtering requires CUDA 13+; the fallback loop rejects invalid entries";
+#else
+  if (cudf::get_default_stream().get() == nullptr and not cudf::is_ptds_enabled()) {
+    GTEST_SKIP()
+      << "batch filtering requires a non-legacy stream; the fallback loop rejects invalid entries";
+  }
+#endif
   auto const stream = cudf::get_default_stream();
 
   rmm::device_buffer dst(2 * kBlock, stream);
@@ -234,6 +242,14 @@ TEST_F(CudaMemcpyTests, BatchAllInvalidEntriesCopiesNothing)
 
 TEST_F(CudaMemcpyTests, BatchFiltersInvalidEntries)
 {
+#if CUDART_VERSION < 13000
+  GTEST_SKIP() << "batch filtering requires CUDA 13+; the fallback loop rejects invalid entries";
+#else
+  if (cudf::get_default_stream().get() == nullptr and not cudf::is_ptds_enabled()) {
+    GTEST_SKIP()
+      << "batch filtering requires a non-legacy stream; the fallback loop rejects invalid entries";
+  }
+#endif
   auto const stream = cudf::get_default_stream();
 
   std::vector<char> src_host(3 * kBlock, 'x');
