@@ -907,9 +907,16 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
     CUDF_CHECK_CUDA(stream.get());
     protobuf_error h_error               = NONE;
     protobuf_error h_deferred_enum_error = NONE;
-    CUDF_CUDA_TRY(memcpy_async(&h_error, d_error.data(), sizeof(protobuf_error), stream));
-    CUDF_CUDA_TRY(memcpy_async(
-      &h_deferred_enum_error, d_deferred_enum_error.data(), sizeof(protobuf_error), stream));
+    try {
+      CUDF_CUDA_TRY(memcpy_async(&h_error, d_error.data(), sizeof(protobuf_error), stream));
+      CUDF_CUDA_TRY(memcpy_async(
+        &h_deferred_enum_error, d_deferred_enum_error.data(), sizeof(protobuf_error), stream));
+    } catch (...) {
+      // On failure an earlier copy may still be queued; it must complete before
+      // the stack locals go out of scope, or it writes to freed memory.
+      static_cast<void>(cudaStreamSynchronize(stream.get()));
+      throw;
+    }
     stream.sync();
     if (h_error == NONE) { h_error = h_deferred_enum_error; }
     if (h_error == SCHEMA_TOO_LARGE || h_error == REPEATED_COUNT_MISMATCH) {
