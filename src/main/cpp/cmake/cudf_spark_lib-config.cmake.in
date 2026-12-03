@@ -19,6 +19,6 @@ include(CMakeFindDependencyMacro)
 find_dependency(CUDAToolkit)
 find_dependency(cudf)
 
-include("${CMAKE_CURRENT_LIST_DIR}/cudf_spark-targets.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/cudf_spark_lib-targets.cmake")
 
-check_required_components(cudf_spark)
+check_required_components(cudf_spark_lib)

@@ -71,11 +71,11 @@ option(BUILD_BENCHMARKS "Configure CMake to build (google) benchmarks" OFF)
 option(BUILD_FAULTINJ "Configure CMake to build fault injection" ON)
 option(BUILD_PROFILER "Configure CMake to build profiler" ON)
 option(HIDE_PRIVATE_CUDA_SYMBOLS "Hide private symbols from static CUDA compiler libraries" ON)
-set(CUDF_SPARK_BUILD_SHARED
+set(CUDF_SPARK_LIB_BUILD_SHARED
     "AUTO"
-    CACHE STRING "Build cudf_spark_expr as shared library (AUTO, ON, OFF)"
+    CACHE STRING "Build cudf_spark_lib as shared library (AUTO, ON, OFF)"
 )
-set_property(CACHE CUDF_SPARK_BUILD_SHARED PROPERTY STRINGS "AUTO" "ON" "OFF")
+set_property(CACHE CUDF_SPARK_LIB_BUILD_SHARED PROPERTY STRINGS "AUTO" "ON" "OFF")
 
 mark_as_advanced(DEBUG_FROM_JSON)
 
@@ -148,7 +148,7 @@ endif()
 # Reuse cached nvtx package that is already available after installing libcudf.
 find_package(nvtx3 REQUIRED)
 
-if((BUILD_JNI OR (SPARK_RAPIDS_JNI_BUILD_FAULTINJ AND BUILD_JNI)) AND NOT TARGET spdlog::spdlog_header_only)
+if(BUILD_JNI AND NOT TARGET spdlog::spdlog_header_only)
   message(STATUS "Fetch package spdlog from source.")
   include(${CMAKE_SOURCE_DIR}/cmake/get_spdlog.cmake)
 endif()
@@ -216,16 +216,17 @@ endif()
 
 if(BUILD_JNI OR BUILD_NATIVE_LIB)
   add_library(
-    spark_rapids_expr_objs OBJECT
+    cudf_spark_lib_objs OBJECT
     src/decimal_utils.cu
     src/exception_with_row_index_utilities.cu
     src/multiply.cu
+    src/native_expressions.cpp
     src/round_float.cu
     src/utilities.cu
   )
 
   set_target_properties(
-    spark_rapids_expr_objs
+    cudf_spark_lib_objs
     PROPERTIES CXX_STANDARD 20
                CXX_STANDARD_REQUIRED ON
                CXX_EXTENSIONS ON
@@ -236,34 +237,34 @@ if(BUILD_JNI OR BUILD_NATIVE_LIB)
   )
 
   target_compile_options(
-    spark_rapids_expr_objs PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CUDF_CXX_FLAGS}>"
-                                   "$<$<COMPILE_LANGUAGE:CUDA>:${CUDF_CUDA_FLAGS}>"
+    cudf_spark_lib_objs PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CUDF_CXX_FLAGS}>"
+                                "$<$<COMPILE_LANGUAGE:CUDA>:${CUDF_CUDA_FLAGS}>"
   )
 
   target_include_directories(
-    spark_rapids_expr_objs
+    cudf_spark_lib_objs
     PRIVATE "${SPARK_RAPIDS_JNI_SOURCE_DIR}/src"
   )
 
   target_include_directories(
-    spark_rapids_expr_objs SYSTEM
+    cudf_spark_lib_objs SYSTEM
     PRIVATE "${CUDAToolkit_INCLUDE_DIRS}"
   )
 
   target_compile_definitions(
-    spark_rapids_expr_objs PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CUDF_CXX_DEFINITIONS}>"
-                                   "$<$<COMPILE_LANGUAGE:CUDA>:${CUDF_CUDA_DEFINITIONS}>"
+    cudf_spark_lib_objs PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CUDF_CXX_DEFINITIONS}>"
+                                "$<$<COMPILE_LANGUAGE:CUDA>:${CUDF_CUDA_DEFINITIONS}>"
   )
 
   if(CUDF_USE_PER_THREAD_DEFAULT_STREAM)
     target_compile_definitions(
-      spark_rapids_expr_objs PRIVATE CUDA_API_PER_THREAD_DEFAULT_STREAM
-                                     CUDF_USE_PER_THREAD_DEFAULT_STREAM
+      cudf_spark_lib_objs PRIVATE CUDA_API_PER_THREAD_DEFAULT_STREAM
+                                  CUDF_USE_PER_THREAD_DEFAULT_STREAM
     )
   endif()
 
   target_link_libraries(
-    spark_rapids_expr_objs PRIVATE cudf::cudf nvtx3::nvtx3-cpp
+    cudf_spark_lib_objs PRIVATE cudf::cudf nvtx3::nvtx3-cpp
   )
 endif()
 
@@ -271,9 +272,9 @@ if(BUILD_NATIVE_LIB)
   include(GNUInstallDirs)
   include(CMakePackageConfigHelpers)
 
-  if(CUDF_SPARK_BUILD_SHARED STREQUAL "ON")
+  if(CUDF_SPARK_LIB_BUILD_SHARED STREQUAL "ON")
     set(_cudf_spark_lib_type SHARED)
-  elseif(CUDF_SPARK_BUILD_SHARED STREQUAL "OFF")
+  elseif(CUDF_SPARK_LIB_BUILD_SHARED STREQUAL "OFF")
     set(_cudf_spark_lib_type STATIC)
   elseif(DEFINED BUILD_SHARED_LIBS)
     if(BUILD_SHARED_LIBS)
@@ -295,6 +296,7 @@ if(BUILD_NATIVE_LIB)
     src/exception_with_row_index.hpp
     src/exception_with_row_index_utilities.hpp
     src/multiply.hpp
+    src/native_expressions.hpp
     src/round_float.hpp
   )
 
@@ -307,12 +309,11 @@ if(BUILD_NATIVE_LIB)
     )
   endforeach()
 
-  add_library(cudf_spark_expr ${_cudf_spark_lib_type} $<TARGET_OBJECTS:spark_rapids_expr_objs>)
-  add_library(cudf_spark::cudf_spark_expr ALIAS cudf_spark_expr)
-  add_library(cudf_spark::expr ALIAS cudf_spark_expr)
+  add_library(cudf_spark_lib ${_cudf_spark_lib_type} $<TARGET_OBJECTS:cudf_spark_lib_objs>)
+  add_library(cudf_spark::cudf_spark_lib ALIAS cudf_spark_lib)
 
   set_target_properties(
-    cudf_spark_expr
+    cudf_spark_lib
     PROPERTIES BUILD_RPATH "\$ORIGIN"
                INSTALL_RPATH "\$ORIGIN"
                CXX_STANDARD 20
@@ -327,34 +328,34 @@ if(BUILD_NATIVE_LIB)
   )
 
   target_include_directories(
-    cudf_spark_expr
+    cudf_spark_lib
     PUBLIC "$<BUILD_INTERFACE:${SPARK_RAPIDS_JNI_GENERATED_INCLUDE_DIR}>"
            "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
   )
 
   target_compile_definitions(
-    cudf_spark_expr PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:${CUDF_CXX_DEFINITIONS}>"
-                           "$<BUILD_INTERFACE:$<$<COMPILE_LANGUAGE:CUDA>:${CUDF_CUDA_DEFINITIONS}>>"
+    cudf_spark_lib PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:${CUDF_CXX_DEFINITIONS}>"
+                          "$<BUILD_INTERFACE:$<$<COMPILE_LANGUAGE:CUDA>:${CUDF_CUDA_DEFINITIONS}>>"
   )
 
   if(CUDF_USE_PER_THREAD_DEFAULT_STREAM)
     target_compile_definitions(
-      cudf_spark_expr PUBLIC CUDA_API_PER_THREAD_DEFAULT_STREAM CUDF_USE_PER_THREAD_DEFAULT_STREAM
+      cudf_spark_lib PUBLIC CUDA_API_PER_THREAD_DEFAULT_STREAM CUDF_USE_PER_THREAD_DEFAULT_STREAM
     )
   endif()
 
   target_link_libraries(
-    cudf_spark_expr PUBLIC
+    cudf_spark_lib PUBLIC
       cudf::cudf
       "$<LINK_ONLY:$<TARGET_NAME_IF_EXISTS:zstd::libzstd_static>>"
   )
   if(_cudf_spark_lib_type STREQUAL "SHARED")
-    rapids_cuda_set_runtime(cudf_spark_expr USE_STATIC ON)
+    rapids_cuda_set_runtime(cudf_spark_lib USE_STATIC ON)
   endif()
 
   install(
-    TARGETS cudf_spark_expr
-    EXPORT cudf_spark-targets
+    TARGETS cudf_spark_lib
+    EXPORT cudf_spark_lib-targets
     ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
     LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
@@ -366,28 +367,28 @@ if(BUILD_NATIVE_LIB)
   )
 
   install(
-    EXPORT cudf_spark-targets
-    FILE cudf_spark-targets.cmake
+    EXPORT cudf_spark_lib-targets
+    FILE cudf_spark_lib-targets.cmake
     NAMESPACE cudf_spark::
-    DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/cudf_spark"
+    DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/cudf_spark_lib"
   )
 
   configure_package_config_file(
-    "${SPARK_RAPIDS_JNI_SOURCE_DIR}/cmake/cudf_spark-config.cmake.in"
-    "${CMAKE_CURRENT_BINARY_DIR}/cudf_spark-config.cmake"
-    INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/cudf_spark"
+    "${SPARK_RAPIDS_JNI_SOURCE_DIR}/cmake/cudf_spark_lib-config.cmake.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/cudf_spark_lib-config.cmake"
+    INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/cudf_spark_lib"
   )
 
   write_basic_package_version_file(
-    "${CMAKE_CURRENT_BINARY_DIR}/cudf_spark-config-version.cmake"
+    "${CMAKE_CURRENT_BINARY_DIR}/cudf_spark_lib-config-version.cmake"
     VERSION "${PROJECT_VERSION}"
     COMPATIBILITY SameMajorVersion
   )
 
   install(
-    FILES "${CMAKE_CURRENT_BINARY_DIR}/cudf_spark-config.cmake"
-          "${CMAKE_CURRENT_BINARY_DIR}/cudf_spark-config-version.cmake"
-    DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/cudf_spark"
+    FILES "${CMAKE_CURRENT_BINARY_DIR}/cudf_spark_lib-config.cmake"
+          "${CMAKE_CURRENT_BINARY_DIR}/cudf_spark_lib-config-version.cmake"
+    DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/cudf_spark_lib"
   )
 endif()
 
@@ -397,7 +398,7 @@ endif()
 if(BUILD_JNI)
 add_library(
   spark_rapids_jni SHARED
-  $<TARGET_OBJECTS:spark_rapids_expr_objs>
+  $<TARGET_OBJECTS:cudf_spark_lib_objs>
   # Files starting with uppercase
   src/Aggregation64Utils.cpp
   src/ArithmeticJni.cpp
@@ -420,6 +421,7 @@ add_library(
   src/MapZipWithUtilsJNI.cpp
   src/MemoryUtilsJni.cpp
   src/JoinPrimitivesJni.cpp
+  src/NativeExpressionsJni.cpp
   src/NativeFileSourceJni.cpp
   src/NativeParquetJni.cpp
   src/NumberConverterJni.cpp

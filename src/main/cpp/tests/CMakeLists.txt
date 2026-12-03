@@ -58,7 +58,7 @@ function(ConfigureTest CMAKE_TEST_NAME)
                                                        spark_rapids_jni)
     else()
       target_link_libraries(${CMAKE_TEST_NAME} PRIVATE spark_rapids_jni_test_common
-                                                       cudf_spark::cudf_spark_expr)
+                                                       cudf_spark::cudf_spark_lib)
     endif()
     add_test(NAME ${CMAKE_TEST_NAME} COMMAND ${CMAKE_TEST_NAME})
     install(
@@ -88,7 +88,7 @@ function(ConfigureNativeExprTest CMAKE_TEST_NAME)
         ${CMAKE_TEST_NAME} PRIVATE THRUST_FORCE_32_BIT_OFFSET_TYPE=1 CCCL_AVOID_SORT_UNROLL=1
     )
     target_link_libraries(${CMAKE_TEST_NAME} PRIVATE spark_rapids_jni_test_common
-                                                     cudf_spark::cudf_spark_expr)
+                                                     cudf_spark::cudf_spark_lib)
     add_test(NAME ${CMAKE_TEST_NAME} COMMAND ${CMAKE_TEST_NAME})
     install(
         TARGETS ${CMAKE_TEST_NAME}
