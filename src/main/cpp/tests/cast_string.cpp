@@ -39,6 +39,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <limits>
 #include <memory>
 #include <new>
@@ -2318,7 +2319,7 @@ TYPED_TEST(StringToFloatTests, ANSIMultiRowWarpPositions)
   for (int bad_row = 0; bad_row < num_rows; ++bad_row) {
     std::vector<std::string> rows(num_rows);
     for (int i = 0; i < num_rows; ++i) {
-      rows[i] = (i == bad_row) ? ("bad_" + std::to_string(i)) : (std::to_string(i) + ".5");
+      rows[i] = (i == bad_row) ? std::format("bad_{}", i) : std::format("{}.5", i);
     }
     auto const in = cudf::test::strings_column_wrapper{rows.begin(), rows.end()};
     try {
@@ -2329,16 +2330,19 @@ TYPED_TEST(StringToFloatTests, ANSIMultiRowWarpPositions)
       FAIL() << "expected cast_error at row " << bad_row;
     } catch (spark_rapids_jni::cast_error const& e) {
       EXPECT_EQ(e.get_row_number(), bad_row);
-      EXPECT_EQ(e.get_string_with_error(), "bad_" + std::to_string(bad_row));
+      EXPECT_EQ(e.get_string_with_error(), std::format("bad_{}", bad_row));
     }
   }
 
   std::vector<std::string> multi_bad(num_rows, "1.0");
-  multi_bad[1]        = "bad_1";
-  multi_bad[7]        = "+nAn";
-  multi_bad[8]        = "abc";
-  multi_bad[15]       = ".";
-  auto const multi_in = cudf::test::strings_column_wrapper{multi_bad.begin(), multi_bad.end()};
+  std::vector<bool> multi_valid(num_rows, true);
+  multi_valid[0] = false;
+  multi_bad[1]   = "bad_1";
+  multi_bad[7]   = "+nAn";
+  multi_bad[8]   = "abc";
+  multi_bad[15]  = ".";
+  auto const multi_in =
+    cudf::test::strings_column_wrapper{multi_bad.begin(), multi_bad.end(), multi_valid.begin()};
   try {
     auto const result = spark_rapids_jni::string_to_float(data_type{type_to_id<TypeParam>()},
                                                           strings_column_view{multi_in},

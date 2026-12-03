@@ -42,6 +42,7 @@ import java.util.function.Function;
 import org.junit.jupiter.api.Test;
 
 import ai.rapids.cudf.AssertUtils;
+import ai.rapids.cudf.CloseableArray;
 import ai.rapids.cudf.ColumnVector;
 import ai.rapids.cudf.ColumnView;
 import ai.rapids.cudf.CudfException;
@@ -353,9 +354,12 @@ public class CastStringsTest {
         assertEquals("bad_1", ex.getStringWithError());
       }
 
-      // Sliced input must report the slice-relative failing row.
-      try (ColumnVector full = ColumnVector.fromStrings("outside_bad", "1.0", "bad_slice", "2.0");
-           ColumnVector sliced = full.subVector(1, 4)) {
+      // Zero-copy sliced input with non-zero offset must report the slice-relative failing row.
+      try (ColumnVector full = ColumnVector.fromStrings(
+               "outside_bad", "1.0", "bad_slice", "2.0", "outside_after");
+           CloseableArray<ColumnView> views = CloseableArray.wrap(full.splitAsViews(1, 4))) {
+        ColumnView sliced = views.get(1);
+        assertEquals(3, sliced.getRowCount());
         CastException ex = Assertions.assertThrows(CastException.class, () -> {
           try (ColumnVector ignored = CastStrings.toFloat(sliced, true, outputType)) {
             // Expected to throw on slice-relative row 1.

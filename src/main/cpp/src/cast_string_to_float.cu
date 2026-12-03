@@ -882,18 +882,18 @@ class string_to_float {
     }
   }
 
-  // sets validity bits, updates outgoing validity count for the block and potentially sets the
+  // sets the validity bit, updates outgoing validity count, and potentially sets the
   // outgoing ansi_except field
   __device__ void compute_validity(bool const valid, bool const except = false)
   {
     // 0th thread in each warp updates ANSI exception state and validity.
-    if (_warp_lane == 0 && _ansi_except && except) { atomicMax(_ansi_except, _num_rows - _row); }
-
-    size_type const row_id = _warp_id;
-    if (_warp_lane == 0 && valid) {
-      // uses atomics
-      cudf::set_bit(_validity, row_id);
-      atomicAdd(_valid_count, 1);
+    if (_warp_lane == 0) {
+      if (_ansi_except && except) { atomicMax(_ansi_except, _num_rows - _row); }
+      if (valid) {
+        // uses atomics
+        cudf::set_bit(_validity, _warp_id);
+        atomicAdd(_valid_count, 1);
+      }
     }
   }
 
