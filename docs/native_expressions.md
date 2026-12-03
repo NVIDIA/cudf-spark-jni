@@ -5,7 +5,7 @@
 ## Architecture Overview
 
 - **Zero kernel duplication**: A shared CMake `OBJECT` library (`cudf_spark_lib_objs`) compiles the reusable C++/CUDA sources once.
-  - When `BUILD_JNI=ON` (default), `spark_rapids_jni` (`libcudf.so`) links those object files exactly as before, preserving 100% compatibility with the Maven/JNI build and cuDF-Spark plugin.
+  - When `BUILD_JNI=ON` (default), `spark_rapids_jni` (`libcudf.so`) links those object files exactly as before, preserving 100% compatibility with the Maven/JNI build and cuDF-Spark plugin, and also exposes `com.nvidia.spark.rapids.jni.NativeExpressions` so `cudf-spark` test suites can directly exercise the `spark_rapids_jni::expr::*` entry points.
   - When `BUILD_NATIVE_LIB=ON` (default), `cudf_spark_lib` packages those same object files, stages/installs the public headers under `<spark_rapids_jni/...>`, and exports the `cudf_spark_lib` CMake package (`cudf_spark::cudf_spark_lib`).
 - **Direct native API reuse**: Callers include `<spark_rapids_jni/...>` headers and invoke either the high-level Spark expression entry points (`spark_rapids_jni::expr::*` in `<spark_rapids_jni/native_expressions.hpp>`) or the low-level primitives directly.
 
