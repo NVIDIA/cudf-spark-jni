@@ -148,27 +148,28 @@ TEST_F(NativeMultiplyTests, Decimal128InterimCastAndOverflow)
 
 TEST_F(NativeMultiplyTests, NonDefaultStreamAndMemoryResource)
 {
-  auto lhs = make_dec128_from_strings({"1.50", "2.50"}, 2);
-  auto rhs = make_dec128_from_strings({"2.00", "2.00"}, 2);
+  auto lhs = make_dec128_from_strings({"1.50", "2.50"}, {true, false}, 2);
+  auto rhs = make_dec128_from_strings({"2.00", "2.00"}, {true, true}, 2);
 
   auto stream       = cuda::stream{cuda::device_ref{rmm::get_current_cuda_device().value()}};
   auto output_mr    = rmm::mr::statistics_resource_adaptor{mr()};
   auto temporary_mr = rmm::mr::statistics_resource_adaptor{mr()};
   cudf::get_default_stream().sync();
 
-  std::unique_ptr<cudf::column> product;
+  std::unique_ptr<cudf::table> tbl;
   {
     auto scoped = cudf::test::scoped_current_device_resource{temporary_mr};
-    auto tbl    = cudf::jni::multiply_decimal128(*lhs, *rhs, -4, true, stream, output_mr);
-    product     = std::move(tbl->release()[1]);
+    tbl         = cudf::jni::multiply_decimal128(*lhs, *rhs, -4, true, stream, output_mr);
     stream.sync();
   }
   EXPECT_GT(output_mr.get_bytes_counter().value, 0);
   EXPECT_EQ(temporary_mr.get_bytes_counter().value, 0);
 
-  auto expected = make_dec128_from_strings({"3.0000", "5.0000"}, 4);
-  CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*product, *expected);
-  product.reset();
+  auto expected_overflow = cudf::test::fixed_width_column_wrapper<bool>({false, false}, {1, 0});
+  auto expected_product  = make_dec128_from_strings({"3.0000", "0.0000"}, {true, false}, 4);
+  CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(tbl->get_column(0), expected_overflow);
+  CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(tbl->get_column(1), *expected_product);
+  tbl.reset();
   stream.sync();
   EXPECT_EQ(output_mr.get_bytes_counter().value, 0);
 }

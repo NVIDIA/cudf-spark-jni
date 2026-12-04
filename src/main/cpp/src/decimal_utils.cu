@@ -920,11 +920,10 @@ std::unique_ptr<cudf::table> multiply_decimal128(cudf::column_view const& a,
   columns.push_back(cudf::make_fixed_width_column(
     cudf::data_type{cudf::type_id::BOOL8},
     num_rows,
-    cuda::device_buffer<cudf::bitmask_type>{
-      stream, cudf::get_current_device_resource_ref(), result_null_mask},
+    cuda::device_buffer<cudf::bitmask_type>{stream, mr, result_null_mask},
     result_null_count,
     stream,
-    cudf::get_current_device_resource_ref()));
+    mr));
   columns.push_back(
     cudf::make_fixed_width_column(cudf::data_type{cudf::type_id::DECIMAL128, product_scale},
                                   num_rows,
