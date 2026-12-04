@@ -41,7 +41,7 @@ cmake --install target/native-lib-build
 | `BUILD_JNI` | `ON` | Build JNI shared libraries (`spark_rapids_jni`, `nvmljni`, `profilerjni`, etc.). Set to `OFF` for pure C++ builds without JNI/`libcudfjni`/`libarrow`. |
 | `BUILD_NATIVE_LIB` | `ON` | Build and export the standalone `cudf_spark_lib` C++ library and headers. |
 | `CUDF_SPARK_LIB_BUILD_SHARED` | `AUTO` | Library type for `cudf_spark_lib`: `AUTO` (matches `BUILD_SHARED_LIBS` if set, otherwise matches whether `cudf::cudf` is shared or static), `ON` (`SHARED`), or `OFF` (`STATIC`). |
-| `BUILD_TESTS` | `OFF` | Build GoogleTest suites (`NATIVE_EXPRESSIONS`, `MULTIPLY`, `EXCEPTION_WITH_ROW_INDEX`, `UTILITIES` when `BUILD_JNI=OFF`; full suite when `BUILD_JNI=ON`). |
+| `BUILD_TESTS` | `OFF` | Build GoogleTest suites (`CUDF_SPARK_LIB`, `MULTIPLY`, `EXCEPTION_WITH_ROW_INDEX`, `UTILITIES` when `BUILD_JNI=OFF`; full suite when `BUILD_JNI=ON`). |
 
 ## Consuming in an External CMake Project
 

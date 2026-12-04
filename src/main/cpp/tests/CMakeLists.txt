@@ -103,8 +103,8 @@ endfunction(ConfigureNativeExprTest)
 ###################################################################################################
 
 if(BUILD_NATIVE_LIB)
-  ConfigureNativeExprTest(NATIVE_EXPRESSIONS
-      native_expressions.cpp)
+  ConfigureNativeExprTest(CUDF_SPARK_LIB
+      cudf_spark_lib.cpp)
 endif()
 
 if(NOT TARGET spark_rapids_jni)
