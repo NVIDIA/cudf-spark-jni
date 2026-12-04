@@ -19,6 +19,7 @@
 #include <cudf/column/column_factories.hpp>
 #include <cudf/detail/utilities/assert.cuh>
 #include <cudf/strings/detail/strings_children.cuh>
+#include <cudf/strings/string_view.cuh>
 #include <cudf/transform.hpp>
 #include <cudf/types.hpp>
 #include <cudf/utilities/memory_resource.hpp>
