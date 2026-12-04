@@ -288,6 +288,119 @@ public class CastStringsTest {
     }
   }
 
+  // Regression tests for https://github.com/NVIDIA/cudf-spark-jni/issues/5333.
+  @Test
+  void castInfAcrossParserWindowsMatchesSpark() {
+    List<String> inputs = new ArrayList<>();
+    List<Boolean> expectedPositive = new ArrayList<>();
+    String[] tokens = new String[] {
+      "inf", "Inf", "INF", "iNf", "+inf", "+Inf", "+INF",
+      "infinity", "Infinity", "INFINITY", "InFiNiTy", "+infinity", "+Infinity", "+INFINITY",
+      "-inf", "-Inf", "-INF", "-infinity", "-Infinity", "-INFINITY"
+    };
+    for (String token : tokens) {
+      boolean isPositive = !token.startsWith("-");
+      for (String prefix : new String[] {"", " ", "\t\r\n", "\u0000\u001f"}) {
+        for (String suffix : new String[] {"", " ", "\t\r\n", "\u001f\u0000"}) {
+          inputs.add(prefix + token + suffix);
+          expectedPositive.add(isPositive);
+        }
+      }
+      // Split sign, "inf", "inity", and trailing whitespace across 32-byte windows.
+      for (int prefixLength : new int[] {23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 40, 63, 64, 65}) {
+        for (int suffixLength : new int[] {0, 1, 29, 30, 31, 32, 33, 64}) {
+          inputs.add(repeat(' ', prefixLength) + token + repeat(' ', suffixLength));
+          expectedPositive.add(isPositive);
+        }
+      }
+      inputs.add(token + repeat(' ', 29));
+      expectedPositive.add(isPositive);
+      inputs.add(token + repeat(' ', 64));
+      expectedPositive.add(isPositive);
+    }
+    inputs.add(null);
+    expectedPositive.add(null);
+
+    for (boolean ansiMode : new boolean[] {false, true}) {
+      for (DType outputType : new DType[] {DType.FLOAT32, DType.FLOAT64}) {
+        try (ColumnVector in = ColumnVector.fromStrings(inputs.toArray(new String[0]));
+             ColumnVector got = CastStrings.toFloat(in, ansiMode, outputType);
+             HostColumnVector hostGot = got.copyToHost()) {
+          for (int i = 0; i < inputs.size(); i++) {
+            String input = inputs.get(i);
+            if (input == null) {
+              assertTrue(hostGot.isNull(i));
+            } else {
+              assertFalse(hostGot.isNull(i),
+                  "input len=" + input.length() + " ansi=" + ansiMode + " type=" + outputType);
+              boolean expectPos = expectedPositive.get(i);
+              if (outputType == DType.FLOAT32) {
+                float expected = expectPos ? Float.POSITIVE_INFINITY : Float.NEGATIVE_INFINITY;
+                assertEquals(expected, hostGot.getFloat(i), "input=" + input);
+              } else {
+                double expected = expectPos ? Double.POSITIVE_INFINITY : Double.NEGATIVE_INFINITY;
+                assertEquals(expected, hostGot.getDouble(i), "input=" + input);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  @Test
+  void castInfAndLongNoDigitInputsRejectInvalidValues() {
+    List<String> inputs = new ArrayList<>();
+    String[] badInfTokens = new String[] {
+      "infx", "infinityx", "INFINITY AND BEYOND", "+infy", "-infinityz",
+      "inff", "infF", "infd", "infD", "infinityf", "infinityF", "infinityd", "infinityD",
+      "infi", "infin", "infini", "infinit", "infinityy",
+      "+ inf", "- infinity", "++inf", "--infinity", "naninf", "nan 123"
+    };
+    for (String bad : badInfTokens) {
+      inputs.add(bad);
+      inputs.add(" \t" + bad + "\r\n");
+      for (int prefixLength : new int[] {24, 28, 29, 30, 31, 32, 40, 64}) {
+        inputs.add(repeat(' ', prefixLength) + bad + repeat(' ', 33));
+      }
+    }
+    // Long whitespace-only and no-digit strings spanning multiple 32-byte windows.
+    for (int prefixLength : new int[] {0, 31, 32, 33, 40, 64}) {
+      String pad = repeat(' ', prefixLength);
+      inputs.add(pad);
+      inputs.add(pad + "+");
+      inputs.add(pad + "-");
+      inputs.add(pad + "+ ");
+      inputs.add(pad + ".");
+      inputs.add(pad + "f");
+      inputs.add(pad + "d");
+      inputs.add(pad + "e5");
+    }
+
+    for (DType outputType : new DType[] {DType.FLOAT32, DType.FLOAT64}) {
+      try (ColumnVector in = ColumnVector.fromStrings(inputs.toArray(new String[0]));
+           ColumnVector got = CastStrings.toFloat(in, false, outputType);
+           HostColumnVector hostGot = got.copyToHost()) {
+        for (int i = 0; i < inputs.size(); i++) {
+          assertTrue(hostGot.isNull(i),
+              "expected null for len=" + inputs.get(i).length() + " input=[" + inputs.get(i) +
+                  "] type=" + outputType);
+        }
+      }
+      for (String input : inputs) {
+        try (ColumnVector in = ColumnVector.fromStrings(input)) {
+          CastException ex = Assertions.assertThrows(CastException.class, () -> {
+            try (ColumnVector ignored = CastStrings.toFloat(in, true, outputType)) {
+              // ANSI casts must reject invalid inf/no-digit strings.
+            }
+          }, "input=[" + input + "] type=" + outputType);
+          assertEquals(0, ex.getRowWithError(), "input=[" + input + "]");
+          assertEquals(input, ex.getStringWithError());
+        }
+      }
+    }
+  }
+
   @Test
   void castToFloatsInfTest(){
     // The test data: Table.TestBuilder object with a column containing the string "inf"
