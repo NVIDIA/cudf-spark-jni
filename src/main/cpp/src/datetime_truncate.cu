@@ -39,7 +39,7 @@
 
 #include <type_traits>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace detail {
 
@@ -399,4 +399,4 @@ std::unique_ptr<cudf::column> truncate(cudf::column_view const& datetime,
   return detail::truncate(datetime, format, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

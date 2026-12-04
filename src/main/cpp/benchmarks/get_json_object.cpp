@@ -38,7 +38,7 @@
 #include <string>
 #include <vector>
 
-using namespace spark_rapids_jni::gjo_scenarios;
+using namespace cudf_spark_jni::gjo_scenarios;
 
 // Benchmarks the two nested-path shapes with reproducible row seeds.
 
@@ -84,8 +84,8 @@ void BM_get_json_object_multiple_paths(nvbench::state& state)
   auto const num_rows  = std::max<std::size_t>(size_bytes / (10 * ki_b), 8);
   auto const row_bytes = std::max<std::size_t>(size_bytes / num_rows, 16);
 
-  auto const input = spark_rapids_jni::bench::get_or_generate_input(
-    spark_rapids_jni::bench::make_input_cache_key(
+  auto const input = cudf_spark_jni::bench::get_or_generate_input(
+    cudf_spark_jni::bench::make_input_cache_key(
       static_cast<std::uint64_t>(scenario), size_bytes, seed),
     [&] {
       std::mt19937_64 rng{seed};
@@ -101,7 +101,7 @@ void BM_get_json_object_multiple_paths(nvbench::state& state)
   state.add_element_count(num_rows, "rows");
   state.add_element_count(num_paths, "paths");
   state.exec(nvbench::exec_tag::sync, [&](nvbench::launch&) {
-    [[maybe_unused]] auto const output = spark_rapids_jni::get_json_object_multiple_paths(
+    [[maybe_unused]] auto const output = cudf_spark_jni::get_json_object_multiple_paths(
       cudf::strings_column_view{input}, tiled, budget, -1);
   });
 }

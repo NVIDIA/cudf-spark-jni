@@ -24,7 +24,7 @@
 #include <string>
 #include <type_traits>
 
-namespace spark_rapids_jni::protobuf::detail {
+namespace cudf_spark_jni::protobuf::detail {
 
 // Row-major flat index into a [num_rows x width] array. Takes any integral types and widens to
 // size_t internally so call sites don't need to cast (the multiply happens in size_t).
@@ -297,4 +297,4 @@ static_assert(device_layout_compatible<enum_string_lookup_device_view>);
 static_assert(device_layout_compatible<field_scan_view>);
 static_assert(device_layout_compatible<message_validation_view>);
 
-}  // namespace spark_rapids_jni::protobuf::detail
+}  // namespace cudf_spark_jni::protobuf::detail

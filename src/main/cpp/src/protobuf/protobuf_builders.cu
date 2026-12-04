@@ -37,7 +37,7 @@
 #include <string>
 #include <utility>
 
-namespace spark_rapids_jni::protobuf::detail {
+namespace cudf_spark_jni::protobuf::detail {
 
 enum_string_lookup_tables make_enum_string_lookup_tables(
   cudf::detail::host_vector<int32_t> const& valid_enums,
@@ -985,4 +985,4 @@ std::unique_ptr<cudf::column> build_repeated_struct_column(
     input.num_rows, std::move(offsets_col), std::move(struct_values), binary_input, stream, mr);
 }
 
-}  // namespace spark_rapids_jni::protobuf::detail
+}  // namespace cudf_spark_jni::protobuf::detail

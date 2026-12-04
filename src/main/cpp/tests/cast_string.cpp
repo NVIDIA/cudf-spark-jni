@@ -78,18 +78,18 @@ std::unique_ptr<column> parse_timestamp_for_test(timestamp_test_api api,
 {
   auto const format = "yyyy-MM-dd HH:mm:ss";
   if (api == timestamp_test_api::checked) {
-    return spark_rapids_jni::parse_timestamp_strings_with_format_checked(
+    return cudf_spark_jni::parse_timestamp_strings_with_format_checked(
       input, format, {}, {}, stream, mr);
   }
   if (api == timestamp_test_api::csv) {
-    return spark_rapids_jni::parse_csv_date_strings(input, format, {}, stream, mr);
+    return cudf_spark_jni::parse_csv_date_strings(input, format, {}, stream, mr);
   }
-  return spark_rapids_jni::parse_timestamp_strings_with_format(input,
-                                                               format,
-                                                               api == timestamp_test_api::legacy,
-                                                               api == timestamp_test_api::exception,
-                                                               stream,
-                                                               mr);
+  return cudf_spark_jni::parse_timestamp_strings_with_format(input,
+                                                             format,
+                                                             api == timestamp_test_api::legacy,
+                                                             api == timestamp_test_api::exception,
+                                                             stream,
+                                                             mr);
 }
 
 template <typename T>
@@ -118,7 +118,7 @@ TEST_F(HexToBytesTests, SparkUnhexSemantics)
   valid.back()     = false;
   auto const input = test::strings_column_wrapper(values.begin(), values.end(), valid.begin());
   auto const actual =
-    spark_rapids_jni::hex_to_bytes(cudf::strings_column_view{input}, cudf::get_default_stream());
+    cudf_spark_jni::hex_to_bytes(cudf::strings_column_view{input}, cudf::get_default_stream());
   auto const expected =
     test::lists_column_wrapper<uint8_t>({{0x41, 0x42},
                                          {0xAF},
@@ -145,7 +145,7 @@ TEST_F(HexToBytesTests, SlicedInput)
   auto const strings = test::strings_column_wrapper(values.begin(), values.end(), valid.begin());
   auto const sliced  = cudf::slice(strings, {1, 5})[0];
   auto const actual =
-    spark_rapids_jni::hex_to_bytes(cudf::strings_column_view{sliced}, cudf::get_default_stream());
+    cudf_spark_jni::hex_to_bytes(cudf::strings_column_view{sliced}, cudf::get_default_stream());
   auto const expected = test::lists_column_wrapper<uint8_t>({{0xAB}, {}, {}, {0xFF}},
                                                             test::iterators::nulls_at({1, 2}));
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(actual->view(), expected);
@@ -155,7 +155,7 @@ TEST_F(HexToBytesTests, EmptyInput)
 {
   auto const input = test::strings_column_wrapper{};
   auto const actual =
-    spark_rapids_jni::hex_to_bytes(cudf::strings_column_view{input}, cudf::get_default_stream());
+    cudf_spark_jni::hex_to_bytes(cudf::strings_column_view{input}, cudf::get_default_stream());
   auto const expected = test::lists_column_wrapper<uint8_t>{};
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(actual->view(), expected);
 }
@@ -170,7 +170,7 @@ TEST_F(HexToBytesTests, LongRows)
   auto const input =
     test::strings_column_wrapper(values.begin(), values.end(), input_validity.begin());
   auto const actual =
-    spark_rapids_jni::hex_to_bytes(cudf::strings_column_view{input}, cudf::get_default_stream());
+    cudf_spark_jni::hex_to_bytes(cudf::strings_column_view{input}, cudf::get_default_stream());
 
   std::vector<uint8_t> expected_bytes(65'537, 0xAA);
   expected_bytes.front() = 0x0A;
@@ -189,7 +189,7 @@ TEST_F(HexToBytesTests, SlicedLongRow)
   auto const input  = test::strings_column_wrapper(values.begin(), values.end());
   auto const sliced = cudf::slice(input, {1, 2})[0];
   auto const actual =
-    spark_rapids_jni::hex_to_bytes(cudf::strings_column_view{sliced}, cudf::get_default_stream());
+    cudf_spark_jni::hex_to_bytes(cudf::strings_column_view{sliced}, cudf::get_default_stream());
 
   std::vector<uint8_t> expected_bytes(65'536, 0xFF);
   auto const expected_child =
@@ -205,7 +205,7 @@ TEST_F(HexToBytesTests, ManyShortRows)
   std::vector<std::string> values(8193, "aF");
   auto const input = test::strings_column_wrapper(values.begin(), values.end());
   auto const actual =
-    spark_rapids_jni::hex_to_bytes(cudf::strings_column_view{input}, cudf::get_default_stream());
+    cudf_spark_jni::hex_to_bytes(cudf::strings_column_view{input}, cudf::get_default_stream());
 
   std::vector<uint8_t> expected_bytes(values.size(), 0xAF);
   auto const expected_child =
@@ -224,7 +224,7 @@ TEST_F(HexToBytesTests, ManyRowsWithLongValues)
   validity[2]      = false;
   auto const input = test::strings_column_wrapper(values.begin(), values.end(), validity.begin());
   auto const actual =
-    spark_rapids_jni::hex_to_bytes(cudf::strings_column_view{input}, cudf::get_default_stream());
+    cudf_spark_jni::hex_to_bytes(cudf::strings_column_view{input}, cudf::get_default_stream());
 
   std::vector<cudf::size_type> expected_offsets(values.size() + 1);
   for (std::size_t row = 0; row < values.size(); ++row) {
@@ -258,7 +258,7 @@ TEST_F(HexToBytesTests, ManyRowsWithSparseLongValues)
   validity[2]      = false;
   auto const input = test::strings_column_wrapper(values.begin(), values.end(), validity.begin());
   auto const actual =
-    spark_rapids_jni::hex_to_bytes(cudf::strings_column_view{input}, cudf::get_default_stream());
+    cudf_spark_jni::hex_to_bytes(cudf::strings_column_view{input}, cudf::get_default_stream());
 
   std::vector<cudf::size_type> expected_offsets(values.size() + 1);
   for (std::size_t row = 0; row < values.size(); ++row) {
@@ -307,7 +307,7 @@ TEST_F(HexToBytesTests, MixedLengthsAcrossChunks)
     input->set_null_mask(std::move(input_mask), input_null_count);
     auto const sliced = cudf::slice(input->view(), {3, 3'000})[0];
     auto const actual =
-      spark_rapids_jni::hex_to_bytes(cudf::strings_column_view{sliced}, cudf::get_default_stream());
+      cudf_spark_jni::hex_to_bytes(cudf::strings_column_view{sliced}, cudf::get_default_stream());
 
     auto const decode = [](char value) {
       return static_cast<uint8_t>(value <= '9' ? value - '0' : (value | 0x20) - 'a' + 10);
@@ -354,7 +354,7 @@ TEST_F(HexToBytesTests, SlicedSparseLongRowsAtThreshold)
   auto const input  = test::strings_column_wrapper(values.begin(), values.end(), validity.begin());
   auto const sliced = cudf::slice(input, {1, 20'002})[0];
   auto const actual =
-    spark_rapids_jni::hex_to_bytes(cudf::strings_column_view{sliced}, cudf::get_default_stream());
+    cudf_spark_jni::hex_to_bytes(cudf::strings_column_view{sliced}, cudf::get_default_stream());
 
   std::vector<cudf::size_type> expected_offsets(20'002);
   for (std::size_t row = 0; row < 20'001; ++row) {
@@ -395,7 +395,7 @@ TEST_F(HexToBytesTests, CompactsRowsAfterInvalidRows)
   }
   auto const input = test::strings_column_wrapper(values.begin(), values.end());
   auto const actual =
-    spark_rapids_jni::hex_to_bytes(cudf::strings_column_view{input}, cudf::get_default_stream());
+    cudf_spark_jni::hex_to_bytes(cudf::strings_column_view{input}, cudf::get_default_stream());
 
   auto const decode = [](char value) {
     return static_cast<uint8_t>(value <= '9' ? value - '0' : value - 'a' + 10);
@@ -434,7 +434,7 @@ TEST_F(ParseTimestampWithFormatTests, RejectsConflictingPolicies)
   auto const strings = test::strings_column_wrapper{"2024-05-06"};
   strings_column_view scv{strings};
 
-  EXPECT_THROW(static_cast<void>(spark_rapids_jni::parse_timestamp_strings_with_format(
+  EXPECT_THROW(static_cast<void>(cudf_spark_jni::parse_timestamp_strings_with_format(
                  scv, "yyyy-MM-dd", true, true)),
                std::invalid_argument);
 }
@@ -447,11 +447,11 @@ TEST_F(ParseTimestampWithFormatTests, ExplicitStreamAndResourceOverloads)
   auto const mr      = cudf::get_current_device_resource_ref();
   auto const expected =
     test::fixed_width_column_wrapper<timestamp_us>({1'000'000, 0}, {true, false});
-  auto const with_stream = spark_rapids_jni::parse_timestamp_strings_with_format(
+  auto const with_stream = cudf_spark_jni::parse_timestamp_strings_with_format(
     input, "yyyy-MM-dd HH:mm:ss", false, false, stream);
-  auto const with_resource = spark_rapids_jni::parse_timestamp_strings_with_format(
+  auto const with_resource = cudf_spark_jni::parse_timestamp_strings_with_format(
     input, "yyyy-MM-dd HH:mm:ss", false, false, stream, mr);
-  auto const with_options = spark_rapids_jni::parse_timestamp_strings_with_format(
+  auto const with_options = cudf_spark_jni::parse_timestamp_strings_with_format(
     input, "yyyy-MM-dd HH:mm:ss", false, false, {}, stream, mr);
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(with_stream->view(), expected);
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(with_resource->view(), expected);
@@ -462,7 +462,7 @@ TEST_F(ParseTimestampWithFormatTests, ExplicitJdkCompatibilityOptions)
 {
   // Observed formatter options on JDK 8, 11 and 17, respectively. Keep every combination
   // covered independently of the JVM used for the Java tests.
-  spark_rapids_jni::timestamp_format_parse_options const options[] = {
+  cudf_spark_jni::timestamp_format_parse_options const options[] = {
     {true, true, false}, {false, true, true}, {false, false, true}};
   struct sample {
     char const* format;
@@ -495,9 +495,9 @@ TEST_F(ParseTimestampWithFormatTests, ExplicitJdkCompatibilityOptions)
       auto const input   = strings_column_view{strings};
       auto const expected =
         test::fixed_width_column_wrapper<timestamp_us>({item.micros}, {item.valid[jdk]});
-      auto const ordinary = spark_rapids_jni::parse_timestamp_strings_with_format(
+      auto const ordinary = cudf_spark_jni::parse_timestamp_strings_with_format(
         input, item.format, false, false, options[jdk]);
-      auto const checked = spark_rapids_jni::parse_timestamp_strings_with_format_checked(
+      auto const checked = cudf_spark_jni::parse_timestamp_strings_with_format_checked(
         input, item.format, options[jdk], {});
       CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(ordinary->view(), expected);
       CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(checked->view(), expected);
@@ -519,9 +519,9 @@ TEST_F(ParseTimestampWithFormatTests, NonzeroOffsetInputView)
   auto const input    = strings_column_view{sliced};
   auto const expected = test::fixed_width_column_wrapper<timestamp_us>({1'123'456, 0, 0, 2'000'001},
                                                                        {true, false, false, true});
-  auto const ordinary = spark_rapids_jni::parse_timestamp_strings_with_format(
+  auto const ordinary = cudf_spark_jni::parse_timestamp_strings_with_format(
     input, "yyyy-MM-dd HH:mm:ss.SSSSSSX", false, false);
-  auto const checked = spark_rapids_jni::parse_timestamp_strings_with_format_checked(
+  auto const checked = cudf_spark_jni::parse_timestamp_strings_with_format_checked(
     input, "yyyy-MM-dd HH:mm:ss.SSSSSSX", {}, {});
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(ordinary->view(), expected);
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(checked->view(), expected);
@@ -535,9 +535,9 @@ TEST_F(ParseTimestampWithFormatTests, NonemptyNullRowsDoNotReportOverflow)
                                         "1969-12-31T23:59:59.999999Z"};
   auto const strings = test::strings_column_wrapper(values.begin(), values.end()).release();
   auto const format  = "yyyy-MM-dd'T'HH:mm:ss.SSSSSSX";
-  EXPECT_THROW(static_cast<void>(spark_rapids_jni::parse_timestamp_strings_with_format_checked(
+  EXPECT_THROW(static_cast<void>(cudf_spark_jni::parse_timestamp_strings_with_format_checked(
                  strings_column_view{*strings}, format, {}, {})),
-               spark_rapids_jni::timestamp_parse_overflow);
+               cudf_spark_jni::timestamp_parse_overflow);
 
   // Apply the mask after construction so null rows retain their original character ranges.
   std::vector<bool> const valid{true, false, false, true};
@@ -552,9 +552,9 @@ TEST_F(ParseTimestampWithFormatTests, NonemptyNullRowsDoNotReportOverflow)
   auto const expected =
     test::fixed_width_column_wrapper<timestamp_us>({1'123'456, 0, 0, -1}, valid.begin());
   auto const ordinary =
-    spark_rapids_jni::parse_timestamp_strings_with_format(input, format, false, false);
+    cudf_spark_jni::parse_timestamp_strings_with_format(input, format, false, false);
   auto const checked =
-    spark_rapids_jni::parse_timestamp_strings_with_format_checked(input, format, {}, {});
+    cudf_spark_jni::parse_timestamp_strings_with_format_checked(input, format, {}, {});
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(ordinary->view(), expected);
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(checked->view(), expected);
 }
@@ -670,7 +670,7 @@ TEST_F(ParseTimestampWithFormatTests, RegionTableValidationAndBypass)
   auto const zoned    = test::strings_column_wrapper{"1970-01-01 00:00:01Z"};
   auto const empty    = make_empty_column(data_type{type_id::STRING});
   auto const expected = test::fixed_width_column_wrapper<timestamp_us>{1'000'000};
-  auto const normal   = spark_rapids_jni::parse_timestamp_strings_with_format_checked(
+  auto const normal   = cudf_spark_jni::parse_timestamp_strings_with_format_checked(
     strings_column_view{strings}, "yyyy-MM-dd HH:mm:ss", {}, {&timezone, 0, 0});
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(normal->view(), expected);
 
@@ -681,14 +681,14 @@ TEST_F(ParseTimestampWithFormatTests, RegionTableValidationAndBypass)
                                                      {timezone, -1},
                                                      {timezone, 1}}) {
     SCOPED_TRACE(::testing::Message() << "columns=" << table.num_columns() << ", row=" << index);
-    spark_rapids_jni::timestamp_parse_timezone const invalid{&table, index, 0};
-    EXPECT_THROW(static_cast<void>(spark_rapids_jni::parse_timestamp_strings_with_format_checked(
+    cudf_spark_jni::timestamp_parse_timezone const invalid{&table, index, 0};
+    EXPECT_THROW(static_cast<void>(cudf_spark_jni::parse_timestamp_strings_with_format_checked(
                    strings_column_view{strings}, "yyyy-MM-dd HH:mm:ss", {}, invalid)),
                  cudf::logic_error);
-    auto const explicit_offset = spark_rapids_jni::parse_timestamp_strings_with_format_checked(
+    auto const explicit_offset = cudf_spark_jni::parse_timestamp_strings_with_format_checked(
       strings_column_view{zoned}, "yyyy-MM-dd HH:mm:ssX", {}, invalid);
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(explicit_offset->view(), expected);
-    auto const no_rows = spark_rapids_jni::parse_timestamp_strings_with_format_checked(
+    auto const no_rows = cudf_spark_jni::parse_timestamp_strings_with_format_checked(
       strings_column_view{*empty}, "yyyy-MM-dd HH:mm:ss", {}, invalid);
     EXPECT_EQ(no_rows->size(), 0);
     EXPECT_EQ(no_rows->type(), data_type{type_id::TIMESTAMP_MICROSECONDS});
@@ -705,11 +705,11 @@ TEST_F(ParseTimestampWithFormatTests, RepeatedFieldsPreserveStrictPolicyDeviatio
   auto const expected =
     test::fixed_width_column_wrapper<timestamp_us>({18'383 * us_per_day, 18'414 * us_per_day});
   for (bool const legacy : {false, true}) {
-    auto const result = spark_rapids_jni::parse_timestamp_strings_with_format(
+    auto const result = cudf_spark_jni::parse_timestamp_strings_with_format(
       strings_column_view{strings}, "yyyy-MM-dd-MM", legacy, false);
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
   }
-  auto const exception_result = spark_rapids_jni::parse_timestamp_strings_with_format(
+  auto const exception_result = cudf_spark_jni::parse_timestamp_strings_with_format(
     strings_column_view{strings}, "yyyy-MM-dd-MM", false, true);
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(exception_result->view(), expected);
 }
@@ -751,11 +751,11 @@ TEST_F(ParseTimestampWithFormatTests, StrictPartsRequireMatchingRepeatedFields)
       auto const expected = test::fixed_width_column_wrapper<timestamp_us>(
         {syntax.micros, int64_t{0}, int64_t{0}}, {true, false, false});
       auto const checked =
-        spark_rapids_jni::parse_timestamp_strings_with_format_checked(input, pattern, {}, {});
+        cudf_spark_jni::parse_timestamp_strings_with_format_checked(input, pattern, {}, {});
       CUDF_TEST_EXPECT_COLUMNS_EQUAL(checked->view(), expected);
       if (syntax.extended) {
         auto const ordinary =
-          spark_rapids_jni::parse_timestamp_strings_with_format(input, pattern, false, false);
+          cudf_spark_jni::parse_timestamp_strings_with_format(input, pattern, false, false);
         CUDF_TEST_EXPECT_COLUMNS_EQUAL(ordinary->view(), expected);
       }
     }
@@ -769,15 +769,15 @@ TEST_F(ParseTimestampWithFormatTests, SlashDateUsesExactWidths)
   auto const expected =
     test::fixed_width_column_wrapper<timestamp_us>({0, 0, 0}, {true, false, false});
   auto const checked =
-    spark_rapids_jni::parse_timestamp_strings_with_format_checked(input, "yyyy/MM/dd", {}, {});
+    cudf_spark_jni::parse_timestamp_strings_with_format_checked(input, "yyyy/MM/dd", {}, {});
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(checked->view(), expected);
   auto const corrected =
-    spark_rapids_jni::parse_timestamp_strings_with_format(input, "yyyy/MM/dd", false, false);
+    cudf_spark_jni::parse_timestamp_strings_with_format(input, "yyyy/MM/dd", false, false);
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(corrected->view(), expected);
   // LEGACY accepts the unpadded rows, so EXCEPTION reports a parser disagreement.
-  EXPECT_THROW(static_cast<void>(spark_rapids_jni::parse_timestamp_strings_with_format(
+  EXPECT_THROW(static_cast<void>(cudf_spark_jni::parse_timestamp_strings_with_format(
                  input, "yyyy/MM/dd", false, true)),
-               spark_rapids_jni::cast_error);
+               cudf_spark_jni::cast_error);
 }
 
 TEST_F(ParseTimestampWithFormatTests, AdjacentPartReservationIsBounded)
@@ -789,11 +789,11 @@ TEST_F(ParseTimestampWithFormatTests, AdjacentPartReservationIsBounded)
     value += "0101";
   }
   auto const strings = test::strings_column_wrapper{value + "01"};
-  auto const result  = spark_rapids_jni::parse_timestamp_strings_with_format_checked(
+  auto const result  = cudf_spark_jni::parse_timestamp_strings_with_format_checked(
     strings_column_view{strings}, format + "MM", {}, {});
   auto const expected = test::fixed_width_column_wrapper<timestamp_us>{0};
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
-  EXPECT_THROW(static_cast<void>(spark_rapids_jni::parse_timestamp_strings_with_format_checked(
+  EXPECT_THROW(static_cast<void>(cudf_spark_jni::parse_timestamp_strings_with_format_checked(
                  strings_column_view{strings}, format + "MMdd", {}, {})),
                std::invalid_argument);
 }
@@ -814,7 +814,7 @@ TEST_F(ParseCsvDateWithFormatTests, StrictInput)
                                                      "2020-05-",
                                                      ""},
                                                     {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0});
-  auto const result  = spark_rapids_jni::parse_csv_date_strings(
+  auto const result  = cudf_spark_jni::parse_csv_date_strings(
     strings_column_view{strings},
     "yyyy-MM-dd",
     {.enable_fallback = false, .trim_control_characters = true});
@@ -826,7 +826,7 @@ TEST_F(ParseCsvDateWithFormatTests, StrictInput)
 TEST_F(ParseCsvDateWithFormatTests, PartialFormatConsumesAllInput)
 {
   auto const strings = test::strings_column_wrapper{"2020-02", "2020-02-29", "2020-2", "2020-13"};
-  auto const result  = spark_rapids_jni::parse_csv_date_strings(
+  auto const result  = cudf_spark_jni::parse_csv_date_strings(
     strings_column_view{strings},
     "yyyy-MM",
     {.enable_fallback = false, .trim_control_characters = true});
@@ -858,7 +858,7 @@ TEST_F(ParseCsvDateWithFormatTests, RepeatedFieldsRequireMatchingValues)
     SCOPED_TRACE(::testing::Message() << "format=" << e.format << ", matching=" << e.matching
                                       << ", conflicting=" << e.conflicting);
     auto const strings = test::strings_column_wrapper{e.matching, e.conflicting};
-    auto const result  = spark_rapids_jni::parse_csv_date_strings(
+    auto const result  = cudf_spark_jni::parse_csv_date_strings(
       strings_column_view{strings},
       e.format,
       {.enable_fallback = false, .trim_control_characters = true});
@@ -871,14 +871,14 @@ TEST_F(ParseCsvDateWithFormatTests, RepeatedFieldConflictUsesConfiguredFallback)
 {
   auto const strings = test::strings_column_wrapper{
     "2020-05-01 00:00:00-01", "2020-02-30 00:00:00-01", "2020-05-01 00:00:00-00"};
-  auto const strict = spark_rapids_jni::parse_csv_date_strings(
+  auto const strict = cudf_spark_jni::parse_csv_date_strings(
     strings_column_view{strings},
     "yyyy-MM-dd HH:mm:ss-HH",
     {.enable_fallback = false, .trim_control_characters = true});
   auto const strict_expected =
     test::fixed_width_column_wrapper<timestamp_D>({0, 0, 18'383}, {0, 0, 1});
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(strict->view(), strict_expected);
-  auto const fallback = spark_rapids_jni::parse_csv_date_strings(
+  auto const fallback = cudf_spark_jni::parse_csv_date_strings(
     strings_column_view{strings},
     "yyyy-MM-dd HH:mm:ss-HH",
     {.enable_fallback = true, .trim_control_characters = true});
@@ -896,7 +896,7 @@ TEST_F(ParseCsvDateWithFormatTests, DateTimeFormatValidatesTime)
                                                     "2020-05-01 10:11:60",
                                                     "+5881580-07-11 23:59:59",
                                                     "-5877641-06-23 00:00:00"};
-  auto const result  = spark_rapids_jni::parse_csv_date_strings(
+  auto const result  = cudf_spark_jni::parse_csv_date_strings(
     strings_column_view{strings},
     "yyyy-MM-dd HH:mm:ss",
     {.enable_fallback = false, .trim_control_characters = true});
@@ -920,7 +920,7 @@ TEST_F(ParseCsvDateWithFormatTests, SignedYearsAndEpochDayBounds)
                                                     "-5877641-06-23",
                                                     "-5877641-06-22",
                                                     "+999999999-01-01"};
-  auto const result  = spark_rapids_jni::parse_csv_date_strings(
+  auto const result  = cudf_spark_jni::parse_csv_date_strings(
     strings_column_view{strings},
     "yyyy-MM-dd",
     {.enable_fallback = false, .trim_control_characters = true});
@@ -948,7 +948,7 @@ TEST_F(ParseCsvDateWithFormatTests, IntegerYearOverflowIsNull)
                                                     "+4294969316-05-01",
                                                     "-4294969316-05-01",
                                                     "+0000002020-05-01"};
-  auto const result  = spark_rapids_jni::parse_csv_date_strings(
+  auto const result  = cudf_spark_jni::parse_csv_date_strings(
     strings_column_view{strings},
     "yyyy-MM-dd",
     {.enable_fallback = false, .trim_control_characters = true});
@@ -962,19 +962,19 @@ TEST_F(ParseCsvDateWithFormatTests, SliceAndEmpty)
   auto const strings = test::strings_column_wrapper(
     {"invalid", "2020-05-01", "", "2020-02-29", "invalid"}, {1, 1, 0, 1, 1});
   auto const views  = cudf::slice(strings, {1, 4, 0, 0, 2, 3});
-  auto const result = spark_rapids_jni::parse_csv_date_strings(
+  auto const result = cudf_spark_jni::parse_csv_date_strings(
     strings_column_view{views[0]},
     "yyyy-MM-dd",
     {.enable_fallback = false, .trim_control_characters = true});
   auto const expected = test::fixed_width_column_wrapper<timestamp_D>({18383, 0, 18321}, {1, 0, 1});
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
-  auto const empty = spark_rapids_jni::parse_csv_date_strings(
+  auto const empty = cudf_spark_jni::parse_csv_date_strings(
     strings_column_view{views[1]},
     "yyyy-MM-dd",
     {.enable_fallback = false, .trim_control_characters = true});
   EXPECT_EQ(empty->type(), data_type{type_id::TIMESTAMP_DAYS});
   EXPECT_EQ(empty->size(), 0);
-  auto const null_result = spark_rapids_jni::parse_csv_date_strings(
+  auto const null_result = cudf_spark_jni::parse_csv_date_strings(
     strings_column_view{views[2]},
     std::nullopt,
     {.enable_fallback = true, .trim_control_characters = true});
@@ -1008,7 +1008,7 @@ TEST_F(ParseCsvDateWithFormatTests, AllNumericFormatsUseStrictTokens)
   for (auto const& e : examples) {
     SCOPED_TRACE(e.format);
     auto const strings = test::strings_column_wrapper{e.input, std::string(e.input) + "junk"};
-    auto const result  = spark_rapids_jni::parse_csv_date_strings(
+    auto const result  = cudf_spark_jni::parse_csv_date_strings(
       strings_column_view{strings},
       std::string(e.format),
       {.enable_fallback = false, .trim_control_characters = true});
@@ -1021,7 +1021,7 @@ TEST_F(ParseCsvDateWithFormatTests, StrictSlashDateWidths)
 {
   auto const strings = test::strings_column_wrapper{
     "2020/05/01", "2020/5/01", "2020/05/1", "2020/005/01", "2020/05/001"};
-  auto const result = spark_rapids_jni::parse_csv_date_strings(
+  auto const result = cudf_spark_jni::parse_csv_date_strings(
     strings_column_view{strings},
     "yyyy/MM/dd",
     {.enable_fallback = false, .trim_control_characters = true});
@@ -1044,26 +1044,26 @@ TEST_F(ParseCsvDateWithFormatTests, DefaultGrammarAndCsvFallback)
                                                     "GMT2020"};
   auto const expected = test::fixed_width_column_wrapper<timestamp_D>(
     {18262, 18383, 18383, 18383, 0, 18383, 18383, 18262}, {1, 1, 1, 1, 0, 1, 1, 1});
-  auto const result = spark_rapids_jni::parse_csv_date_strings(
+  auto const result = cudf_spark_jni::parse_csv_date_strings(
     strings_column_view{strings},
     std::nullopt,
     {.enable_fallback = true, .trim_control_characters = true});
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
-  auto const no_fallback = spark_rapids_jni::parse_csv_date_strings(
+  auto const no_fallback = cudf_spark_jni::parse_csv_date_strings(
     strings_column_view{strings},
     std::nullopt,
     {.enable_fallback = false, .trim_control_characters = true});
   auto const no_fallback_expected = test::fixed_width_column_wrapper<timestamp_D>(
     {18'262, 18'383, 18'383, 18'383, 0, 18'383, 0, 0}, {1, 1, 1, 1, 0, 1, 0, 0});
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(no_fallback->view(), no_fallback_expected);
-  auto const formatted = spark_rapids_jni::parse_csv_date_strings(
+  auto const formatted = cudf_spark_jni::parse_csv_date_strings(
     strings_column_view{strings},
     "yyyy/MM/dd",
     {.enable_fallback = true, .trim_control_characters = true});
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(formatted->view(), expected);
   auto const old_trim_expected = test::fixed_width_column_wrapper<timestamp_D>(
     {18262, 18383, 18383, 18383, 0, 0, 18383, 18262}, {1, 1, 1, 1, 0, 0, 1, 1});
-  auto const old_trim = spark_rapids_jni::parse_csv_date_strings(
+  auto const old_trim = cudf_spark_jni::parse_csv_date_strings(
     strings_column_view{strings},
     "yyyy/MM/dd",
     {.enable_fallback = true, .trim_control_characters = false});
@@ -1118,14 +1118,14 @@ TEST_F(ParseCsvDateWithFormatTests, CompleteDateSuffixes)
     }
     auto const default_expected = test::fixed_width_column_wrapper<timestamp_D>(
       days.begin(), days.end(), default_validity.begin());
-    auto const default_result = spark_rapids_jni::parse_csv_date_strings(
+    auto const default_result = cudf_spark_jni::parse_csv_date_strings(
       strings_column_view{strings},
       std::nullopt,
       {.enable_fallback = false, .trim_control_characters = trim_control_characters});
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(default_result->view(), default_expected);
     auto const fallback_expected = test::fixed_width_column_wrapper<timestamp_D>(
       days.begin(), days.end(), fallback_validity.begin());
-    auto const fallback_result = spark_rapids_jni::parse_csv_date_strings(
+    auto const fallback_result = cudf_spark_jni::parse_csv_date_strings(
       strings_column_view{strings},
       "yyyy/MM/dd",
       {.enable_fallback = true, .trim_control_characters = trim_control_characters});
@@ -1140,7 +1140,7 @@ TEST_F(ParseCsvDateWithFormatTests, ExtendedYearWidths)
                                                     "+0000000000000002020-05-01",
                                                     "+00000000000000002020-05-01",
                                                     "0000002020-05-01"};
-  auto const result  = spark_rapids_jni::parse_csv_date_strings(
+  auto const result  = cudf_spark_jni::parse_csv_date_strings(
     strings_column_view{strings},
     "yyyy-MM-dd",
     {.enable_fallback = false, .trim_control_characters = true});
@@ -1181,7 +1181,7 @@ TEST_F(ParseCsvDateWithFormatTests, TruncationAtEveryTokenBoundary)
     auto const strings = test::strings_column_wrapper(inputs.begin(), inputs.end());
     auto const expected =
       test::fixed_width_column_wrapper<timestamp_D>(days.begin(), days.end(), validity.begin());
-    auto const result = spark_rapids_jni::parse_csv_date_strings(
+    auto const result = cudf_spark_jni::parse_csv_date_strings(
       strings_column_view{strings},
       format,
       {.enable_fallback = false, .trim_control_characters = true});
@@ -1204,7 +1204,7 @@ TEST_F(ParseCsvDateWithFormatTests, PackedYearSignAndReservedDigits)
                                                     "202005011",
                                                     "20201301",
                                                     "20200230"};
-  auto const result  = spark_rapids_jni::parse_csv_date_strings(
+  auto const result  = cudf_spark_jni::parse_csv_date_strings(
     strings_column_view{strings},
     "yyyyMMdd",
     {.enable_fallback = false, .trim_control_characters = true});
@@ -1234,7 +1234,7 @@ TEST_F(ParseCsvDateWithFormatTests, CalendarAndTimeBoundaries)
   auto const expected = test::fixed_width_column_wrapper<timestamp_D>(
     {11'016, 0, -719'469, 18'382, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
     {1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
-  auto const result = spark_rapids_jni::parse_csv_date_strings(
+  auto const result = cudf_spark_jni::parse_csv_date_strings(
     strings_column_view{strings},
     "yyyy-MM-dd HH:mm:ss",
     {.enable_fallback = false, .trim_control_characters = true});
@@ -1263,7 +1263,7 @@ TEST_F(ParseCsvDateWithFormatTests, GmtCleaningIsCaseSensitiveAndNonRecursive)
     {1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 0});
   for (auto const& format :
        {std::optional<std::string>{}, std::optional<std::string>{"yyyy/MM/dd"}}) {
-    auto const result = spark_rapids_jni::parse_csv_date_strings(
+    auto const result = cudf_spark_jni::parse_csv_date_strings(
       strings_column_view{strings},
       format,
       {.enable_fallback = true, .trim_control_characters = true});
@@ -1299,11 +1299,11 @@ TEST_F(ParseCsvDateWithFormatTests, AsciiAndUnicodeWhitespace)
     }
     auto const expected =
       test::fixed_width_column_wrapper<timestamp_D>(days.begin(), days.end(), validity.begin());
-    auto const default_result = spark_rapids_jni::parse_csv_date_strings(
+    auto const default_result = cudf_spark_jni::parse_csv_date_strings(
       strings_column_view{strings},
       std::nullopt,
       {.enable_fallback = false, .trim_control_characters = trim_controls});
-    auto const fallback_result = spark_rapids_jni::parse_csv_date_strings(
+    auto const fallback_result = cudf_spark_jni::parse_csv_date_strings(
       strings_column_view{strings},
       "yyyy/MM/dd",
       {.enable_fallback = true, .trim_control_characters = trim_controls});
@@ -1339,7 +1339,7 @@ TEST_F(ParseCsvDateWithFormatTests, NullMaskWordBoundariesAndSlices)
         for (auto const& format : {std::optional<std::string>{},
                                    std::optional<std::string>{"yyyy-MM-dd"},
                                    std::optional<std::string>{"yyyy/MM/dd"}}) {
-          auto const result = spark_rapids_jni::parse_csv_date_strings(
+          auto const result = cudf_spark_jni::parse_csv_date_strings(
             strings_column_view{slice[0]},
             format,
             {.enable_fallback = true, .trim_control_characters = true});
@@ -1359,7 +1359,7 @@ TEST_F(ParseCsvDateWithFormatTests, EmptyColumnsWithAndWithoutChildren)
     for (auto const& format :
          {std::optional<std::string>{}, std::optional<std::string>{"yyyy-MM-dd"}}) {
       for (bool const fallback : {false, true}) {
-        auto const result = spark_rapids_jni::parse_csv_date_strings(
+        auto const result = cudf_spark_jni::parse_csv_date_strings(
           strings_column_view{view},
           format,
           {.enable_fallback = fallback, .trim_control_characters = true});
@@ -1387,7 +1387,7 @@ TEST_F(ParseCsvDateWithFormatTests, RejectsUnsupportedFormatsEvenForEmptyInput)
                                          "yyyy" + std::string(256, 'M')};
   for (auto const& format : formats) {
     SCOPED_TRACE(format);
-    EXPECT_THROW((void)spark_rapids_jni::parse_csv_date_strings(
+    EXPECT_THROW((void)cudf_spark_jni::parse_csv_date_strings(
                    strings_column_view{empty->view()},
                    format,
                    {.enable_fallback = false, .trim_control_characters = true}),
@@ -1401,7 +1401,7 @@ TEST_F(ParseCsvDateWithFormatTests, ExpressionOnlyPartsReportCsvDiagnostic)
   for (auto const* format : {"yyyy-MM-dd HH:mm:SS", "yyyy-MM-ddXXX", "yyyy-MM-dd'T'HH:mm:ss"}) {
     SCOPED_TRACE(format);
     try {
-      static_cast<void>(spark_rapids_jni::parse_csv_date_strings(
+      static_cast<void>(cudf_spark_jni::parse_csv_date_strings(
         strings_column_view{strings},
         format,
         {.enable_fallback = false, .trim_control_characters = true}));
@@ -1419,7 +1419,7 @@ TYPED_TEST(StringToIntegerTests, Simple)
   auto const strings = test::strings_column_wrapper{"1", "0", "42", "null"};
   strings_column_view scv{strings};
 
-  auto const result = spark_rapids_jni::string_to_integer(
+  auto const result = cudf_spark_jni::string_to_integer(
     data_type{type_to_id<TypeParam>()}, scv, false, true, cudf::get_default_stream());
 
   test::fixed_width_column_wrapper<TypeParam> expected({1, 0, 42, 0}, {1, 1, 1, 0});
@@ -1432,7 +1432,7 @@ TYPED_TEST(StringToIntegerTests, SlicedInput)
   auto const strings = test::strings_column_wrapper{"outside-before", "1", "2", "outside-after"};
   auto const sliced  = cudf::slice(strings, {1, 3})[0];
   auto const sliced_strings = strings_column_view{sliced};
-  auto const result         = spark_rapids_jni::string_to_integer(
+  auto const result         = cudf_spark_jni::string_to_integer(
     data_type{type_to_id<TypeParam>()}, sliced_strings, false, true, cudf::get_default_stream());
   auto const expected = test::fixed_width_column_wrapper<TypeParam>({1, 2}, {1, 1});
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
@@ -1453,10 +1453,10 @@ TYPED_TEST(StringToIntegerTests, Ansi)
   constexpr bool is_signed_type = std::is_signed_v<TypeParam>;
 
   try {
-    spark_rapids_jni::string_to_integer(
+    cudf_spark_jni::string_to_integer(
       data_type{type_to_id<TypeParam>()}, scv, true, true, cudf::get_default_stream());
     CUDF_EXPECTS(false, "expected exception!");
-  } catch (spark_rapids_jni::cast_error& e) {
+  } catch (cudf_spark_jni::cast_error& e) {
     auto const row = [&]() {
       if constexpr (is_signed_type) {
         return 4;
@@ -1476,7 +1476,7 @@ TYPED_TEST(StringToIntegerTests, Ansi)
     EXPECT_EQ(e.get_string_with_error(), first_error_string);
   }
 
-  auto const result = spark_rapids_jni::string_to_integer(
+  auto const result = cudf_spark_jni::string_to_integer(
     data_type{type_to_id<TypeParam>()}, scv, false, true, cudf::get_default_stream());
 
   test::fixed_width_column_wrapper<TypeParam> expected = []() {
@@ -1524,7 +1524,7 @@ TYPED_TEST(StringToIntegerTests, Overflow)
                                                      "18446744073709551616"});
   strings_column_view scv{strings};
 
-  auto result = spark_rapids_jni::string_to_integer(
+  auto result = cudf_spark_jni::string_to_integer(
     data_type{type_to_id<TypeParam>()}, scv, false, true, cudf::get_default_stream());
 
   auto const expected = [&]() {
@@ -1629,11 +1629,11 @@ TYPED_TEST(StringToIntegerTests, Empty)
                                         cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED),
                                         0);
 
-  auto result = spark_rapids_jni::string_to_integer(data_type{type_to_id<TypeParam>()},
-                                                    strings_column_view{empty->view()},
-                                                    false,
-                                                    true,
-                                                    cudf::get_default_stream());
+  auto result = cudf_spark_jni::string_to_integer(data_type{type_to_id<TypeParam>()},
+                                                  strings_column_view{empty->view()},
+                                                  false,
+                                                  true,
+                                                  cudf::get_default_stream());
 
   EXPECT_EQ(result->size(), 0);
   EXPECT_EQ(result->type().id(), type_to_id<TypeParam>());
@@ -1649,7 +1649,7 @@ TYPED_TEST(StringToIntegerTests, NonEmptyNulls)
   auto const scv = strings_column_view{*strings};
   EXPECT_EQ(scv.chars_size(cudf::get_default_stream()), 12);  // make sure it has non-empty null.
 
-  auto const result = spark_rapids_jni::string_to_integer(
+  auto const result = cudf_spark_jni::string_to_integer(
     data_type{type_to_id<TypeParam>()}, scv, false, true, cudf::get_default_stream());
 
   test::fixed_width_column_wrapper<TypeParam> expected({123, 0, 123, 0}, {1, 0, 1, 0});
@@ -1663,7 +1663,7 @@ TEST_F(StringToDecimalTests, Simple)
   strings_column_view scv{strings};
 
   auto const result =
-    spark_rapids_jni::string_to_decimal(1, 0, scv, false, true, cudf::get_default_stream());
+    cudf_spark_jni::string_to_decimal(1, 0, scv, false, true, cudf::get_default_stream());
 
   test::fixed_point_column_wrapper<int32_t> expected({1, 0, -1}, {1, 1, 1}, numeric::scale_type{0});
 
@@ -1676,7 +1676,7 @@ TEST_F(StringToDecimalTests, OverPrecise)
   strings_column_view scv{strings};
 
   auto const result =
-    spark_rapids_jni::string_to_decimal(5, 0, scv, false, true, cudf::get_default_stream());
+    cudf_spark_jni::string_to_decimal(5, 0, scv, false, true, cudf::get_default_stream());
 
   test::fixed_point_column_wrapper<int32_t> expected(
     {0, 0, 0, 0}, {0, 0, 0, 0}, numeric::scale_type{0});
@@ -1690,7 +1690,7 @@ TEST_F(StringToDecimalTests, Rounding)
   strings_column_view scv{strings};
 
   auto const result =
-    spark_rapids_jni::string_to_decimal(5, -4, scv, false, true, cudf::get_default_stream());
+    cudf_spark_jni::string_to_decimal(5, -4, scv, false, true, cudf::get_default_stream());
 
   test::fixed_point_column_wrapper<int32_t> expected(
     {12346, 100000, -12346, -100000}, {1, 0, 1, 0}, numeric::scale_type{-4});
@@ -1705,7 +1705,7 @@ TEST_F(StringToDecimalTests, DecimalValues)
   strings_column_view scv{strings};
 
   auto const result =
-    spark_rapids_jni::string_to_decimal(6, -5, scv, false, true, cudf::get_default_stream());
+    cudf_spark_jni::string_to_decimal(6, -5, scv, false, true, cudf::get_default_stream());
 
   test::fixed_point_column_wrapper<int32_t> expected(
     {123400, 12345, -103400, -123}, {1, 1, 1, 1}, numeric::scale_type{-5});
@@ -1720,7 +1720,7 @@ TEST_F(StringToDecimalTests, ExponentalNotation)
   strings_column_view scv{strings};
 
   auto const result =
-    spark_rapids_jni::string_to_decimal(6, -5, scv, false, true, cudf::get_default_stream());
+    cudf_spark_jni::string_to_decimal(6, -5, scv, false, true, cudf::get_default_stream());
 
   test::fixed_point_column_wrapper<int32_t> expected(
     {12340, 123450, -1034, -12346}, {1, 1, 1, 1}, numeric::scale_type{-5});
@@ -1735,7 +1735,7 @@ TEST_F(StringToDecimalTests, Overflow)
   strings_column_view scv{strings};
 
   auto const result =
-    spark_rapids_jni::string_to_decimal(4, 3, scv, false, true, cudf::get_default_stream());
+    cudf_spark_jni::string_to_decimal(4, 3, scv, false, true, cudf::get_default_stream());
 
   // overflow, all nulls.
   test::fixed_point_column_wrapper<int32_t> expected(
@@ -1752,7 +1752,7 @@ TEST_F(StringToDecimalTests, PositiveScale)
     strings_column_view scv{strings};
 
     auto const result =
-      spark_rapids_jni::string_to_decimal(6, 2, scv, false, true, cudf::get_default_stream());
+      cudf_spark_jni::string_to_decimal(6, 2, scv, false, true, cudf::get_default_stream());
 
     test::fixed_point_column_wrapper<int32_t> expected(
       {1, 1235, -12, -12}, {1, 1, 1, 1}, numeric::scale_type{2});
@@ -1768,7 +1768,7 @@ TEST_F(StringToDecimalTests, PositiveScale)
     strings_column_view scv{strings};
 
     auto const result =
-      spark_rapids_jni::string_to_decimal(8, 3, scv, false, true, cudf::get_default_stream());
+      cudf_spark_jni::string_to_decimal(8, 3, scv, false, true, cudf::get_default_stream());
 
     test::fixed_point_column_wrapper<int32_t> expected(
       {813847, 43470,  548977, 985947, 325680, 0,      957413, 541903, 150051, 663969,
@@ -1787,7 +1787,7 @@ TEST_F(StringToDecimalTests, Edges)
     strings_column_view scv{str};
 
     auto const result =
-      spark_rapids_jni::string_to_decimal(38, -2, scv, false, true, cudf::get_default_stream());
+      cudf_spark_jni::string_to_decimal(38, -2, scv, false, true, cudf::get_default_stream());
     test::fixed_point_column_wrapper<__int128_t> expected(
       {(static_cast<__int128_t>(123456789012345678ull) * 1000000000000000ull +
         static_cast<__int128_t>(901234567890123ull)) *
@@ -1803,7 +1803,7 @@ TEST_F(StringToDecimalTests, Edges)
     strings_column_view scv{str};
 
     auto const result =
-      spark_rapids_jni::string_to_decimal(15, -1, scv, false, true, cudf::get_default_stream());
+      cudf_spark_jni::string_to_decimal(15, -1, scv, false, true, cudf::get_default_stream());
     test::fixed_point_column_wrapper<int64_t> expected({0}, {1}, numeric::scale_type{-1});
 
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
@@ -1814,7 +1814,7 @@ TEST_F(StringToDecimalTests, Edges)
     strings_column_view scv{str};
 
     auto const result =
-      spark_rapids_jni::string_to_decimal(15, -1, scv, false, true, cudf::get_default_stream());
+      cudf_spark_jni::string_to_decimal(15, -1, scv, false, true, cudf::get_default_stream());
     test::fixed_point_column_wrapper<int64_t> expected({1}, {1}, numeric::scale_type{-1});
 
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
@@ -1825,7 +1825,7 @@ TEST_F(StringToDecimalTests, Edges)
     strings_column_view scv{str};
 
     auto const result =
-      spark_rapids_jni::string_to_decimal(15, -1, scv, false, true, cudf::get_default_stream());
+      cudf_spark_jni::string_to_decimal(15, -1, scv, false, true, cudf::get_default_stream());
     test::fixed_point_column_wrapper<int64_t> expected({0}, {0}, numeric::scale_type{-1});
 
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
@@ -1836,7 +1836,7 @@ TEST_F(StringToDecimalTests, Edges)
     strings_column_view scv{str};
 
     auto const result =
-      spark_rapids_jni::string_to_decimal(16, -1, scv, false, true, cudf::get_default_stream());
+      cudf_spark_jni::string_to_decimal(16, -1, scv, false, true, cudf::get_default_stream());
     test::fixed_point_column_wrapper<int64_t> expected(
       {-1'000'000'000'000'000}, {1}, numeric::scale_type{-1});
 
@@ -1848,7 +1848,7 @@ TEST_F(StringToDecimalTests, Edges)
     strings_column_view scv{str};
 
     auto const result =
-      spark_rapids_jni::string_to_decimal(15, -1, scv, false, true, cudf::get_default_stream());
+      cudf_spark_jni::string_to_decimal(15, -1, scv, false, true, cudf::get_default_stream());
     test::fixed_point_column_wrapper<int64_t> expected({8575859000}, {1}, numeric::scale_type{-1});
 
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
@@ -1859,7 +1859,7 @@ TEST_F(StringToDecimalTests, Edges)
     strings_column_view scv{str};
 
     auto const result =
-      spark_rapids_jni::string_to_decimal(3, -1, scv, false, true, cudf::get_default_stream());
+      cudf_spark_jni::string_to_decimal(3, -1, scv, false, true, cudf::get_default_stream());
     test::fixed_point_column_wrapper<int32_t> expected({100}, {1}, numeric::scale_type{-1});
 
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
@@ -1870,7 +1870,7 @@ TEST_F(StringToDecimalTests, Edges)
     strings_column_view scv{str};
 
     auto const result =
-      spark_rapids_jni::string_to_decimal(9, -8, scv, false, true, cudf::get_default_stream());
+      cudf_spark_jni::string_to_decimal(9, -8, scv, false, true, cudf::get_default_stream());
     test::fixed_point_column_wrapper<int32_t> expected({171428573}, {1}, numeric::scale_type{-8});
 
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
@@ -1881,13 +1881,13 @@ TEST_F(StringToDecimalTests, Edges)
     strings_column_view scv{str};
 
     auto const result =
-      spark_rapids_jni::string_to_decimal(9, -8, scv, false, true, cudf::get_default_stream());
+      cudf_spark_jni::string_to_decimal(9, -8, scv, false, true, cudf::get_default_stream());
     test::fixed_point_column_wrapper<int32_t> expected({171428573}, {1}, numeric::scale_type{-8});
 
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
 
     auto const fail_result =
-      spark_rapids_jni::string_to_decimal(9, -9, scv, false, true, cudf::get_default_stream());
+      cudf_spark_jni::string_to_decimal(9, -9, scv, false, true, cudf::get_default_stream());
     test::fixed_point_column_wrapper<int32_t> null_col({0}, {0}, numeric::scale_type{-9});
 
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(fail_result->view(), null_col);
@@ -1898,7 +1898,7 @@ TEST_F(StringToDecimalTests, Edges)
     strings_column_view scv{str};
 
     auto const result =
-      spark_rapids_jni::string_to_decimal(9, -8, scv, false, true, cudf::get_default_stream());
+      cudf_spark_jni::string_to_decimal(9, -8, scv, false, true, cudf::get_default_stream());
     test::fixed_point_column_wrapper<int32_t> expected({0}, {0}, numeric::scale_type{-8});
 
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
@@ -1909,7 +1909,7 @@ TEST_F(StringToDecimalTests, Edges)
     strings_column_view scv{str};
 
     auto const result =
-      spark_rapids_jni::string_to_decimal(6, -6, scv, false, true, cudf::get_default_stream());
+      cudf_spark_jni::string_to_decimal(6, -6, scv, false, true, cudf::get_default_stream());
     test::fixed_point_column_wrapper<int32_t> expected({123457}, {1}, numeric::scale_type{-6});
 
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
@@ -1920,7 +1920,7 @@ TEST_F(StringToDecimalTests, Edges)
     strings_column_view scv{str};
 
     auto const result =
-      spark_rapids_jni::string_to_decimal(6, -6, scv, false, true, cudf::get_default_stream());
+      cudf_spark_jni::string_to_decimal(6, -6, scv, false, true, cudf::get_default_stream());
     test::fixed_point_column_wrapper<int32_t> expected({0}, {0}, numeric::scale_type{-6});
 
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
@@ -1931,7 +1931,7 @@ TEST_F(StringToDecimalTests, Edges)
     strings_column_view scv{str};
 
     auto const result =
-      spark_rapids_jni::string_to_decimal(6, 0, scv, false, true, cudf::get_default_stream());
+      cudf_spark_jni::string_to_decimal(6, 0, scv, false, true, cudf::get_default_stream());
     test::fixed_point_column_wrapper<int32_t> expected(
       {0, 0, 0, 0}, {0, 0, 0, 1}, numeric::scale_type{0});
 
@@ -1942,7 +1942,7 @@ TEST_F(StringToDecimalTests, Edges)
     strings_column_view scv{str};
 
     auto const result =
-      spark_rapids_jni::string_to_decimal(8, 3, scv, false, true, cudf::get_default_stream());
+      cudf_spark_jni::string_to_decimal(8, 3, scv, false, true, cudf::get_default_stream());
     test::fixed_point_column_wrapper<int32_t> expected({1234568}, {1}, numeric::scale_type{3});
 
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
@@ -1952,7 +1952,7 @@ TEST_F(StringToDecimalTests, Edges)
     strings_column_view scv{str};
 
     auto const result =
-      spark_rapids_jni::string_to_decimal(4, 6, scv, false, true, cudf::get_default_stream());
+      cudf_spark_jni::string_to_decimal(4, 6, scv, false, true, cudf::get_default_stream());
     test::fixed_point_column_wrapper<int32_t> expected(
       {4347, 4348}, {1, 1}, numeric::scale_type{6});
 
@@ -1968,7 +1968,7 @@ TEST_F(StringToDecimalTests, Empty)
                                         cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED),
                                         0);
 
-  auto const result = spark_rapids_jni::string_to_decimal(
+  auto const result = cudf_spark_jni::string_to_decimal(
     8, 2, strings_column_view{empty->view()}, false, true, cudf::get_default_stream());
 
   EXPECT_EQ(result->size(), 0);
@@ -1985,11 +1985,11 @@ TEST_F(StringToDecimalTests, MismatchedJsonQuoteCountsThrows)
   auto long_quote_counts  = rmm::device_uvector<int8_t>(3, stream);
 
   EXPECT_THROW(
-    static_cast<void>(spark_rapids_jni::string_to_decimal(
+    static_cast<void>(cudf_spark_jni::string_to_decimal(
       1, 0, scv, false, false, cudf::device_span<int8_t const>{short_quote_counts}, stream)),
     cudf::logic_error);
   EXPECT_THROW(
-    static_cast<void>(spark_rapids_jni::string_to_decimal(
+    static_cast<void>(cudf_spark_jni::string_to_decimal(
       1, 0, scv, false, false, cudf::device_span<int8_t const>{long_quote_counts}, stream)),
     cudf::logic_error);
 }
@@ -1999,7 +1999,7 @@ TEST_F(StringToDecimalTests, ExtremeExponentCarryDoesNotOverflowPosition)
   auto const stream  = cudf::get_default_stream();
   auto const strings = test::strings_column_wrapper{"9.9e2147483646"};
   auto const result =
-    spark_rapids_jni::string_to_decimal(1, 0, strings_column_view{strings}, false, false, stream);
+    cudf_spark_jni::string_to_decimal(1, 0, strings_column_view{strings}, false, false, stream);
   auto const expected = test::fixed_point_column_wrapper<int32_t>({0}, {0}, numeric::scale_type{0});
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
 }
@@ -2009,7 +2009,7 @@ TEST_F(StringToDecimalTests, ZeroAtExtremeExponentMatchesSpark)
   auto const stream  = cudf::get_default_stream();
   auto const strings = test::strings_column_wrapper{"0e2147483647", "0e2147483646"};
   auto const result =
-    spark_rapids_jni::string_to_decimal(1, 0, strings_column_view{strings}, false, false, stream);
+    cudf_spark_jni::string_to_decimal(1, 0, strings_column_view{strings}, false, false, stream);
   auto const expected =
     test::fixed_point_column_wrapper<int32_t>({0, 0}, {1, 1}, numeric::scale_type{0});
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
@@ -2020,7 +2020,7 @@ TEST_F(StringToDecimalTests, DigitlessMantissaIsInvalid)
   auto const stream  = cudf::get_default_stream();
   auto const strings = test::strings_column_wrapper{".", "e", "E2"};
   auto const result =
-    spark_rapids_jni::string_to_decimal(1, 0, strings_column_view{strings}, false, false, stream);
+    cudf_spark_jni::string_to_decimal(1, 0, strings_column_view{strings}, false, false, stream);
   auto const expected =
     test::fixed_point_column_wrapper<int32_t>({0, 0, 0}, {0, 0, 0}, numeric::scale_type{0});
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
@@ -2033,7 +2033,7 @@ TEST_F(StringToDecimalTests, SlicedInput)
     test::strings_column_wrapper{"outside-before", "0e2147483647", "7", "outside-after"};
   auto const sliced = cudf::slice(strings, {1, 3})[0];
   auto const result =
-    spark_rapids_jni::string_to_decimal(1, 0, strings_column_view{sliced}, false, false, stream);
+    cudf_spark_jni::string_to_decimal(1, 0, strings_column_view{sliced}, false, false, stream);
   auto const expected =
     test::fixed_point_column_wrapper<int32_t>({0, 7}, {1, 1}, numeric::scale_type{0});
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
@@ -2055,7 +2055,7 @@ TEST_F(StringToDecimalTests, JsonZeroExponent)
   cudf::column_view const quote_counts_view = quote_counts;
   auto const quote_counts_span              = cudf::device_span<int8_t const>{
     quote_counts_view.data<int8_t>(), static_cast<std::size_t>(quote_counts_view.size())};
-  auto const result = spark_rapids_jni::string_to_decimal(
+  auto const result = cudf_spark_jni::string_to_decimal(
     1, 0, strings_column_view{strings}, false, false, quote_counts_span, stream);
   auto const expected = test::fixed_point_column_wrapper<int32_t>(
     {0, 0, 0, 0, 0, 0, 0, 0}, {1, 1, 1, 0, 1, 0, 0, 0}, numeric::scale_type{0});
@@ -2074,7 +2074,7 @@ TEST_F(StringToDecimalTests, NonEmptyNulls)
   EXPECT_EQ(scv.chars_size(cudf::get_default_stream()), 28);  // make sure it has non-empty null.
 
   auto const result =
-    spark_rapids_jni::string_to_decimal(6, -5, scv, false, true, cudf::get_default_stream());
+    cudf_spark_jni::string_to_decimal(6, -5, scv, false, true, cudf::get_default_stream());
 
   test::fixed_point_column_wrapper<int32_t> expected(
     {123456, 0, 123456, 0}, {1, 0, 1, 0}, numeric::scale_type{-5});
@@ -2110,7 +2110,7 @@ TYPED_TEST(StringToFloatTests, Simple)
     cudf::test::detail::make_null_mask(valid_iter, valid_iter + expected->size());
   expected->set_null_mask(std::move(null_mask), null_count);
 
-  auto const result = spark_rapids_jni::string_to_float(
+  auto const result = cudf_spark_jni::string_to_float(
     data_type{type_to_id<TypeParam>()}, strings_column_view{in}, false, cudf::get_default_stream());
 
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected->view());
@@ -2122,7 +2122,7 @@ TYPED_TEST(StringToFloatTests, SlicedInput)
     test::strings_column_wrapper{"outside-before", "1.5", "-2.25", "outside-after"};
   auto const sliced         = cudf::slice(strings, {1, 3})[0];
   auto const sliced_strings = strings_column_view{sliced};
-  auto const result         = spark_rapids_jni::string_to_float(
+  auto const result         = cudf_spark_jni::string_to_float(
     data_type{type_to_id<TypeParam>()}, sliced_strings, false, cudf::get_default_stream());
   auto const expected = test::fixed_width_column_wrapper<TypeParam>(
     {static_cast<TypeParam>(1.5), static_cast<TypeParam>(-2.25)}, {1, 1});
@@ -2164,7 +2164,7 @@ TYPED_TEST(StringToFloatTests, DecimalPointAfterTruncatedDigitsAcrossBatches)
     }
   }();
 
-  auto const result = spark_rapids_jni::string_to_float(
+  auto const result = cudf_spark_jni::string_to_float(
     data_type{type_to_id<TypeParam>()}, strings_column_view{in}, false, cudf::get_default_stream());
 
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(result->view(), expected);
@@ -2182,7 +2182,7 @@ TYPED_TEST(StringToFloatTests, InfNaN)
     cudf::test::detail::make_null_mask(valid_iter, valid_iter + expected->size());
   expected->set_null_mask(std::move(null_mask), null_count);
 
-  auto const result = spark_rapids_jni::string_to_float(
+  auto const result = cudf_spark_jni::string_to_float(
     data_type{type_to_id<TypeParam>()}, strings_column_view{in}, false, cudf::get_default_stream());
 
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected->view());
@@ -2200,7 +2200,7 @@ TYPED_TEST(StringToFloatTests, InvalidValues)
     cudf::test::detail::make_null_mask(valid_iter, valid_iter + expected->size());
   expected->set_null_mask(std::move(null_mask), null_count);
 
-  auto const result = spark_rapids_jni::string_to_float(
+  auto const result = cudf_spark_jni::string_to_float(
     data_type{type_to_id<TypeParam>()}, strings_column_view{in}, false, cudf::get_default_stream());
 
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected->view());
@@ -2212,12 +2212,12 @@ TYPED_TEST(StringToFloatTests, ANSIInvalids)
 
   for (auto& col : in) {
     try {
-      auto const result = spark_rapids_jni::string_to_float(data_type{type_to_id<TypeParam>()},
-                                                            strings_column_view{col},
-                                                            true,
-                                                            cudf::get_default_stream());
+      auto const result = cudf_spark_jni::string_to_float(data_type{type_to_id<TypeParam>()},
+                                                          strings_column_view{col},
+                                                          true,
+                                                          cudf::get_default_stream());
       CUDF_EXPECTS(false, "expected exception!");
-    } catch (spark_rapids_jni::cast_error& e) {
+    } catch (cudf_spark_jni::cast_error& e) {
       EXPECT_EQ(e.get_row_number(), 0);
     }
   }
@@ -2273,7 +2273,7 @@ TYPED_TEST(StringToFloatTests, TrickyValues)
      static_cast<TypeParam>(18446744073709551609.0)},
     {1, 1, 0, 1, 1, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1});
 
-  auto const result = spark_rapids_jni::string_to_float(
+  auto const result = cudf_spark_jni::string_to_float(
     data_type{type_to_id<TypeParam>()}, strings_column_view{in}, false, cudf::get_default_stream());
 
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
@@ -2287,10 +2287,10 @@ TYPED_TEST(StringToFloatTests, Empty)
                                         cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED),
                                         0);
 
-  auto const result = spark_rapids_jni::string_to_float(data_type{type_to_id<TypeParam>()},
-                                                        strings_column_view{empty->view()},
-                                                        false,
-                                                        cudf::get_default_stream());
+  auto const result = cudf_spark_jni::string_to_float(data_type{type_to_id<TypeParam>()},
+                                                      strings_column_view{empty->view()},
+                                                      false,
+                                                      cudf::get_default_stream());
 
   EXPECT_EQ(result->size(), 0);
 }
@@ -2305,7 +2305,7 @@ TYPED_TEST(StringToFloatTests, NonEmptyNulls)
   auto const scv = strings_column_view{*strings};
   EXPECT_EQ(scv.chars_size(cudf::get_default_stream()), 16);  // make sure it has non-empty null.
 
-  auto const result = spark_rapids_jni::string_to_float(
+  auto const result = cudf_spark_jni::string_to_float(
     data_type{type_to_id<TypeParam>()}, scv, false, cudf::get_default_stream());
 
   test::fixed_width_column_wrapper<TypeParam> expected({1.23, 0.0, 1.23, 0.0}, {1, 0, 1, 0});
@@ -2323,12 +2323,12 @@ TYPED_TEST(StringToFloatTests, ANSIMultiRowWarpPositions)
     }
     auto const in = cudf::test::strings_column_wrapper{rows.begin(), rows.end()};
     try {
-      auto const result = spark_rapids_jni::string_to_float(data_type{type_to_id<TypeParam>()},
-                                                            strings_column_view{in},
-                                                            true,
-                                                            cudf::get_default_stream());
+      auto const result = cudf_spark_jni::string_to_float(data_type{type_to_id<TypeParam>()},
+                                                          strings_column_view{in},
+                                                          true,
+                                                          cudf::get_default_stream());
       FAIL() << "expected cast_error at row " << bad_row;
-    } catch (spark_rapids_jni::cast_error const& e) {
+    } catch (cudf_spark_jni::cast_error const& e) {
       EXPECT_EQ(e.get_row_number(), bad_row);
       EXPECT_EQ(e.get_string_with_error(), std::format("bad_{}", bad_row));
     }
@@ -2344,12 +2344,12 @@ TYPED_TEST(StringToFloatTests, ANSIMultiRowWarpPositions)
   auto const multi_in =
     cudf::test::strings_column_wrapper{multi_bad.begin(), multi_bad.end(), multi_valid.begin()};
   try {
-    auto const result = spark_rapids_jni::string_to_float(data_type{type_to_id<TypeParam>()},
-                                                          strings_column_view{multi_in},
-                                                          true,
-                                                          cudf::get_default_stream());
+    auto const result = cudf_spark_jni::string_to_float(data_type{type_to_id<TypeParam>()},
+                                                        strings_column_view{multi_in},
+                                                        true,
+                                                        cudf::get_default_stream());
     FAIL() << "expected cast_error at earliest failing row";
-  } catch (spark_rapids_jni::cast_error const& e) {
+  } catch (cudf_spark_jni::cast_error const& e) {
     EXPECT_EQ(e.get_row_number(), 1);
     EXPECT_EQ(e.get_string_with_error(), "bad_1");
   }
@@ -2358,12 +2358,12 @@ TYPED_TEST(StringToFloatTests, ANSIMultiRowWarpPositions)
     test::strings_column_wrapper{"outside_bad", "1.0", "bad_slice", "2.0", "outside_after"};
   auto const sliced = cudf::slice(full, {1, 4})[0];
   try {
-    auto const result = spark_rapids_jni::string_to_float(data_type{type_to_id<TypeParam>()},
-                                                          strings_column_view{sliced},
-                                                          true,
-                                                          cudf::get_default_stream());
+    auto const result = cudf_spark_jni::string_to_float(data_type{type_to_id<TypeParam>()},
+                                                        strings_column_view{sliced},
+                                                        true,
+                                                        cudf::get_default_stream());
     FAIL() << "expected cast_error on sliced input";
-  } catch (spark_rapids_jni::cast_error const& e) {
+  } catch (cudf_spark_jni::cast_error const& e) {
     EXPECT_EQ(e.get_row_number(), 1);
     EXPECT_EQ(e.get_string_with_error(), "bad_slice");
   }

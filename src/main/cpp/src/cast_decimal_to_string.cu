@@ -44,7 +44,7 @@
 
 using namespace cudf;
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace detail {
 namespace {
@@ -228,4 +228,4 @@ std::unique_ptr<column> decimal_to_non_ansi_string(column_view const& input,
   return detail::decimal_to_non_ansi_string(input, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

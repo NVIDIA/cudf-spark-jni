@@ -46,7 +46,7 @@
 #include <stdexcept>
 #include <type_traits>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 
@@ -634,4 +634,4 @@ std::unique_ptr<cudf::column> percentile_from_histogram(cudf::column_view const&
   return std::move(percentiles);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

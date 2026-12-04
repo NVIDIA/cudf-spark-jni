@@ -18,7 +18,7 @@
 
 #include <cudf/types.hpp>
 
-namespace spark_rapids_jni::util {
+namespace cudf_spark_jni::util {
 
 // Copied from cuDF strings/detail/utf8.hpp to avoid depending on its internal API.
 
@@ -113,4 +113,4 @@ CUDF_HOST_DEVICE constexpr uint32_t utf8_to_codepoint(cudf::char_utf8 utf8_char)
   return unchr;
 }
 
-}  // namespace spark_rapids_jni::util
+}  // namespace cudf_spark_jni::util

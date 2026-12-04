@@ -46,7 +46,7 @@ std::unique_ptr<cudf::table> reshape_table(cudf::table_view const& tbl,
   return cudf::concatenate(remapped);
 }
 
-spark_rapids_jni::shuffle_split_result reshape_partitions(
+cudf_spark_jni::shuffle_split_result reshape_partitions(
   cudf::device_span<uint8_t const> partitions,
   cudf::device_span<size_t const> partition_offsets,
   std::vector<int> const& remaps,
@@ -60,7 +60,7 @@ spark_rapids_jni::shuffle_split_result reshape_partitions(
   auto d_remaps = cudf::detail::make_device_uvector_async(remaps, stream, temp_mr);
   rmm::device_uvector<size_t> remapped_offsets(partition_offsets.size(), stream, mr);
   auto const num_partitions = partition_offsets.size() - 1;
-  auto remapped_size_iter   = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto remapped_size_iter   = cudf_spark_jni::util::make_counting_transform_iterator(
     0,
     cuda::proclaim_return_type<size_t>([partition_offsets = partition_offsets.begin(),
                                         remaps            = d_remaps.begin(),
@@ -75,7 +75,7 @@ spark_rapids_jni::shuffle_split_result reshape_partitions(
 
   // swizzle the data
   rmm::device_buffer remapped_partitions(partitions.size(), stream, mr);
-  auto input_iter = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto input_iter = cudf_spark_jni::util::make_counting_transform_iterator(
     0,
     cuda::proclaim_return_type<void*>([partitions        = partitions.data(),
                                        partition_offsets = partition_offsets.begin(),
@@ -83,14 +83,14 @@ spark_rapids_jni::shuffle_split_result reshape_partitions(
       return reinterpret_cast<void*>(const_cast<uint8_t*>(partitions) +
                                      partition_offsets[remaps[i]]);
     }));
-  auto size_iter = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto size_iter = cudf_spark_jni::util::make_counting_transform_iterator(
     0,
     cuda::proclaim_return_type<size_t>([partition_offsets = partition_offsets.begin(),
                                         remaps            = d_remaps.begin()] __device__(size_t i) {
       auto const ri = remaps[i];
       return partition_offsets[ri + 1] - partition_offsets[ri];
     }));
-  auto output_iter = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto output_iter = cudf_spark_jni::util::make_counting_transform_iterator(
     0,
     cuda::proclaim_return_type<void*>(
       [remapped_partitions = remapped_partitions.data(),
@@ -117,7 +117,7 @@ spark_rapids_jni::shuffle_split_result reshape_partitions(
 }
 
 // Helper function to create a table_view from shuffle_assemble_result
-cudf::table_view make_table_view(spark_rapids_jni::shuffle_assemble_result const& result)
+cudf::table_view make_table_view(cudf_spark_jni::shuffle_assemble_result const& result)
 {
   std::vector<cudf::column_view> column_views;
   column_views.reserve(result.column_views.size());
@@ -131,7 +131,7 @@ auto run_split(cudf::table_view const& tbl,
                std::vector<cudf::size_type> const& splits,
                std::vector<cudf::size_type> const& remaps = {})
 {
-  auto [split_data, split_metadata] = spark_rapids_jni::shuffle_split(
+  auto [split_data, split_metadata] = cudf_spark_jni::shuffle_split(
     tbl, splits, cudf::get_default_stream(), rmm::mr::get_current_device_resource_ref());
 
   // maybe reshape the results
@@ -146,7 +146,7 @@ auto run_split(cudf::table_view const& tbl,
       cudf::get_default_stream(),
       rmm::mr::get_current_device_resource_ref());
 
-    auto result = spark_rapids_jni::shuffle_assemble(
+    auto result = cudf_spark_jni::shuffle_assemble(
       split_metadata,
       {static_cast<uint8_t*>(reshaped_data.partitions->data()), reshaped_data.partitions->size()},
       reshaped_data.offsets,
@@ -158,7 +158,7 @@ auto run_split(cudf::table_view const& tbl,
     return result;
   }
 
-  auto result = spark_rapids_jni::shuffle_assemble(
+  auto result = cudf_spark_jni::shuffle_assemble(
     split_metadata,
     {static_cast<uint8_t*>(split_data.partitions->data()), split_data.partitions->size()},
     split_data.offsets,
@@ -355,7 +355,7 @@ TEST_F(ShuffleSplitTests, Nulls)
 {
   cudf::size_type const num_rows = 10000;
   auto iter                      = thrust::make_counting_iterator(0);
-  auto validity                  = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto validity                  = cudf_spark_jni::util::make_counting_transform_iterator(
     0, [](cudf::size_type i) { return i % 3; });
 
   cudf::test::fixed_width_column_wrapper<int> col(iter, iter + num_rows, validity);
@@ -746,7 +746,7 @@ TEST_F(ShuffleSplitTests, LargeBatchSimple)
   constexpr size_t rows_per_column = 32 * 1024 * 1024;
 
   srand(31337);
-  auto validity_iter = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto validity_iter = cudf_spark_jni::util::make_counting_transform_iterator(
     0, [](int i) { return rand() % 2 == 0; });
   auto iter = thrust::make_counting_iterator(0);
 
@@ -784,7 +784,7 @@ TEST_F(ShuffleSplitTests, FixedPoint)
     vals2.begin(), vals2.end(), no_nulls(), numeric::scale_type{-6});
 
   srand(31337);
-  auto validity_iter = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto validity_iter = cudf_spark_jni::util::make_counting_transform_iterator(
     0, [](int i) { return rand() % 2 == 0; });
   cudf::test::fixed_point_column_wrapper<numeric::decimal32::rep> col3(
     vals0.begin(), vals0.end(), validity_iter, numeric::scale_type{5});
@@ -885,9 +885,9 @@ TEST_F(ShuffleSplitTests, MixedValidity)
                    "Invalid set of splits and has_nulls vectors");
 
       auto value_iter =
-        spark_rapids_jni::util::make_counting_transform_iterator(0, [](int i) { return i; });
+        cudf_spark_jni::util::make_counting_transform_iterator(0, [](int i) { return i; });
       auto valid_iter =
-        spark_rapids_jni::util::make_counting_transform_iterator(0, [](int i) { return i % 2; });
+        cudf_spark_jni::util::make_counting_transform_iterator(0, [](int i) { return i % 2; });
       cudf::test::fixed_width_column_wrapper<int> base(value_iter, value_iter + num_rows);
 
       // make the column with a specified series of nullable partitions. all other partitions will
@@ -911,11 +911,11 @@ TEST_F(ShuffleSplitTests, MixedValidity)
       cudf::table_view expected_t{{static_cast<cudf::column_view>(*expected)}};
 
       // make the concatenated shuffle_split partitions
-      std::vector<spark_rapids_jni::shuffle_split_output> shuf;
+      std::vector<cudf_spark_jni::shuffle_split_output> shuf;
       size_t total_size = 0;
       for (size_t idx = 0; idx < partition_views.size(); idx++) {
-        shuf.push_back(spark_rapids_jni::shuffle_split(
-          cudf::table_view{{partition_views[idx]}}, {}, stream, mr));
+        shuf.push_back(
+          cudf_spark_jni::shuffle_split(cudf::table_view{{partition_views[idx]}}, {}, stream, mr));
         total_size += shuf.back().result.partitions->size();
       }
       rmm::device_uvector<uint8_t> full{total_size, stream, mr};
@@ -936,9 +936,9 @@ TEST_F(ShuffleSplitTests, MixedValidity)
                  sizeof(size_t) * h_full_offsets.size(),
                  cudaMemcpyDefault);
 
-      spark_rapids_jni::shuffle_split_metadata md;
+      cudf_spark_jni::shuffle_split_metadata md;
       md.col_info.push_back({cudf::type_id::INT32, 0});
-      auto result = spark_rapids_jni::shuffle_assemble(md, full, full_offsets, stream, mr);
+      auto result = cudf_spark_jni::shuffle_assemble(md, full, full_offsets, stream, mr);
       CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected_t.column(0), *(result.column_views[0]));
     };
 

@@ -14,9 +14,9 @@
  * limitations under the License.
  */
 
+#include "cudf_spark_jni_version.h"
 #include "profiler_generated.h"
 #include "profiler_serializer.hpp"
-#include "spark_rapids_jni_version.h"
 
 #include <cupti.h>
 #include <jni.h>
@@ -54,7 +54,7 @@
 
 #define CATCH_STD(env, ret_val) CATCH_STD_CLASS(env, "java/lang/RuntimeException", ret_val)
 
-namespace spark_rapids_jni::profiler {
+namespace cudf_spark_jni::profiler {
 
 namespace {
 
@@ -423,11 +423,11 @@ void update_activity_enable(bool enable)
 
 }  // anonymous namespace
 
-}  // namespace spark_rapids_jni::profiler
+}  // namespace cudf_spark_jni::profiler
 
 extern "C" {
 
-using namespace spark_rapids_jni::profiler;
+using namespace cudf_spark_jni::profiler;
 
 JNIEXPORT void JNICALL
 Java_com_nvidia_spark_rapids_jni_Profiler_nativeInit(JNIEnv* env,

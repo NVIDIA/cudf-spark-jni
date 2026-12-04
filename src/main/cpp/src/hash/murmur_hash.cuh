@@ -25,7 +25,7 @@
 #include <cuda/std/array>
 #include <cuda/std/bit>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 using murmur_hash_value_type = int32_t;
 
@@ -88,10 +88,10 @@ struct MurmurHash3_32 {
       // casting byte-to-int, but C++ does not.
       uint32_t k1 = static_cast<uint32_t>(cuda::std::to_integer<int8_t>(data[i]));
       k1 *= c1;
-      k1 = spark_rapids_jni::rotate_bits_left(k1, rot_c1);
+      k1 = cudf_spark_jni::rotate_bits_left(k1, rot_c1);
       k1 *= c2;
       h ^= k1;
-      h = spark_rapids_jni::rotate_bits_left(h, rot_c2);
+      h = cudf_spark_jni::rotate_bits_left(h, rot_c2);
       h = h * 5 + c3;
     }
     return h;
@@ -108,10 +108,10 @@ struct MurmurHash3_32 {
     for (cudf::size_type i = 0; i < nblocks; i++) {
       uint32_t k1 = getblock32(data, i * BLOCK_SIZE);
       k1 *= c1;
-      k1 = spark_rapids_jni::rotate_bits_left(k1, rot_c1);
+      k1 = cudf_spark_jni::rotate_bits_left(k1, rot_c1);
       k1 *= c2;
       h ^= k1;
-      h = spark_rapids_jni::rotate_bits_left(h, rot_c2);
+      h = cudf_spark_jni::rotate_bits_left(h, rot_c2);
       h = h * 5 + c3;
     }
 
@@ -170,13 +170,13 @@ murmur_hash_value_type __device__ inline MurmurHash3_32<uint16_t>::operator()(
 template <>
 murmur_hash_value_type __device__ inline MurmurHash3_32<float>::operator()(float const& key) const
 {
-  return compute<float>(spark_rapids_jni::normalize_nans(key));
+  return compute<float>(cudf_spark_jni::normalize_nans(key));
 }
 
 template <>
 murmur_hash_value_type __device__ inline MurmurHash3_32<double>::operator()(double const& key) const
 {
-  return compute<double>(spark_rapids_jni::normalize_nans(key));
+  return compute<double>(cudf_spark_jni::normalize_nans(key));
 }
 
 template <>
@@ -210,4 +210,4 @@ murmur_hash_value_type __device__ inline MurmurHash3_32<numeric::decimal128>::op
   return compute_bytes(java_d.bytes.data(), java_d.length);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

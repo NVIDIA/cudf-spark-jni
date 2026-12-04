@@ -33,7 +33,7 @@
 #include <thrust/iterator/counting_iterator.h>
 #include <thrust/tabulate.h>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 
@@ -114,14 +114,14 @@ hive_hash_value_t __device__ inline hive_hash_function<int64_t>::operator()(
 template <>
 hive_hash_value_t __device__ inline hive_hash_function<float>::operator()(float const& key) const
 {
-  auto const normalized = spark_rapids_jni::normalize_nans(key);
+  auto const normalized = cudf_spark_jni::normalize_nans(key);
   return compute_int(cuda::std::bit_cast<int32_t>(normalized));
 }
 
 template <>
 hive_hash_value_t __device__ inline hive_hash_function<double>::operator()(double const& key) const
 {
-  auto const normalized = spark_rapids_jni::normalize_nans(key);
+  auto const normalized = cudf_spark_jni::normalize_nans(key);
   return compute_long(cuda::std::bit_cast<int64_t>(normalized));
 }
 
@@ -501,4 +501,4 @@ std::unique_ptr<cudf::column> hive_hash(cudf::table_view const& input,
   return output;
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

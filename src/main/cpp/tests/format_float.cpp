@@ -50,7 +50,7 @@ TEST_F(FormatFloatTests, FormatFloats32)
                                                            "123,456,790,000.00000",
                                                            "-0.00000"};
 
-  auto results = spark_rapids_jni::format_float(floats, 5, cudf::get_default_stream());
+  auto results = cudf_spark_jni::format_float(floats, 5, cudf::get_default_stream());
 
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*results, expected, verbosity);
 }
@@ -86,7 +86,7 @@ TEST_F(FormatFloatTests, FormatFloats64)
                                                            "11,234,000,000.00000",
                                                            "-0.00000"};
 
-  auto results = spark_rapids_jni::format_float(floats, 5, cudf::get_default_stream());
+  auto results = cudf_spark_jni::format_float(floats, 5, cudf::get_default_stream());
 
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*results, expected, verbosity);
 }

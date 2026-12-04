@@ -53,8 +53,8 @@
 
 namespace {
 
-namespace protobuf        = spark_rapids_jni::protobuf;
-namespace protobuf_detail = spark_rapids_jni::protobuf::detail;
+namespace protobuf        = cudf_spark_jni::protobuf;
+namespace protobuf_detail = cudf_spark_jni::protobuf::detail;
 
 int sample_count_around_average(int average, std::mt19937& rng)
 {

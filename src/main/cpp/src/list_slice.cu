@@ -35,7 +35,7 @@
 
 using namespace cudf;
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace detail {
 
@@ -396,4 +396,4 @@ std::unique_ptr<cudf::column> list_slice(lists_column_view const& input,
   return detail::list_slice(input, start, length, check_start_length, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

@@ -44,7 +44,7 @@
 #include <memory>
 #include <optional>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 using namespace cudf;
 
@@ -1075,4 +1075,4 @@ std::unique_ptr<column> parse_uri_to_path(strings_column_view const& input,
   if (ansi_mode) { detail::validate_input_uris(input, stream); }
   return detail::parse_uri(input, detail::URI_chunks::PATH, std::nullopt, stream, mr);
 }
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

@@ -23,7 +23,7 @@
 #include <cuda/std/limits>
 #include <cuda/std/type_traits>
 
-namespace spark_rapids_jni::ftos_converter {
+namespace cudf_spark_jni::ftos_converter {
 
 namespace {
 
@@ -1515,4 +1515,4 @@ __device__ inline int double_normalization(double value, char* output)
   }
 }
 
-}  // namespace spark_rapids_jni::ftos_converter
+}  // namespace cudf_spark_jni::ftos_converter

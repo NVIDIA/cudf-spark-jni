@@ -36,7 +36,7 @@
 
 using namespace cudf;
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace detail {
 
@@ -161,4 +161,4 @@ std::unique_ptr<column> substring_index(strings_column_view const& strings,
                                  cudf::get_default_stream(),
                                  mr);
 }
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

@@ -55,7 +55,7 @@
 #include <thrust/transform.h>
 #include <thrust/uninitialized_fill.h>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 using namespace cudf::io::json;
 
@@ -1386,4 +1386,4 @@ std::unique_ptr<cudf::column> from_json_to_raw_map_array_values(
   return result;
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

@@ -16,7 +16,7 @@
 
 #include "common/gjo_input_cache.hpp"
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 namespace bench {
 
 std::unordered_map<input_cache_key, std::unique_ptr<cudf::column>>& input_cache()
@@ -29,4 +29,4 @@ std::unordered_map<input_cache_key, std::unique_ptr<cudf::column>>& input_cache(
 }
 
 }  // namespace bench
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

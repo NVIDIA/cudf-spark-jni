@@ -16,7 +16,7 @@
 
 #pragma once
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 extern char const Version[];
 

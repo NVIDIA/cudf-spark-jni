@@ -16,15 +16,15 @@
 
 #include "profiler_serializer.hpp"
 
+#include "cudf_spark_jni_version.h"
 #include "profiler_debug.hpp"
 #include "profiler_generated.h"
-#include "spark_rapids_jni_version.h"
 
 #include <cupti.h>
 
 #include <iostream>
 
-namespace spark_rapids_jni::profiler {
+namespace cudf_spark_jni::profiler {
 
 namespace {
 
@@ -214,7 +214,7 @@ profiler_serializer::profiler_serializer(
 
 void profiler_serializer::write_profile_header()
 {
-  auto writer_version = fbb_.CreateString(spark_rapids_jni::Version);
+  auto writer_version = fbb_.CreateString(cudf_spark_jni::Version);
   auto magic          = fbb_.CreateString("spark-rapids profile");
   auto header         = CreateProfileHeader(fbb_, magic, PROFILE_VERSION, writer_version);
   fbb_.FinishSizePrefixed(header);
@@ -598,4 +598,4 @@ void profiler_serializer::write_current_fb()
   overhead_offsets_.clear();
 }
 
-}  // namespace spark_rapids_jni::profiler
+}  // namespace cudf_spark_jni::profiler

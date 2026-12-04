@@ -30,7 +30,7 @@
 #include <cuda/hierarchy>
 #include <cuda/stream>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace detail {
 namespace {
@@ -156,4 +156,4 @@ std::unique_ptr<cudf::column> long_to_binary_string(cudf::column_view const& inp
   return detail::long_to_binary_string(input, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

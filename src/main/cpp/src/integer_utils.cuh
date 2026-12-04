@@ -18,7 +18,7 @@
 
 #include <cuda/std/type_traits>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 /**
  * @brief The utilities for integer.
@@ -51,4 +51,4 @@ __device__ Type floor_mod(Type x, Type y)
 
 }  // namespace integer_utils
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

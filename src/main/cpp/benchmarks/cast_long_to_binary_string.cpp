@@ -34,7 +34,7 @@ static void long_to_binary_string(nvbench::state& state)
   cuda::stream_ref const stream = cudf::get_default_stream();
   state.set_cuda_stream(nvbench::make_cuda_stream_view(stream.get()));
   state.exec(nvbench::exec_tag::sync, [&](nvbench::launch& launch) {
-    spark_rapids_jni::long_to_binary_string(long_col, stream);
+    cudf_spark_jni::long_to_binary_string(long_col, stream);
   });
 }
 

@@ -37,7 +37,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_RegexRewriteUtils_liter
     cudf::strings_column_view scv(*cv);
     cudf::string_scalar* ss_scalar = std::bit_cast<cudf::string_scalar*>(target);
     return cudf::jni::release_as_jlong(
-      spark_rapids_jni::literal_range_pattern(scv, *ss_scalar, d, start, end));
+      cudf_spark_jni::literal_range_pattern(scv, *ss_scalar, d, start, end));
   }
   JNI_CATCH(env, 0);
 }

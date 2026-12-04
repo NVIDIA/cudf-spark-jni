@@ -16,7 +16,7 @@
 
 #pragma once
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 /**
  * @brief Enum class representing different Spark platform types.
@@ -72,4 +72,4 @@ class spark_system {
   int major, minor, patch;
 };
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

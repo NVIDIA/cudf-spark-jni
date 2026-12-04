@@ -47,7 +47,7 @@
 
 #include <limits>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 
@@ -593,4 +593,4 @@ std::unique_ptr<cudf::column> get_matched_rows(cudf::device_span<cudf::size_type
   return result;
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

@@ -51,10 +51,10 @@
 #include <cstddef>
 #include <numeric>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 using namespace cudf;
-using namespace spark_rapids_jni::detail;
+using namespace cudf_spark_jni::detail;
 
 namespace {
 
@@ -641,7 +641,7 @@ __global__ void pack_per_partition_metadata_kernel(uint8_t* out_buffer,
   constexpr uint32_t magic = 0x4b554430;
 
   int const tid                    = threadIdx.x + (blockIdx.x * blockDim.x);
-  auto const threads_per_partition = spark_rapids_jni::util::round_up_safe(
+  auto const threads_per_partition = cudf_spark_jni::util::round_up_safe(
     columns_per_partition, static_cast<size_t>(cudf::detail::warp_size));
   auto const partition_index = tid / threads_per_partition;
   if (partition_index >= num_partitions) { return; }
@@ -706,18 +706,18 @@ void split_copy(src_buf_info const* src_bufs,
                 dst_buf_info const* d_dst_buf_info,
                 cuda::stream_ref stream)
 {
-  auto input_iter = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto input_iter = cudf_spark_jni::util::make_counting_transform_iterator(
     0, cuda::proclaim_return_type<void*>([src_bufs, d_dst_buf_info] __device__(size_t i) {
       auto const& cinfo = d_dst_buf_info[i];
       return reinterpret_cast<void*>(
         const_cast<uint8_t*>(src_bufs[cinfo.src_buf_index].data + cinfo.src_offset));
     }));
-  auto output_iter = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto output_iter = cudf_spark_jni::util::make_counting_transform_iterator(
     0, cuda::proclaim_return_type<void*>([dst_buf, d_dst_buf_info] __device__(size_t i) {
       auto const& cinfo = d_dst_buf_info[i];
       return reinterpret_cast<void*>(dst_buf + cinfo.dst_offset);
     }));
-  auto size_iter = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto size_iter = cudf_spark_jni::util::make_counting_transform_iterator(
     0, cuda::proclaim_return_type<size_t>([d_dst_buf_info] __device__(size_t i) {
       auto const& cinfo = d_dst_buf_info[i];
       return cinfo.buf_size;
@@ -794,7 +794,7 @@ shuffle_split_metadata compute_metadata(cudf::table_view const& input,
 };  // anonymous namespace
 
 /**
- * @copydoc spark_rapids_jni::shuffle_split
+ * @copydoc cudf_spark_jni::shuffle_split
  */
 shuffle_split_output shuffle_split(cudf::table_view const& input,
                                    std::vector<size_type> const& splits,
@@ -846,9 +846,9 @@ shuffle_split_output shuffle_split(cudf::table_view const& input,
 
   // packed block of memory 1. split indices and src_buf_info structs
   size_t const indices_size =
-    spark_rapids_jni::util::round_up_safe((num_partitions + 1) * sizeof(size_type), split_align);
+    cudf_spark_jni::util::round_up_safe((num_partitions + 1) * sizeof(size_type), split_align);
   size_t const src_buf_info_size =
-    spark_rapids_jni::util::round_up_safe(num_src_bufs * sizeof(src_buf_info), split_align);
+    cudf_spark_jni::util::round_up_safe(num_src_bufs * sizeof(src_buf_info), split_align);
   // host-side
   std::vector<uint8_t> h_indices_and_source_info(indices_size + src_buf_info_size);
   size_type* h_indices = reinterpret_cast<size_type*>(h_indices_and_source_info.data());
@@ -895,11 +895,11 @@ shuffle_split_output shuffle_split(cudf::table_view const& input,
 
   // packed block of memory 2. partition buffer sizes, dst_buf_info structs and per-partition
   // has-validity buffer
-  size_t const partition_sizes_size = spark_rapids_jni::util::round_up_safe(
+  size_t const partition_sizes_size = cudf_spark_jni::util::round_up_safe(
     num_partitions * sizeof(partition_size_info) * 2, split_align);
   size_t const dst_buf_info_size =
-    spark_rapids_jni::util::round_up_safe(num_bufs * sizeof(dst_buf_info), split_align);
-  size_t const partition_has_validity_size = spark_rapids_jni::util::round_up_safe(
+    cudf_spark_jni::util::round_up_safe(num_bufs * sizeof(dst_buf_info), split_align);
+  size_t const partition_has_validity_size = cudf_spark_jni::util::round_up_safe(
     total_flattened_columns * num_partitions * sizeof(bool), split_align);
   // device-side
   rmm::device_buffer d_buf_sizes_and_dst_info(
@@ -1011,13 +1011,13 @@ shuffle_split_output shuffle_split(cudf::table_view const& input,
   auto const per_partition_metadata_size =
     compute_per_partition_metadata_size(total_flattened_columns);
 
-  auto partition_keys = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto partition_keys = cudf_spark_jni::util::make_counting_transform_iterator(
     0, cuda::proclaim_return_type<size_t>([bufs_per_partition] __device__(size_t buf_index) {
       return buf_index / bufs_per_partition;
     }));
 
   // - compute: unpadded section sizes (validity, offsets, data)
-  auto buf_sizes_by_type = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto buf_sizes_by_type = cudf_spark_jni::util::make_counting_transform_iterator(
     0, cuda::proclaim_return_type<partition_size_info>([d_dst_buf_info] __device__(int index) {
       switch (d_dst_buf_info[index].type) {
         case buffer_type::VALIDITY:
@@ -1054,18 +1054,18 @@ shuffle_split_output shuffle_split(cudf::table_view const& input,
       [per_partition_metadata_size] __device__(partition_size_info const& pinfo) {
         auto const validity_begin = per_partition_metadata_size;
         auto const offsets_begin =
-          spark_rapids_jni::util::round_up_safe(validity_begin + pinfo.validity_size, validity_pad);
+          cudf_spark_jni::util::round_up_safe(validity_begin + pinfo.validity_size, validity_pad);
         auto const data_begin =
-          spark_rapids_jni::util::round_up_safe(offsets_begin + pinfo.offset_size, offset_pad);
+          cudf_spark_jni::util::round_up_safe(offsets_begin + pinfo.offset_size, offset_pad);
         auto const data_end =
-          spark_rapids_jni::util::round_up_safe(data_begin + pinfo.data_size, data_pad);
+          cudf_spark_jni::util::round_up_safe(data_begin + pinfo.data_size, data_pad);
 
         return partition_size_info{
           offsets_begin - validity_begin, data_begin - offsets_begin, data_end - data_begin};
       }));
 
   // - compute partition start offsets and total output buffer size overall
-  auto partition_size_iter = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto partition_size_iter = cudf_spark_jni::util::make_counting_transform_iterator(
     0,
     cuda::proclaim_return_type<size_t>(
       [num_partitions, d_partition_sizes, per_partition_metadata_size] __device__(size_t i) {
@@ -1087,7 +1087,7 @@ shuffle_split_output shuffle_split(cudf::table_view const& input,
                   stream.get());
 
   // generate destination offsets for each of the source copies, by partition, by section.
-  auto buf_sizes = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto buf_sizes = cudf_spark_jni::util::make_counting_transform_iterator(
     0, cuda::proclaim_return_type<size_t>([d_dst_buf_info] __device__(size_t i) {
       return d_dst_buf_info[i].buf_size;
     }));
@@ -1142,7 +1142,7 @@ shuffle_split_output shuffle_split(cudf::table_view const& input,
   rmm::device_buffer dst_buf(dst_buf_total_size, stream, mr);
 
   // pack per-partition data. one thread per (flattened) column.
-  size_type const thread_count_per_partition = spark_rapids_jni::util::round_up_safe(
+  size_type const thread_count_per_partition = cudf_spark_jni::util::round_up_safe(
     total_flattened_columns, static_cast<size_t>(cudf::detail::warp_size));
   constexpr cudf::thread_index_type block_size = 128;
   auto const num_threads = static_cast<cudf::thread_index_type>(thread_count_per_partition) *
@@ -1171,4 +1171,4 @@ shuffle_split_output shuffle_split(cudf::table_view const& input,
           std::move(metadata)};
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni
