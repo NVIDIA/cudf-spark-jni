@@ -23,7 +23,9 @@
 #include <cudf/strings/convert/convert_floats.hpp>
 #include <cudf/strings/detail/convert/string_to_float.cuh>
 #include <cudf/utilities/bit.hpp>
+#include <cudf/utilities/error.hpp>
 
+#include <rmm/device_uvector.hpp>
 #include <rmm/resource_ref.hpp>
 
 #include <cub/warp/warp_reduce.cuh>
@@ -35,6 +37,11 @@
 #include <cuda/std/type_traits>
 #include <cuda/std/utility>
 #include <cuda/stream>
+
+#include <cstring>
+#include <limits>
+#include <optional>
+#include <vector>
 
 using namespace cudf;
 
@@ -296,8 +303,49 @@ __host__ __device__ constexpr bool is_whitespace(char const chr)
   return c <= 0x001F || c == ' ';
 }
 
-template <typename T, size_type block_size>
+struct empty_csv_tokens {};
+
+// Packed special literal tokens passed by value in kernel parameters (scalar fields only so nvcc
+// never spills to per-thread local stack). Tokens whose combined byte length fits in
+// inline_capacity are staged once per block into shared memory; longer combinations spill to a
+// temporary device buffer.
+struct csv_special_tokens_param {
+  static constexpr size_type inline_words = 8;
+  static constexpr size_type inline_capacity =
+    inline_words * static_cast<size_type>(sizeof(uint64_t));
+  uint64_t w0{0};
+  uint64_t w1{0};
+  uint64_t w2{0};
+  uint64_t w3{0};
+  uint64_t w4{0};
+  uint64_t w5{0};
+  uint64_t w6{0};
+  uint64_t w7{0};
+  char const* device_buf{nullptr};
+  size_type nan_offset{0};
+  size_type nan_len{0};
+  size_type neg_inf_offset{0};
+  size_type neg_inf_len{0};
+  size_type pos_inf_offset{0};
+  size_type pos_inf_len{0};
+};
+
+// Lightweight device view over the staged shared/device token buffer (no inline array -> STACK:0).
+struct csv_special_tokens_view {
+  char const* bytes{nullptr};
+  size_type nan_offset{0};
+  size_type nan_len{0};
+  size_type neg_inf_offset{0};
+  size_type neg_inf_len{0};
+  size_type pos_inf_offset{0};
+  size_type pos_inf_len{0};
+};
+
+template <typename T, size_type block_size, bool csv_mode = false>
 class string_to_float {
+  using csv_tokens_storage =
+    cuda::std::conditional_t<csv_mode, csv_special_tokens_view, empty_csv_tokens>;
+
  public:
   __device__ string_to_float(T* out,
                              bitmask_type* validity,
@@ -307,20 +355,23 @@ class string_to_float {
                              size_type const* offsets,
                              uint64_t const* const ipow,
                              bitmask_type const* incoming_null_mask,
-                             size_type const num_rows)
+                             size_type const num_rows,
+                             csv_tokens_storage const csv_tokens = {})
     : _out(out),
       _validity(validity),
       _ansi_except(ansi_except),
       _valid_count(valid_count),
       _chars(chars),
-      _warp_id((threadIdx.x + (blockDim.x * blockIdx.x)) / 32),
+      _warp_id(static_cast<size_type>(static_cast<int64_t>(blockIdx.x) * (block_size / 32) +
+                                      static_cast<int64_t>(threadIdx.x / 32))),
       _row(_warp_id),
-      _warp_lane((threadIdx.x + (blockDim.x * blockIdx.x)) % 32),
+      _warp_lane(static_cast<size_type>(threadIdx.x % 32)),
       _row_start(offsets[_row]),
       _len(offsets[_row + 1] - _row_start),
       _ipow(ipow),
       _incoming_null_mask(incoming_null_mask),
-      _num_rows(num_rows)
+      _num_rows(num_rows),
+      _csv_tokens(csv_tokens)
   {
   }
 
@@ -334,6 +385,56 @@ class string_to_float {
     if (_incoming_null_mask != nullptr && !bit_is_set(_incoming_null_mask, _row)) {
       _valid = false;
       compute_validity(_valid, _except);
+      return;
+    }
+
+    if constexpr (csv_mode) {
+      if (matches_exact_token(_csv_tokens.nan_offset, _csv_tokens.nan_len)) {
+        if (_warp_lane == 0) { _out[_row] = cuda::std::numeric_limits<T>::quiet_NaN(); }
+        compute_validity(_valid, _except);
+        return;
+      }
+      if (matches_exact_token(_csv_tokens.neg_inf_offset, _csv_tokens.neg_inf_len)) {
+        if (_warp_lane == 0) { _out[_row] = -cuda::std::numeric_limits<T>::infinity(); }
+        compute_validity(_valid, _except);
+        return;
+      }
+      if (matches_exact_token(_csv_tokens.pos_inf_offset, _csv_tokens.pos_inf_len)) {
+        if (_warp_lane == 0) { _out[_row] = cuda::std::numeric_limits<T>::infinity(); }
+        compute_validity(_valid, _except);
+        return;
+      }
+
+      if (_bpos < _blen) { remove_leading_whitespace(); }
+      if (_bpos == _blen) {
+        _valid = false;
+        compute_validity(_valid, _except);
+        return;
+      }
+
+      int const sign = check_for_sign_csv();
+      if (_bpos == _blen) {
+        _valid = false;
+        compute_validity(_valid, _except);
+        return;
+      }
+
+      if (check_for_java_nan()) {
+        if (_valid && _warp_lane == 0) { _out[_row] = cuda::std::numeric_limits<T>::quiet_NaN(); }
+        compute_validity(_valid, _except);
+        return;
+      }
+
+      if (check_for_java_inf()) {
+        if (_valid && _warp_lane == 0) {
+          _out[_row] = sign >= 0 ? cuda::std::numeric_limits<T>::infinity()
+                                 : -cuda::std::numeric_limits<T>::infinity();
+        }
+        compute_validity(_valid, _except);
+        return;
+      }
+
+      parse_numeric_and_store(sign);
       return;
     }
 
@@ -359,6 +460,14 @@ class string_to_float {
       return;
     }
 
+    parse_numeric_and_store(sign);
+  }
+
+  static constexpr int max_safe_digits = 19;
+
+ private:
+  __device__ void parse_numeric_and_store(int const sign)
+  {
     // parse the remainder as floating point.
     auto const [digits, exp_base] = parse_digits();
     if (!_valid) {
@@ -411,9 +520,108 @@ class string_to_float {
     compute_validity(_valid, _except);
   }
 
-  static constexpr int max_safe_digits = 19;
+  // Exact byte-for-byte comparison of the entire untrimmed input string against a configured CSV
+  // special token. Reads the already-loaded first 32-byte window directly from registers.
+  __device__ bool matches_exact_token(size_type const token_offset, size_type const token_len) const
+  {
+    if constexpr (csv_mode) {
+      if (_len != token_len) { return false; }
+      if (_len == 0) { return true; }
 
- private:
+      bool const first_mismatch =
+        _warp_lane < _blen && _c != _csv_tokens.bytes[token_offset + _warp_lane];
+      if (__any_sync(0xffffffff, first_mismatch)) { return false; }
+
+      for (size_type offset = 32; offset < _len; offset += 32) {
+        size_type const idx = offset + _warp_lane;
+        bool const chunk_mismatch =
+          idx < _len && _chars[_row_start + idx] != _csv_tokens.bytes[token_offset + idx];
+        if (__any_sync(0xffffffff, chunk_mismatch)) { return false; }
+      }
+      return true;
+    } else {
+      return false;
+    }
+  }
+
+  // Window-safe leading sign check for CSV mode. Advances into the next 32-byte window when the
+  // sign lies at the final byte of the current window.
+  __device__ int check_for_sign_csv()
+  {
+    auto const sign_mask = __ballot_sync(0xffffffff, _warp_lane == 0 && (_c == '+' || _c == '-'));
+    int sign             = 0;
+    if (sign_mask) {
+      sign = __ballot_sync(0xffffffff, _warp_lane == 0 && _c == '-') ? -1 : 1;
+      consume_chars(1);
+    }
+    return sign;
+  }
+
+  __device__ bool consume_java_literal_and_trailing_ws(size_type const lit_len)
+  {
+    size_type const cur_pos = _bstart + _bpos;
+    if (_bpos + lit_len >= _blen) {
+      size_type const next_pos = cur_pos + lit_len;
+      if (next_pos < _len) {
+        _bstart = next_pos;
+        _bpos   = 0;
+        _blen   = min(32, _len - _bstart);
+        _c      = _warp_lane < _blen ? _chars[_row_start + _bstart + _warp_lane] : 0;
+      } else {
+        _bpos = _blen;
+        return true;
+      }
+    } else {
+      _bpos += lit_len;
+      _c = __shfl_down_sync(0xffffffff, _c, lit_len);
+    }
+
+    remove_leading_whitespace();
+    if (_bpos == _blen) { return true; }
+
+    _valid = false;
+    return true;
+  }
+
+  // Exact case-sensitive Java "NaN" followed only by optional Java whitespace (<= 0x20).
+  __device__ bool check_for_java_nan()
+  {
+    constexpr size_type lit_len = 3;
+    size_type const cur_pos     = _bstart + _bpos;
+    if (_len - cur_pos < lit_len) { return false; }
+
+    char probe_c = _c;
+    if (_blen - _bpos < lit_len) {
+      probe_c = _warp_lane < lit_len ? _chars[_row_start + cur_pos + _warp_lane] : 0;
+    }
+    auto const nan_mask =
+      __ballot_sync(0xffffffff,
+                    (_warp_lane == 0 && probe_c == 'N') || (_warp_lane == 1 && probe_c == 'a') ||
+                      (_warp_lane == 2 && probe_c == 'N'));
+    if (nan_mask != 0x7) { return false; }
+    return consume_java_literal_and_trailing_ws(lit_len);
+  }
+
+  // Exact case-sensitive Java "Infinity" followed only by optional Java whitespace (<= 0x20).
+  __device__ bool check_for_java_inf()
+  {
+    constexpr size_type lit_len = 8;
+    size_type const cur_pos     = _bstart + _bpos;
+    if (_len - cur_pos < lit_len) { return false; }
+
+    char probe_c = _c;
+    if (_blen - _bpos < lit_len) {
+      probe_c = _warp_lane < lit_len ? _chars[_row_start + cur_pos + _warp_lane] : 0;
+    }
+    auto const inf_mask =
+      __ballot_sync(0xffffffff,
+                    (_warp_lane == 0 && probe_c == 'I') || (_warp_lane == 1 && probe_c == 'n') ||
+                      (_warp_lane == 2 && probe_c == 'f') || (_warp_lane == 3 && probe_c == 'i') ||
+                      (_warp_lane == 4 && probe_c == 'n') || (_warp_lane == 5 && probe_c == 'i') ||
+                      (_warp_lane == 6 && probe_c == 't') || (_warp_lane == 7 && probe_c == 'y'));
+    if (inf_mask != 0xff) { return false; }
+    return consume_java_literal_and_trailing_ws(lit_len);
+  }
   __device__ __forceinline__ uint64_t
   reduce_digits(char c, int num_digits, cub::WarpReduce<uint64_t>::TempStorage& temp_storage)
   {
@@ -722,6 +930,14 @@ class string_to_float {
       }
     } while (1);
 
+    if constexpr (csv_mode) {
+      if (!seen_valid_digit) {
+        _valid  = false;
+        _except = true;
+        return {0, 0};
+      }
+    }
+
     // 0 / -0.
     if (digits == 0) { return {0, 0}; }
 
@@ -910,6 +1126,7 @@ class string_to_float {
   size_type const _num_rows;
   uint64_t const* const _ipow;
   bitmask_type const* _incoming_null_mask;
+  csv_tokens_storage const _csv_tokens;
 
   // shared/modified by the various parsing functions
   size_type _bstart;  // batch start within the entire string
@@ -930,9 +1147,7 @@ CUDF_KERNEL void string_to_float_kernel(T* out,
                                         bitmask_type const* incoming_null_mask,
                                         size_type const num_rows)
 {
-  size_type const tid = threadIdx.x + (blockDim.x * blockIdx.x);
-  size_type const row = tid / 32;
-  if (row >= num_rows) { return; }
+  static_assert(block_size % 32 == 0, "block_size must be a multiple of warp size");
 
   // one more than max safe digits to ensure that we can reference
   // max_safe_digits into the array.
@@ -961,9 +1176,89 @@ CUDF_KERNEL void string_to_float_kernel(T* out,
   }
   __syncthreads();
 
+  auto const row =
+    static_cast<int64_t>(blockIdx.x) * (block_size / 32) + static_cast<int64_t>(threadIdx.x / 32);
+  if (row >= static_cast<int64_t>(num_rows)) { return; }
+
   // convert
   string_to_float<T, block_size>{
     out, validity, ansi_except, valid_count, chars, offsets, ipow, incoming_null_mask, num_rows}();
+}
+
+template <typename T, size_type block_size>
+CUDF_KERNEL void csv_string_to_float_kernel(T* out,
+                                            bitmask_type* validity,
+                                            size_type* valid_count,
+                                            char const* const chars,
+                                            size_type const* offsets,
+                                            bitmask_type const* incoming_null_mask,
+                                            size_type const num_rows,
+                                            csv_special_tokens_param const csv_tokens)
+{
+  static_assert(block_size % 32 == 0, "block_size must be a multiple of warp size");
+
+  // one more than max safe digits to ensure that we can reference
+  // max_safe_digits into the array.
+  __shared__ uint64_t ipow[string_to_float<T, block_size, true>::max_safe_digits + 1];
+  __shared__ uint64_t inline_token_words[csv_special_tokens_param::inline_words];
+  if (threadIdx.x == 0) {
+    ipow[0]  = 1;
+    ipow[1]  = 10;
+    ipow[2]  = 100;
+    ipow[3]  = 1000;
+    ipow[4]  = 10000;
+    ipow[5]  = 100000;
+    ipow[6]  = 1000000;
+    ipow[7]  = 10000000;
+    ipow[8]  = 100000000;
+    ipow[9]  = 1000000000;
+    ipow[10] = 10000000000;
+    ipow[11] = 100000000000;
+    ipow[12] = 1000000000000;
+    ipow[13] = 10000000000000;
+    ipow[14] = 100000000000000;
+    ipow[15] = 1000000000000000;
+    ipow[16] = 10000000000000000;
+    ipow[17] = 100000000000000000;
+    ipow[18] = 1000000000000000000;
+    ipow[19] = 10000000000000000000ULL;
+    if (csv_tokens.device_buf == nullptr) {
+      inline_token_words[0] = csv_tokens.w0;
+      inline_token_words[1] = csv_tokens.w1;
+      inline_token_words[2] = csv_tokens.w2;
+      inline_token_words[3] = csv_tokens.w3;
+      inline_token_words[4] = csv_tokens.w4;
+      inline_token_words[5] = csv_tokens.w5;
+      inline_token_words[6] = csv_tokens.w6;
+      inline_token_words[7] = csv_tokens.w7;
+    }
+  }
+  __syncthreads();
+
+  auto const row =
+    static_cast<int64_t>(blockIdx.x) * (block_size / 32) + static_cast<int64_t>(threadIdx.x / 32);
+  if (row >= static_cast<int64_t>(num_rows)) { return; }
+
+  csv_special_tokens_view const token_view{
+    .bytes          = csv_tokens.device_buf != nullptr ? csv_tokens.device_buf
+                                                       : reinterpret_cast<char const*>(inline_token_words),
+    .nan_offset     = csv_tokens.nan_offset,
+    .nan_len        = csv_tokens.nan_len,
+    .neg_inf_offset = csv_tokens.neg_inf_offset,
+    .neg_inf_len    = csv_tokens.neg_inf_len,
+    .pos_inf_offset = csv_tokens.pos_inf_offset,
+    .pos_inf_len    = csv_tokens.pos_inf_len};
+
+  string_to_float<T, block_size, true>{out,
+                                       validity,
+                                       nullptr,
+                                       valid_count,
+                                       chars,
+                                       offsets,
+                                       ipow,
+                                       incoming_null_mask,
+                                       num_rows,
+                                       token_view}();
 }
 
 }  // namespace detail
@@ -1005,8 +1300,9 @@ std::unique_ptr<column> string_to_float(data_type dtype,
 
   constexpr auto warps_per_block = 8;
   constexpr auto rows_per_block  = warps_per_block;
-  auto const num_blocks          = cuda::ceil_div(string_col.size(), rows_per_block);
   auto const num_rows            = string_col.size();
+  auto const num_blocks          = static_cast<unsigned int>(
+    cuda::ceil_div(static_cast<int64_t>(num_rows), static_cast<int64_t>(rows_per_block)));
 
   if (dtype == data_type{type_id::FLOAT32}) {
     detail::string_to_float_kernel<float, warps_per_block * 32>
@@ -1060,6 +1356,126 @@ std::unique_ptr<column> string_to_float(data_type dtype,
     }
   }
 
+  return out;
+}
+
+std::unique_ptr<column> parse_csv_float_strings(data_type dtype,
+                                                strings_column_view const& string_col,
+                                                csv_float_parse_options const& options,
+                                                cuda::stream_ref stream,
+                                                rmm::device_async_resource_ref mr)
+{
+  CUDF_EXPECTS(dtype == data_type{type_id::FLOAT32} || dtype == data_type{type_id::FLOAT64},
+               "invalid float data type");
+  if (string_col.size() == 0) { return cudf::make_empty_column(dtype); }
+
+  if (string_col.offset() != 0) {
+    auto const normalized = std::make_unique<cudf::column>(
+      string_col.parent(), stream, cudf::get_current_device_resource_ref());
+    return parse_csv_float_strings(
+      dtype, strings_column_view{normalized->view()}, options, stream, mr);
+  }
+
+  size_t const nan_len     = options.nan_value.size();
+  size_t const neg_inf_len = options.negative_inf.size();
+  size_t const pos_inf_len = options.positive_inf.size();
+  auto const max_size      = static_cast<size_t>(std::numeric_limits<size_type>::max());
+  CUDF_EXPECTS(nan_len <= max_size && neg_inf_len <= max_size && pos_inf_len <= max_size &&
+                 nan_len <= max_size - neg_inf_len &&
+                 nan_len + neg_inf_len <= max_size - pos_inf_len,
+               "CSV special float tokens exceed maximum supported size");
+  size_t const total_len = nan_len + neg_inf_len + pos_inf_len;
+
+  detail::csv_special_tokens_param csv_tokens{};
+  csv_tokens.nan_offset     = 0;
+  csv_tokens.nan_len        = static_cast<size_type>(nan_len);
+  csv_tokens.neg_inf_offset = static_cast<size_type>(nan_len);
+  csv_tokens.neg_inf_len    = static_cast<size_type>(neg_inf_len);
+  csv_tokens.pos_inf_offset = static_cast<size_type>(nan_len + neg_inf_len);
+  csv_tokens.pos_inf_len    = static_cast<size_type>(pos_inf_len);
+
+  std::optional<rmm::device_uvector<char>> token_device_buf;
+  if (total_len <= static_cast<size_t>(detail::csv_special_tokens_param::inline_capacity)) {
+    char inline_bytes[detail::csv_special_tokens_param::inline_capacity]{};
+    if (nan_len > 0) {
+      std::memcpy(inline_bytes + csv_tokens.nan_offset, options.nan_value.data(), nan_len);
+    }
+    if (neg_inf_len > 0) {
+      std::memcpy(
+        inline_bytes + csv_tokens.neg_inf_offset, options.negative_inf.data(), neg_inf_len);
+    }
+    if (pos_inf_len > 0) {
+      std::memcpy(
+        inline_bytes + csv_tokens.pos_inf_offset, options.positive_inf.data(), pos_inf_len);
+    }
+    uint64_t words[detail::csv_special_tokens_param::inline_words]{};
+    std::memcpy(words, inline_bytes, sizeof(words));
+    csv_tokens.w0 = words[0];
+    csv_tokens.w1 = words[1];
+    csv_tokens.w2 = words[2];
+    csv_tokens.w3 = words[3];
+    csv_tokens.w4 = words[4];
+    csv_tokens.w5 = words[5];
+    csv_tokens.w6 = words[6];
+    csv_tokens.w7 = words[7];
+  } else {
+    std::vector<char> packed(total_len);
+    if (nan_len > 0) {
+      std::memcpy(packed.data() + csv_tokens.nan_offset, options.nan_value.data(), nan_len);
+    }
+    if (neg_inf_len > 0) {
+      std::memcpy(
+        packed.data() + csv_tokens.neg_inf_offset, options.negative_inf.data(), neg_inf_len);
+    }
+    if (pos_inf_len > 0) {
+      std::memcpy(
+        packed.data() + csv_tokens.pos_inf_offset, options.positive_inf.data(), pos_inf_len);
+    }
+    token_device_buf.emplace(total_len, stream, cudf::get_current_device_resource_ref());
+    CUDF_CUDA_TRY(cudaMemcpyAsync(
+      token_device_buf->data(), packed.data(), total_len, cudaMemcpyDefault, stream.get()));
+    stream.sync();
+    csv_tokens.device_buf = token_device_buf->data();
+  }
+
+  auto out = cudf::make_numeric_column(dtype, string_col.size(), mask_state::ALL_NULL, stream, mr);
+
+  using ScalarType = cudf::scalar_type_t<size_type>;
+  auto valid_count =
+    cudf::make_numeric_scalar(cudf::data_type(cudf::type_to_id<size_type>()), stream);
+  static_cast<ScalarType*>(valid_count.get())->set_value(0, stream);
+
+  constexpr auto warps_per_block = 8;
+  constexpr auto rows_per_block  = warps_per_block;
+  auto const num_rows            = string_col.size();
+  auto const num_blocks          = static_cast<unsigned int>(
+    cuda::ceil_div(static_cast<int64_t>(num_rows), static_cast<int64_t>(rows_per_block)));
+
+  if (dtype == data_type{type_id::FLOAT32}) {
+    detail::csv_string_to_float_kernel<float, warps_per_block * 32>
+      <<<num_blocks, warps_per_block * 32, 0, stream.get()>>>(
+        out->mutable_view().begin<float>(),
+        out->mutable_view().null_mask(),
+        static_cast<ScalarType*>(valid_count.get())->data(),
+        string_col.chars_begin(stream),
+        string_col.offsets().begin<size_type>(),
+        string_col.null_mask(),
+        num_rows,
+        csv_tokens);
+  } else {
+    detail::csv_string_to_float_kernel<double, warps_per_block * 32>
+      <<<num_blocks, warps_per_block * 32, 0, stream.get()>>>(
+        out->mutable_view().begin<double>(),
+        out->mutable_view().null_mask(),
+        static_cast<ScalarType*>(valid_count.get())->data(),
+        string_col.chars_begin(stream),
+        string_col.offsets().begin<size_type>(),
+        string_col.null_mask(),
+        num_rows,
+        csv_tokens);
+  }
+
+  out->set_null_count(num_rows - static_cast<ScalarType*>(valid_count.get())->value(stream));
   return out;
 }
 
