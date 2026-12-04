@@ -220,7 +220,6 @@ if(BUILD_JNI OR BUILD_NATIVE_LIB)
     src/decimal_utils.cu
     src/exception_with_row_index_utilities.cu
     src/multiply.cu
-    src/native_expressions.cpp
     src/round_float.cu
     src/utilities.cu
   )
@@ -296,7 +295,6 @@ if(BUILD_NATIVE_LIB)
     src/exception_with_row_index.hpp
     src/exception_with_row_index_utilities.hpp
     src/multiply.hpp
-    src/native_expressions.hpp
     src/round_float.hpp
   )
 
@@ -421,7 +419,6 @@ add_library(
   src/MapZipWithUtilsJNI.cpp
   src/MemoryUtilsJni.cpp
   src/JoinPrimitivesJni.cpp
-  src/NativeExpressionsJni.cpp
   src/NativeFileSourceJni.cpp
   src/NativeParquetJni.cpp
   src/NumberConverterJni.cpp
