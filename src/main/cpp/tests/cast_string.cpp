@@ -40,6 +40,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <limits>
 #include <memory>
 #include <new>
@@ -2311,6 +2312,62 @@ TYPED_TEST(StringToFloatTests, NonEmptyNulls)
   test::fixed_width_column_wrapper<TypeParam> expected({1.23, 0.0, 1.23, 0.0}, {1, 0, 1, 0});
 
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(result->view(), expected);
+}
+
+TYPED_TEST(StringToFloatTests, ANSIMultiRowWarpPositions)
+{
+  constexpr int num_rows = 24;
+  for (int bad_row = 0; bad_row < num_rows; ++bad_row) {
+    std::vector<std::string> rows(num_rows);
+    for (int i = 0; i < num_rows; ++i) {
+      rows[i] = (i == bad_row) ? std::format("bad_{}", i) : std::format("{}.5", i);
+    }
+    auto const in = cudf::test::strings_column_wrapper{rows.begin(), rows.end()};
+    try {
+      auto const result = spark_rapids_jni::string_to_float(data_type{type_to_id<TypeParam>()},
+                                                            strings_column_view{in},
+                                                            true,
+                                                            cudf::get_default_stream());
+      FAIL() << "expected cast_error at row " << bad_row;
+    } catch (spark_rapids_jni::cast_error const& e) {
+      EXPECT_EQ(e.get_row_number(), bad_row);
+      EXPECT_EQ(e.get_string_with_error(), std::format("bad_{}", bad_row));
+    }
+  }
+
+  std::vector<std::string> multi_bad(num_rows, "1.0");
+  std::vector<bool> multi_valid(num_rows, true);
+  multi_valid[0] = false;
+  multi_bad[1]   = "bad_1";
+  multi_bad[7]   = "+nAn";
+  multi_bad[8]   = "abc";
+  multi_bad[15]  = ".";
+  auto const multi_in =
+    cudf::test::strings_column_wrapper{multi_bad.begin(), multi_bad.end(), multi_valid.begin()};
+  try {
+    auto const result = spark_rapids_jni::string_to_float(data_type{type_to_id<TypeParam>()},
+                                                          strings_column_view{multi_in},
+                                                          true,
+                                                          cudf::get_default_stream());
+    FAIL() << "expected cast_error at earliest failing row";
+  } catch (spark_rapids_jni::cast_error const& e) {
+    EXPECT_EQ(e.get_row_number(), 1);
+    EXPECT_EQ(e.get_string_with_error(), "bad_1");
+  }
+
+  auto const full =
+    test::strings_column_wrapper{"outside_bad", "1.0", "bad_slice", "2.0", "outside_after"};
+  auto const sliced = cudf::slice(full, {1, 4})[0];
+  try {
+    auto const result = spark_rapids_jni::string_to_float(data_type{type_to_id<TypeParam>()},
+                                                          strings_column_view{sliced},
+                                                          true,
+                                                          cudf::get_default_stream());
+    FAIL() << "expected cast_error on sliced input";
+  } catch (spark_rapids_jni::cast_error const& e) {
+    EXPECT_EQ(e.get_row_number(), 1);
+    EXPECT_EQ(e.get_string_with_error(), "bad_slice");
+  }
 }
 
 TYPED_TEST(StringToFloatTests, ParseCsvFloatDefaultOptions)
