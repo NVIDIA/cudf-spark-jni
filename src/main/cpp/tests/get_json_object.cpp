@@ -16,6 +16,8 @@
 
 #include "get_json_object.hpp"
 
+#include "get_json_object_detail.hpp"
+
 #include <cudf_test/base_fixture.hpp>
 #include <cudf_test/column_utilities.hpp>
 #include <cudf_test/column_wrapper.hpp>
@@ -31,9 +33,11 @@
 
 #include <cuda_runtime_api.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <initializer_list>
 #include <memory>
 #include <string>
@@ -541,6 +545,7 @@ namespace {
 using path_list     = std::vector<path_spec>;
 using multi_paths   = std::vector<path_list>;
 using multi_outputs = std::vector<std::unique_ptr<cudf::column>>;
+using spark_rapids_jni::detail::gjo_scan_mode;
 
 path_list named(std::initializer_list<std::string> keys)
 {
@@ -569,18 +574,27 @@ void expect_rows_eq(cudf::column const& col, std::string const& expected, bool a
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from(same_rows(64, expected)), col);
 }
 
-// The hook observes first-pass routes in caller order, without changing admission.
+// The hooks observe first-pass routes and the merged launch's rows-per-warp (1 or 2; 0 if no
+// merged launch ran), without changing admission. expected_r pins R when the caller cares; -1
+// leaves it unchecked.
 multi_outputs routed(cudf::strings_column_view const& input,
                      multi_paths const& paths,
                      std::vector<char> const& expected,
-                     bool last = false)
+                     gjo_scan_mode scan = gjo_scan_mode::sampled,
+                     int64_t budget     = -1,
+                     bool last          = false,
+                     int expected_r     = -1)
 {
   std::vector<char> routes;
+  int r_per_warp    = 0;
+  auto mode         = static_cast<gjo_scan_mode>(-1);
   auto const stream = cudf::get_default_stream();
   auto const mr     = cudf::get_current_device_resource_ref();
-  auto out =
-    spark_rapids_jni::detail::get_json_object(input, paths, -1, -1, last, stream, mr, &routes);
+  auto out          = spark_rapids_jni::detail::get_json_object(
+    input, paths, budget, -1, last, stream, mr, &routes, &r_per_warp, &mode);
   EXPECT_EQ(routes, expected);
+  EXPECT_EQ(mode, scan);
+  if (expected_r >= 0) { EXPECT_EQ(r_per_warp, expected_r); }
   EXPECT_EQ(out.size(), paths.size());
   return out;
 }
@@ -589,7 +603,8 @@ void expect_uniform(multi_outputs const& out, int rows, std::string const& value
 {
   auto const expected = col_from(same_rows(rows, value));
   for (auto const& col : out) {
-    CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *col);
+    // Merged-route outputs carry a null mask even when every row is valid.
+    CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(expected, *col);
   }
 }
 
@@ -601,6 +616,42 @@ std::string quote_bomb(int n, bool escaped = false)
     out += escaped ? R"(\")" : "\"";
   }
   return out + (escaped ? "\"}" : "'}");
+}
+
+std::string flat_row(int members, int value_bytes, int first_key, int extra = 0)
+{
+  std::string row = "{";
+  for (int i = 0; i < members; ++i) {
+    if (i != 0) { row += ','; }
+    row += "\"k" + std::to_string(first_key + i) + "\":\"" +
+           std::string(value_bytes + (i == 0 ? extra : 0), 'A') + '"';
+  }
+  return row + '}';
+}
+
+void expect_budget_routes(int rows,
+                          int members,
+                          int value_bytes,
+                          int extra,
+                          std::initializer_list<std::pair<int64_t, int>> budgets)
+{
+  auto const col = col_from(same_rows(rows, flat_row(members, value_bytes, 100, extra)));
+  multi_paths paths;
+  for (int i = 223; i >= 100; --i) {
+    paths.push_back(named({"k" + std::to_string(i)}));
+  }
+  auto const ordinary = col_from(same_rows(rows, std::string(value_bytes, 'A')));
+  auto const first    = col_from(same_rows(rows, std::string(value_bytes + extra, 'A')));
+  for (auto const& [budget, spill] : budgets) {
+    SCOPED_TRACE(budget);
+    std::vector<char> routes(124, 1);
+    std::fill_n(routes.begin(), spill, 0);
+    auto const out =
+      routed(cudf::strings_column_view{col}, paths, routes, gjo_scan_mode::sampled, budget);
+    for (std::size_t i = 0; i < out.size(); ++i) {
+      CUDF_TEST_EXPECT_COLUMNS_EQUAL(i == 123 ? first : ordinary, *out[i]);
+    }
+  }
 }
 
 }  // namespace
@@ -689,13 +740,17 @@ TEST_F(GetJsonObjectTest, MergedRouteDepthFloors)
   auto valid      = std::vector<bool>(32, true);
   valid[1]        = false;
   auto const five = expected_column(same_rows(32, "five"), valid);
-  for (auto const [shallow, deep] : std::array{std::pair{7, 0}, std::pair{8, 7}, std::pair{1, 8}}) {
+  for (auto const& [shallow, deep] :
+       std::array{std::pair{3, 0}, std::pair{4, 7}, std::pair{1, 8}}) {
     SCOPED_TRACE(shallow);
     multi_paths paths(shallow, named({"s", "v"}));
     paths.insert(paths.end(), deep, named({"d", "e", "f", "g", "h"}));
-    std::vector<char> routes(shallow, shallow >= 8 || deep == 8 ? 1 : 0);
+    std::vector<char> routes(shallow, shallow >= 4 || deep == 8 ? 1 : 0);
     routes.insert(routes.end(), deep, deep == 8 ? 2 : 0);
-    auto const out = routed(cudf::strings_column_view{col}, paths, routes);
+    auto const out = routed(cudf::strings_column_view{col},
+                            paths,
+                            routes,
+                            shallow == 3 ? gjo_scan_mode::offset_only : gjo_scan_mode::sampled);
     for (int i = 0; i < shallow + deep; ++i) {
       CUDF_TEST_EXPECT_COLUMNS_EQUAL(i < shallow ? two : five, *out.at(i));
     }
@@ -718,7 +773,7 @@ TEST_F(GetJsonObjectTest, MergedRouteMixedDepthCapParity)
   std::vector<char> routes(5, 0);
   routes.insert(routes.end(), 760, 1);
   routes.insert(routes.end(), 8, 2);
-  auto const out = routed(cudf::strings_column_view{col}, paths, routes);
+  auto const out = routed(cudf::strings_column_view{col}, paths, routes, gjo_scan_mode::exact);
   std::array const values{"Z", "T", "[1,2]", "2", "six", "S", R"({"i":"six"})"};
   std::vector<cudf::test::strings_column_wrapper> expected;
   for (auto const* value : values) {
@@ -740,12 +795,13 @@ TEST_F(GetJsonObjectTest, MergedRouteDeadPathDepthErrorDoesNotThrow)
     paths.push_back(named({"a", "missing" + std::to_string(i)}));
   }
   auto const routes = std::vector<char>(16, 1);
-  auto const out    = routed(cudf::strings_column_view{dead_col}, paths, routes);
+  auto const out = routed(cudf::strings_column_view{dead_col}, paths, routes, gjo_scan_mode::exact);
   auto const nulls = expected_column(same_rows(32, ""), std::vector<bool>(32, false));
   for (auto const& col : out) {
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(nulls, *col);
   }
-  EXPECT_THROW(routed(cudf::strings_column_view{live_col}, paths, routes), cudf::logic_error);
+  EXPECT_THROW(routed(cudf::strings_column_view{live_col}, paths, routes, gjo_scan_mode::exact),
+               cudf::logic_error);
 }
 
 TEST_F(GetJsonObjectTest, LastNonNullWideNamedBatches)
@@ -756,7 +812,8 @@ TEST_F(GetJsonObjectTest, LastNonNullWideNamedBatches)
   auto const input = cudf::strings_column_view{col};
   multi_paths paths(40, named({"k"}));
   paths[0] = named({"e"});
-  auto const out   = routed(input, paths, std::vector<char>(40, 0), true);
+  auto const out =
+    routed(input, paths, std::vector<char>(40, 0), gjo_scan_mode::offset_only, -1, true);
   auto const last  = col_from(same_rows(32, "last"));
   auto const empty = col_from(same_rows(32, ""));
   for (std::size_t i = 0; i < out.size(); ++i) {
@@ -828,12 +885,471 @@ TEST_F(GetJsonObjectTest, MergedRetryDeepRouteAfterMatch)
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from(same_rows(33, "G")), *out.at(8));
 }
 
+TEST_F(GetJsonObjectTest, MergedRouteFanoutPairRoutesMerged)
+{
+  auto const col = col_from(same_rows(32, R"({"k0":"AA","k1":"AA"})"));
+  for (int n : {43, 44}) {
+    multi_paths paths(n, named({"k0"}));
+    for (int i = 1; i < n; i += 2) {
+      paths[i] = named({"k1"});
+    }
+    expect_uniform(
+      routed(cudf::strings_column_view{col}, paths, std::vector<char>(n, n == 44)), 32, "AA");
+  }
+}
+
 TEST_F(GetJsonObjectTest, MergedRouteRowFloorDenyBoundary)
 {
-  multi_paths const paths(8, named({"k", "v"}));
+  multi_paths const paths(47, named({"k0"}));
   for (int n : {31, 32}) {
-    auto const col = col_from(same_rows(n, R"({"k":{"v":"A"}})"));
+    auto const col  = col_from(same_rows(n, R"({"k0":"A"})"));
+    auto const mode = n == 32 ? gjo_scan_mode::sampled : gjo_scan_mode::offset_only;
     expect_uniform(
-      routed(cudf::strings_column_view{col}, paths, std::vector<char>(8, n == 32)), n, "A");
+      routed(cudf::strings_column_view{col}, paths, std::vector<char>(47, n == 32), mode), n, "A");
   }
+}
+
+TEST_F(GetJsonObjectTest, MergedRouteMemberBandDenyBoundary)
+{
+  multi_paths paths;
+  for (int i = 0; i < 16; ++i) {
+    paths.push_back(named({"k" + std::to_string(i % 4)}));
+  }
+  for (int bytes : {1, 100}) {
+    auto const col = col_from(same_rows(32, flat_row(4, bytes, 0)));
+    expect_uniform(
+      routed(cudf::strings_column_view{col}, paths, std::vector<char>(16, bytes == 100)),
+      32,
+      std::string(bytes, 'A'));
+  }
+  // Child members give Q=4 with actual credit and Q=7 with its upper bound.
+  auto const col = col_from(same_rows(32, R"({"r":)" + flat_row(40, 194, 100) + '}'));
+  auto const out = routed(cudf::strings_column_view{col},
+                          multi_paths(4, named({"r", "k100"})),
+                          {1, 1, 1, 1},
+                          gjo_scan_mode::exact);
+  expect_uniform(out, 32, std::string(194, 'A'));
+}
+
+TEST_F(GetJsonObjectTest, MergedRouteBatchCountCostBoundary)
+{
+  // Q=31 at 3151 B/row; capacities 9 and 36 leave tails of 7 and 16, respectively.
+  expect_budget_routes(64, 150, 11, 0, {{2 << 20, 124}, {8 << 20, 16}, {-1, 0}});
+}
+
+TEST_F(GetJsonObjectTest, MergedRouteRequestFloorSurvivesBatchSplit)
+{
+  // Q=23 with 204800 B scratch/path. Adding one byte moves capacity from 22 to 23.
+  constexpr int64_t budget = 22 * 204800;
+  expect_budget_routes(40,
+                       124,
+                       23,
+                       3,
+                       {{1 << 20, 124},
+                        {2 << 20, 124},
+                        {budget, 124},
+                        {budget + 1, 9},
+                        {budget + 204800, 9},
+                        {-1, 0}});
+}
+
+TEST_F(GetJsonObjectTest, MergedRouteCapSaturationAdmitsSampledComplete)
+{
+  // A request that fills the merged record budget (k_merged_max_paths) trips the sampled walk's
+  // member/credit cutoffs long before counting rows, so without the cap handler its batches all
+  // route general. With the handler, sampled-complete evidence admits the cap-sized request the
+  // way an unsaturated budget-width request is admitted. The census must carry rooted paths: a
+  // census with no depth-2 path has no design point and keeps the model's deny. The same rows
+  // with a single-quoted name deny in the walk and must keep routing general.
+  std::string row = "{";
+  for (int root = 0; root < 4; ++root) {
+    if (root > 0) { row += ","; }
+    row += '"' + std::string("f") + std::to_string(root) + "\":{";
+    for (int i = 0; i < 192; ++i) {
+      if (i > 0) { row += ","; }
+      auto const p = i * 4 + root;
+      row += R"("c)" + std::to_string(p) + R"(":"V)" + std::to_string(p) + '"';
+    }
+    row += "}";
+  }
+  row += "}";
+  auto const rows = same_rows(32, row);
+  auto column     = col_from(rows);
+
+  multi_paths paths;
+  paths.reserve(768);
+  for (int p = 0; p < 768; ++p) {
+    paths.push_back(named({"f" + std::to_string(p % 4), "c" + std::to_string(p)}));
+  }
+  auto out = routed(cudf::strings_column_view{column}, paths, std::vector<char>(768, 1));
+  for (std::size_t col = 0; col < out.size(); ++col) {
+    SCOPED_TRACE(testing::Message() << "capped path " << col);
+    multi_outputs one;
+    one.push_back(std::move(out[col]));
+    ASSERT_NO_FATAL_FAILURE(expect_uniform(one, 32, "V" + std::to_string(col)));
+  }
+
+  // Defect rows keep the model's deny: the single-quoted name makes the walk report deny, so the
+  // cap handler never fires and every batch stays general.
+  std::string denied_row = row;
+  denied_row.replace(denied_row.find("\"f0\""), 4, "'f0'");
+  auto denied_column = col_from(same_rows(32, denied_row));
+  auto denied = routed(cudf::strings_column_view{denied_column}, paths, std::vector<char>(768, 0));
+  for (std::size_t col = 0; col < denied.size(); ++col) {
+    SCOPED_TRACE(testing::Message() << "denied path " << col);
+    multi_outputs one;
+    one.push_back(std::move(denied[col]));
+    ASSERT_NO_FATAL_FAILURE(expect_uniform(one, 32, "V" + std::to_string(col)));
+  }
+}
+
+TEST_F(GetJsonObjectTest, MergedRouteCapSaturationDeniesDenseFlatUnsplitAndBatch4)
+{
+  // Dense-flat rows of 768 short members saturate the cap with no rooted path. Unsplit, the
+  // merged walk visits every root sibling of every row, and split batches route general before
+  // ever saturating, so no width keeps the cap admit: the unsplit request denies from the
+  // sampled scan, and both batch-4 clamps re-price through the exact walk.
+  std::string row = "{";
+  for (int p = 0; p < 768; ++p) {
+    if (p > 0) { row += ","; }
+    row +=
+      R"("k)" + std::string(4 - std::to_string(p).size(), '0') + std::to_string(p) + R"(":"x")";
+  }
+  row += "}";
+  auto const rows = same_rows(32, row);
+  auto column     = col_from(rows);
+  multi_paths paths;
+  paths.reserve(768);
+  for (int p = 0; p < 768; ++p) {
+    paths.push_back(
+      named({"k" + std::string(4 - std::to_string(p).size(), '0') + std::to_string(p)}));
+  }
+
+  auto const input = cudf::strings_column_view{column};
+  auto unsplit     = routed(input, paths, std::vector<char>(768, 0));
+  expect_uniform(unsplit, 32, "x");
+
+  auto const scratch = 10 * row.size() + 32 * row.size();
+  auto budget_split =
+    routed(input, paths, std::vector<char>(768, 0), gjo_scan_mode::exact, 3 * scratch + 1);
+  expect_uniform(budget_split, 32, "x");
+
+  std::vector<char> routes;
+  auto mode           = static_cast<gjo_scan_mode>(-1);
+  auto const stream   = cudf::get_default_stream();
+  auto const mr       = cudf::get_current_device_resource_ref();
+  auto override_split = spark_rapids_jni::detail::get_json_object(
+    input, paths, -1, 4, false, stream, mr, &routes, nullptr, &mode);
+  EXPECT_EQ(routes, std::vector<char>(768, 0));
+  EXPECT_EQ(mode, gjo_scan_mode::exact);
+  expect_uniform(override_split, 32, "x");
+}
+
+TEST_F(GetJsonObjectTest, MergedRouteCapSaturationClampedExactFallbackAdmitsLowMember)
+{
+  // A saturated scan leaves min_eligible at the cap on device; re-pricing a narrow batch through
+  // the exact walk must zero it first, or the atomic fetch_max clamps every threshold to the cap
+  // and denies a request the exact walk admits.
+  auto const value = std::string(100, 'A');
+  auto const row   = R"({"k0":")" + value + R"(","k1":")" + value + R"(","k2":")" + value +
+                   R"(","k3":")" + value + R"("})";
+  auto column      = col_from(same_rows(32, row));
+  auto const input = cudf::strings_column_view{column};
+  multi_paths paths;
+  paths.reserve(768);
+  for (int p = 0; p < 768; ++p) {
+    paths.push_back(named({"k" + std::to_string(p % 4)}));
+  }
+  std::vector<char> routes;
+  auto mode         = static_cast<gjo_scan_mode>(-1);
+  auto const stream = cudf::get_default_stream();
+  auto const mr     = cudf::get_current_device_resource_ref();
+  auto const out    = spark_rapids_jni::detail::get_json_object(
+    input, paths, -1, 16, false, stream, mr, &routes, nullptr, &mode);
+  EXPECT_EQ(routes, std::vector<char>(768, 1));
+  EXPECT_EQ(mode, gjo_scan_mode::exact);
+  expect_uniform(out, 32, value);
+}
+
+TEST_F(GetJsonObjectTest, MergedRouteCapSaturationRootedBudgetSplitAdmitsWideAndDeniesNarrow)
+{
+  // A fully rooted census keeps the cap admit on a wide budget split: the lexicographic batch
+  // descends only its own roots and skips the other subtrees wholesale. A narrow split re-prices
+  // through the exact walk and denies, and so does an explicit narrow override.
+  std::string row = "{";
+  for (int root = 0; root < 4; ++root) {
+    if (root > 0) { row += ","; }
+    row += '"' + std::string("f") + std::to_string(root) + "\":{";
+    for (int i = 0; i < 192; ++i) {
+      if (i > 0) { row += ","; }
+      row += R"("c)" + std::to_string(i * 4 + root) + R"(":"x")";
+    }
+    row += "}";
+  }
+  row += R"(,"pad":")" + std::string(1024, 'x') + R"("})";
+  auto const rows = same_rows(32, row);
+  auto column     = col_from(rows);
+  multi_paths paths;
+  paths.reserve(768);
+  for (int p = 0; p < 768; ++p) {
+    paths.push_back(named({"f" + std::to_string(p % 4), "c" + std::to_string(p)}));
+  }
+
+  auto const scratch = 10 * row.size() + 32 * row.size();
+  auto const input   = cudf::strings_column_view{column};
+  // Budget width 37, the design point: the rooted split admits from the merged minimum.
+  auto wide =
+    routed(input, paths, std::vector<char>(768, 1), gjo_scan_mode::sampled, 36 * scratch + 1);
+  expect_uniform(wide, 32, "x");
+
+  std::vector<char> routes;
+  auto mode           = static_cast<gjo_scan_mode>(-1);
+  auto const stream   = cudf::get_default_stream();
+  auto const mr       = cudf::get_current_device_resource_ref();
+  auto override_split = spark_rapids_jni::detail::get_json_object(
+    input, paths, -1, 4, false, stream, mr, &routes, nullptr, &mode);
+  EXPECT_EQ(routes, std::vector<char>(768, 0));
+  EXPECT_EQ(mode, gjo_scan_mode::exact);
+  expect_uniform(override_split, 32, "x");
+
+  // Tight budget width 4: the exact walk re-prices and denies.
+  auto narrow =
+    routed(input, paths, std::vector<char>(768, 0), gjo_scan_mode::exact, 3 * scratch + 1);
+  expect_uniform(narrow, 32, "x");
+}
+
+TEST_F(GetJsonObjectTest, MergedRouteScanBoundaries)
+{
+  auto const pad = R"(,"pad":")" + std::string(1024, 'p') + "\"}";
+  auto const row = R"({"k":'ok')" + pad;
+  multi_paths const paths(4, named({"k"}));
+  for (auto const& [json, merged] : std::array{std::pair{row + ' ', true},
+                                               std::pair{row + "  ", false},
+                                               std::pair{R"({'k':'ok')" + pad, false}}) {
+    auto const col = col_from(same_rows(32, json));
+    expect_uniform(
+      routed(cudf::strings_column_view{col}, paths, std::vector<char>(4, merged)), 32, "ok");
+  }
+  auto const open  = col_from(same_rows(32, row.substr(0, row.size() - 1)));
+  auto const nulls = expected_column(same_rows(32, ""), std::vector<bool>(32, false));
+  for (auto const& col : routed(cudf::strings_column_view{open}, paths, std::vector<char>(4))) {
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(nulls, *col);
+  }
+  for (int bytes : {4095, 4096}) {
+    auto const key   = std::string(bytes, 'L');
+    auto rival       = key;
+    rival[bytes / 2] = 'M';
+    auto const col =
+      col_from(same_rows(32, "{\"" + rival + R"(":"other",")" + key + R"(":"hit"})"));
+    auto const merged = bytes == 4095;
+    auto const mode   = bytes == 4095 ? gjo_scan_mode::sampled : gjo_scan_mode::exact;
+    auto const out    = routed(cudf::strings_column_view{col},
+                               {named({key}), named({rival}), named({key}), named({rival})},
+                            std::vector<char>(4, merged),
+                            mode);
+    for (std::size_t i = 0; i < out.size(); ++i) {
+      CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from(same_rows(32, i % 2 == 0 ? "hit" : "other")),
+                                     *out[i]);
+    }
+  }
+}
+
+TEST_F(GetJsonObjectTest, MergedRouteEmptyRowDoesNotVetoRequest)
+{
+  // An empty row parses to nothing on either route: it must not veto the sampled request as a
+  // deny sample, nor deny an exact request.
+  auto const row   = R"({"k":"ok","pad":")" + std::string(512, 'x') + "\"}";
+  auto const paths = multi_paths(8, named({"k"}));
+  // The sampled rows are {0, 9, 18, 27, 36, 45, 54, 63}; row 5 is the non-sample control.
+  for (int empty_row : {0, 9, 5, 63}) {
+    SCOPED_TRACE(empty_row);
+    auto rows           = same_rows(64, row);
+    rows[empty_row]     = "";
+    auto const col      = col_from(rows);
+    auto const input    = cudf::strings_column_view{col};
+    auto const out      = routed(input, paths, std::vector<char>(8, 1));
+    auto valid          = std::vector<bool>(64, true);
+    valid[empty_row]    = false;
+    auto const expected = expected_column(same_rows(64, "ok"), valid);
+    for (auto const& result : out) {
+      CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *result);
+    }
+  }
+  // Rows past the sample cap clip the sampled walk, forcing the exact pass over every row.
+  auto rows           = same_rows(64, R"({"k":"ok","pad":")" + std::string(12'270, 'x') + "\"})");
+  rows[3]             = "";
+  auto const col      = col_from(rows);
+  auto const input    = cudf::strings_column_view{col};
+  auto const out      = routed(input, paths, std::vector<char>(8, 1), gjo_scan_mode::exact);
+  auto valid          = std::vector<bool>(64, true);
+  valid[3]            = false;
+  auto const expected = expected_column(same_rows(64, "ok"), valid);
+  for (auto const& result : out) {
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *result);
+  }
+}
+
+TEST_F(GetJsonObjectTest, MergedRouteEdgeCaseParity)
+{
+  // Shapes that push the walk or the evaluators to their boundaries: truncated after `:` or
+  // `,`, a bad member after a matched one, duplicate-key descendants, scalar and null roots,
+  // and a single-quoted key. Sample rows stay healthy so the request still admits merged, and
+  // each edge shape must agree with the single-path evaluator per row.
+  std::array const edge_rows{R"({"a":)",
+                             R"({"x":1,)",
+                             R"({"a":{"v":"A"},"b":x})",
+                             R"({"a":[1],"a":{"v":1}})",
+                             R"("x","k":"v")",
+                             R"(null,"k":"v")",
+                             R"({'k':'v'})"};
+  auto const healthy = R"({"a":"A","b":"B","pad":")" + std::string(200, 'p') + "\"})";
+  multi_paths paths(8, named({"a"}));
+  for (int i = 1; i < 8; i += 3) {
+    paths[i] = named({"b"});
+  }
+  for (int i = 2; i < 8; i += 3) {
+    paths[i] = named({"k"});
+  }
+  for (auto const& edge : edge_rows) {
+    SCOPED_TRACE(edge);
+    // Pad the edge rows to the healthy length: tiny rows would collapse the request's average
+    // and deny the whole sampled walk before the edge shapes ever reach a merged batch.
+    auto rows = same_rows(64, edge + std::string(healthy.size() - std::strlen(edge), ' '));
+    for (int r = 0; r < 64; r += 9) {
+      rows[r] = healthy;
+    }  // Keep every sampled row healthy.
+    auto const col    = col_from(rows);
+    auto const input  = cudf::strings_column_view{col};
+    auto const merged = routed(input, paths, std::vector<char>(8, 1));
+    for (std::size_t i = 0; i < paths.size(); ++i) {
+      auto const oracle = spark_rapids_jni::get_json_object(input, paths[i]);
+      CUDF_TEST_EXPECT_COLUMNS_EQUAL(*oracle, *merged[i]);
+    }
+  }
+}
+
+TEST_F(GetJsonObjectTest, MergedRouteCompactContainerRawEligibility)
+{
+  // certify_raw_subtree's fallback branches: -0, floats, unicode/slash escapes, unquoted keys
+  // and control bytes fall back to the writer; compact canonical containers borrow raw bytes.
+  // Sample rows stay healthy so the container rows actually execute the merged route.
+  using container_case = std::pair<char const*, std::string>;
+  std::array const cases{
+    container_case{R"({"w":{"b":-0}})", R"({"b":0})"},
+    container_case{R"({"w":{"f":1.50}})", R"({"f":1.5})"},
+    container_case{R"({"w":{"s":"a\/b"}})", R"({"s":"a/b"})"},
+    container_case{R"({'w':{'q':1}})", R"({"q":1})"},
+    container_case{R"({"w":["\u0001"]})", std::string(R"([")") + '\x01' + R"("])"},
+    container_case{R"({"w":{"s":"q\"\\\n","u":"é"}})", R"({"s":"q\"\\\n","u":"é"})"}};
+  auto const healthy = R"({"w":{"v":1},"pad":")" + std::string(200, 'p') + "\"}";
+  multi_paths const paths(8, named({"w"}));
+  for (auto const& [row, expected] : cases) {
+    SCOPED_TRACE(row);
+    // Pad the case rows to the healthy length: tiny rows would collapse the request's average
+    // and deny the whole sampled walk before the containers ever reach a merged batch.
+    auto rows = same_rows(64, row + std::string(healthy.size() - std::strlen(row), ' '));
+    for (int r = 0; r < 64; r += 9) {
+      rows[r] = healthy;
+    }  // Keep every sampled row healthy.
+    auto const col    = col_from(rows);
+    auto const input  = cudf::strings_column_view{col};
+    auto const merged = routed(input, paths, std::vector<char>(8, 1));
+    auto const oracle = spark_rapids_jni::get_json_object(input, paths.front());
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*oracle, *merged[0]);
+    // Sample rows keep the healthy container; the other rows carry the case container.
+    std::vector<std::string> values(64, expected);
+    std::vector<bool> valid(64, true);
+    for (int r = 0; r < 64; r += 9) {
+      values[r] = R"({"v":1})";
+    }
+    CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(expected_column(values, valid), *merged[0]);
+  }
+}
+
+TEST_F(GetJsonObjectTest, MergedRouteDeepPairRowsParity)
+{
+  // One row over the pair-rows threshold forces R=2 on the deep evaluator; every row varies its
+  // deepest value so the deep walk executes across the whole row range.
+  int device = 0, sms = 0;
+  CUDF_CUDA_TRY(cudaGetDevice(&device));
+  CUDF_CUDA_TRY(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
+  int const n = sms * 32 + 1;
+  std::vector<std::string> rows(n);
+  for (int i = 0; i < n; ++i) {
+    rows[i] = R"({"d":{"e":{"f":{"g":{"h":"five)" + std::to_string(i % 10) + R"("}}}},"pad":")" +
+              std::string(400, 'p') + R"("})";
+  }
+  auto const col   = col_from(rows);
+  auto const input = cudf::strings_column_view{col};
+  multi_paths paths(8, named({"d", "e", "f", "g", "h"}));
+  for (int i = 1; i < 8; i += 2) {
+    paths[i] = named({"d", "e", "f", "g", "missing" + std::to_string(i)});
+  }
+  auto const merged =
+    routed(input, paths, std::vector<char>(8, 2), gjo_scan_mode::sampled, -1, false, 2);
+  std::vector<std::string> expected;
+  expected.reserve(rows.size());
+  for (int i = 0; i < n; ++i) {
+    expected.push_back("five" + std::to_string(i % 10));
+  }
+  std::vector<bool> const valid_all(n, true);
+  CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(expected_column(expected, valid_all), *merged[0]);
+  // Misses at the deepest level agree with the single-path evaluator per path.
+  for (std::size_t i = 1; i < merged.size(); ++i) {
+    CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*spark_rapids_jni::get_json_object(input, paths[i]),
+                                        *merged[i]);
+  }
+}
+
+TEST_F(GetJsonObjectTest, MergedRouteExactScanCountsMaskedBytes)
+{
+  using scan_case = std::tuple<int, int, char, gjo_scan_mode>;
+  // Slice-relative row 1 is not sampled; row 9 is. Both retain their bytes under a null.
+  for (auto const& [bytes, poison, route, scan] :
+       std::array{scan_case{12288, 1, 1, gjo_scan_mode::sampled},
+                  scan_case{12288, 9, 0, gjo_scan_mode::sampled},
+                  scan_case{12289, 1, 0, gjo_scan_mode::exact},
+                  scan_case{12289, -1, 1, gjo_scan_mode::exact}}) {
+    std::string const prefix = R"({"k":"ok","pad":")";
+    auto rows    = same_rows(66, prefix + std::string(bytes - prefix.size() - 2, 'p') + "\"}");
+    rows.front() = R"({'outside':1})" + std::string(20'000, ' ');
+    rows.back()  = R"({"outside":)";
+    std::vector<bool> valid(66, true);
+    if (poison >= 0) {
+      rows[poison + 1][1] = rows[poison + 1][3] = '\'';
+      valid[poison + 1]                         = false;
+    }
+    auto const col   = make_nonempty_nulls(rows, valid);
+    auto const input = cudf::strings_column_view{cudf::slice(*col, {1, 65}).front()};
+    // One extra budget byte permits four paths only with slice-relative scratch sizing.
+    auto const out = routed(
+      input, multi_paths(4, named({"k"})), std::vector<char>(4, route), scan, 3 * 74 * bytes + 1);
+    auto const expected =
+      poison < 0 ? col_from(same_rows(64, "ok"))
+                 : expected_column(same_rows(64, "ok"),
+                                   std::vector<bool>(valid.begin() + 1, valid.end() - 1));
+    for (auto const& result : out) {
+      CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *result);
+    }
+  }
+}
+
+TEST_F(GetJsonObjectTest, ParallelOverrideForcesBatchWidth)
+{
+  // Override 4 splits 8 identical k0 paths into two admitted width-4 batches; columns hold.
+  auto const col =
+    col_from(same_rows(32, R"({"k0":"AA","pad":")" + std::string(512, 'x') + "\"})"));
+  multi_paths const paths(8, named({"k0"}));
+  std::vector<char> routes;
+  int r_per_warp    = 0;
+  auto mode         = static_cast<gjo_scan_mode>(-1);
+  auto const stream = cudf::get_default_stream();
+  auto const mr     = cudf::get_current_device_resource_ref();
+  auto const out    = spark_rapids_jni::detail::get_json_object(
+    cudf::strings_column_view{col}, paths, -1, 4, false, stream, mr, &routes, &r_per_warp, &mode);
+  EXPECT_EQ(routes, std::vector<char>(8, 1));
+  EXPECT_EQ(r_per_warp, 1);
+  EXPECT_EQ(mode, gjo_scan_mode::sampled);
+  EXPECT_EQ(out.size(), paths.size());
+  expect_uniform(out, 32, "AA");
 }
