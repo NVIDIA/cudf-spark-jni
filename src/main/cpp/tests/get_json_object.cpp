@@ -644,7 +644,7 @@ void expect_budget_routes(int rows,
   }
   auto const ordinary = col_from(same_rows(rows, std::string(value_bytes, 'A')));
   auto const first    = col_from(same_rows(rows, std::string(value_bytes + extra, 'A')));
-  for (auto const [budget, spill] : budgets) {
+  for (auto const& [budget, spill] : budgets) {
     SCOPED_TRACE(budget);
     std::vector<char> routes(124, 1);
     std::fill_n(routes.begin(), spill, 0);
