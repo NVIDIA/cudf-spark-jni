@@ -579,22 +579,20 @@ namespace {
 // Builds a LIST<STRUCT<key,value>> column ("map") from flattened key/value
 // children and per-row offsets. Non-empty `row_validity` marks which rows are
 // valid; false entries produce null map rows.
-std::unique_ptr<cudf::column> make_map_column(
-  std::unique_ptr<cudf::column> keys_child,
-  std::unique_ptr<cudf::column> vals_child,
-  std::vector<cudf::size_type> const& offsets,
-  std::vector<bool> const& row_validity = {})
+std::unique_ptr<cudf::column> make_map_column(std::unique_ptr<cudf::column> keys_child,
+                                              std::unique_ptr<cudf::column> vals_child,
+                                              std::vector<cudf::size_type> const& offsets,
+                                              std::vector<bool> const& row_validity = {})
 {
   std::vector<std::unique_ptr<cudf::column>> struct_children;
   struct_children.push_back(std::move(keys_child));
   struct_children.push_back(std::move(vals_child));
-  auto struct_col =
-    cudf::test::structs_column_wrapper(std::move(struct_children)).release();
-  auto offsets_col = cudf::test::fixed_width_column_wrapper<cudf::size_type>(
-                      offsets.begin(), offsets.end())
-                      .release();
-  auto const num_rows = offsets.empty() ? cudf::size_type{0}
-                                        : static_cast<cudf::size_type>(offsets.size()) - 1;
+  auto struct_col = cudf::test::structs_column_wrapper(std::move(struct_children)).release();
+  auto offsets_col =
+    cudf::test::fixed_width_column_wrapper<cudf::size_type>(offsets.begin(), offsets.end())
+      .release();
+  auto const num_rows =
+    offsets.empty() ? cudf::size_type{0} : static_cast<cudf::size_type>(offsets.size()) - 1;
   auto [null_mask, null_count] = [&] {
     if (row_validity.empty()) {
       return std::make_pair(cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED),
@@ -669,12 +667,12 @@ TEST_F(MapZipWithUtilsTests, ModuloIndexBugTest)
     // row 0 has a single key/value while row 1 has five in both maps. The old
     // index math (`idx % d_values_sizes_offsets[d_key_index[idx]]`) attached
     // row 1's values to the wrong keys.
-    auto keys1 = cudf::test::fixed_width_column_wrapper<int32_t>{1, 10, 20, 30, 40, 50};
-    auto vals1 = cudf::test::fixed_width_column_wrapper<int32_t>{10, 1, 2, 3, 4, 5};
+    auto keys1     = cudf::test::fixed_width_column_wrapper<int32_t>{1, 10, 20, 30, 40, 50};
+    auto vals1     = cudf::test::fixed_width_column_wrapper<int32_t>{10, 1, 2, 3, 4, 5};
     auto list_col1 = make_map_column(keys1.release(), vals1.release(), {0, 1, 6});
 
-    auto keys2 = cudf::test::fixed_width_column_wrapper<int32_t>{1, 50, 30, 10, 60, 20};
-    auto vals2 = cudf::test::fixed_width_column_wrapper<int32_t>{100, 50, 30, 10, 60, 20};
+    auto keys2     = cudf::test::fixed_width_column_wrapper<int32_t>{1, 50, 30, 10, 60, 20};
+    auto vals2     = cudf::test::fixed_width_column_wrapper<int32_t>{100, 50, 30, 10, 60, 20};
     auto list_col2 = make_map_column(keys2.release(), vals2.release(), {0, 1, 6});
 
     auto results = spark_rapids_jni::map_zip(cudf::lists_column_view(*list_col1),
@@ -682,8 +680,8 @@ TEST_F(MapZipWithUtilsTests, ModuloIndexBugTest)
 
     auto const expected_keys =
       cudf::test::fixed_width_column_wrapper<int32_t>{1, 10, 20, 30, 40, 50, 60};
-    auto const expected_v1 = cudf::test::fixed_width_column_wrapper<int32_t>{
-      {10, 1, 2, 3, 4, 5, 0}, {1, 1, 1, 1, 1, 1, 0}};
+    auto const expected_v1 = cudf::test::fixed_width_column_wrapper<int32_t>{{10, 1, 2, 3, 4, 5, 0},
+                                                                             {1, 1, 1, 1, 1, 1, 0}};
     auto const expected_v2 = cudf::test::fixed_width_column_wrapper<int32_t>{
       {100, 10, 20, 30, 0, 50, 60}, {1, 1, 1, 1, 0, 1, 1}};
     expect_map_result(results->view(), {0, 1, 7}, expected_keys, expected_v1, expected_v2);
@@ -695,45 +693,44 @@ TEST_F(MapZipWithUtilsTests, ZeroOffsetRowFollowedByNonEmptyTest)
   {
     // Row 0's map1 is empty while row 1 is not: the first search key of row 1
     // gets a zero values_sizes_offsets prefix even though its row has compares.
-    auto keys1 = cudf::test::fixed_width_column_wrapper<int32_t>{2, 3};
-    auto vals1 = cudf::test::fixed_width_column_wrapper<int32_t>{20, 30};
+    auto keys1     = cudf::test::fixed_width_column_wrapper<int32_t>{2, 3};
+    auto vals1     = cudf::test::fixed_width_column_wrapper<int32_t>{20, 30};
     auto list_col1 = make_map_column(keys1.release(), vals1.release(), {0, 0, 2});
 
-    auto keys2 = cudf::test::fixed_width_column_wrapper<int32_t>{1, 3, 4};
-    auto vals2 = cudf::test::fixed_width_column_wrapper<int32_t>{10, 300, 400};
+    auto keys2     = cudf::test::fixed_width_column_wrapper<int32_t>{1, 3, 4};
+    auto vals2     = cudf::test::fixed_width_column_wrapper<int32_t>{10, 300, 400};
     auto list_col2 = make_map_column(keys2.release(), vals2.release(), {0, 1, 3});
 
     auto results = spark_rapids_jni::map_zip(cudf::lists_column_view(*list_col1),
                                              cudf::lists_column_view(*list_col2));
 
     auto const expected_keys = cudf::test::fixed_width_column_wrapper<int32_t>{1, 2, 3, 4};
-    auto const expected_v1    = cudf::test::fixed_width_column_wrapper<int32_t>{
-      {0, 20, 30, 0}, {0, 1, 1, 0}};
-    auto const expected_v2    = cudf::test::fixed_width_column_wrapper<int32_t>{
-      {10, 0, 300, 400}, {1, 0, 1, 1}};
+    auto const expected_v1 =
+      cudf::test::fixed_width_column_wrapper<int32_t>{{0, 20, 30, 0}, {0, 1, 1, 0}};
+    auto const expected_v2 =
+      cudf::test::fixed_width_column_wrapper<int32_t>{{10, 0, 300, 400}, {1, 0, 1, 1}};
     expect_map_result(results->view(), {0, 1, 4}, expected_keys, expected_v1, expected_v2);
   }
   {
     // Row 0's map1 is null while map2's row 0 is non-empty: for the map2 side of
     // indices_of, row 1's first key has values_sizes_offsets == 0 while
     // search_values.offsets[1] == 1, which used to index the wrong flattened row.
-    auto keys1 = cudf::test::fixed_width_column_wrapper<int32_t>{7, 8};
-    auto vals1 = cudf::test::fixed_width_column_wrapper<int32_t>{70, 80};
-    auto list_col1 =
-      make_map_column(keys1.release(), vals1.release(), {0, 0, 2}, {false, true});
+    auto keys1     = cudf::test::fixed_width_column_wrapper<int32_t>{7, 8};
+    auto vals1     = cudf::test::fixed_width_column_wrapper<int32_t>{70, 80};
+    auto list_col1 = make_map_column(keys1.release(), vals1.release(), {0, 0, 2}, {false, true});
 
-    auto keys2 = cudf::test::fixed_width_column_wrapper<int32_t>{99, 8, 9};
-    auto vals2 = cudf::test::fixed_width_column_wrapper<int32_t>{999, 800, 900};
+    auto keys2     = cudf::test::fixed_width_column_wrapper<int32_t>{99, 8, 9};
+    auto vals2     = cudf::test::fixed_width_column_wrapper<int32_t>{999, 800, 900};
     auto list_col2 = make_map_column(keys2.release(), vals2.release(), {0, 1, 3});
 
     auto results = spark_rapids_jni::map_zip(cudf::lists_column_view(*list_col1),
                                              cudf::lists_column_view(*list_col2));
 
     auto const expected_keys = cudf::test::fixed_width_column_wrapper<int32_t>{7, 8, 9};
-    auto const expected_v1    = cudf::test::fixed_width_column_wrapper<int32_t>{
-      {70, 80, 0}, {1, 1, 0}};
-    auto const expected_v2    = cudf::test::fixed_width_column_wrapper<int32_t>{
-      {0, 800, 900}, {0, 1, 1}};
+    auto const expected_v1 =
+      cudf::test::fixed_width_column_wrapper<int32_t>{{70, 80, 0}, {1, 1, 0}};
+    auto const expected_v2 =
+      cudf::test::fixed_width_column_wrapper<int32_t>{{0, 800, 900}, {0, 1, 1}};
     expect_map_result(
       results->view(), {0, 0, 3}, expected_keys, expected_v1, expected_v2, {false, true});
   }
@@ -744,26 +741,25 @@ TEST_F(MapZipWithUtilsTests, SlicedInputColumnsTest)
   {
     // Both inputs are 3-row maps sliced to rows [1, 3) before zipping; the
     // sliced offsets must still map keys to the right values.
-    auto keys1 = cudf::test::fixed_width_column_wrapper<int32_t>{100, 1, 2, 3, 4};
-    auto vals1 = cudf::test::fixed_width_column_wrapper<int32_t>{1, 10, 20, 30, 40};
+    auto keys1     = cudf::test::fixed_width_column_wrapper<int32_t>{100, 1, 2, 3, 4};
+    auto vals1     = cudf::test::fixed_width_column_wrapper<int32_t>{1, 10, 20, 30, 40};
     auto list_col1 = make_map_column(keys1.release(), vals1.release(), {0, 1, 3, 5});
 
-    auto keys2 = cudf::test::fixed_width_column_wrapper<int32_t>{200, 2, 5, 4};
-    auto vals2 = cudf::test::fixed_width_column_wrapper<int32_t>{2, 200, 500, 400};
+    auto keys2     = cudf::test::fixed_width_column_wrapper<int32_t>{200, 2, 5, 4};
+    auto vals2     = cudf::test::fixed_width_column_wrapper<int32_t>{2, 200, 500, 400};
     auto list_col2 = make_map_column(keys2.release(), vals2.release(), {0, 1, 3, 4});
 
     auto const sliced1 = cudf::slice(list_col1->view(), {1, 3})[0];
     auto const sliced2 = cudf::slice(list_col2->view(), {1, 3})[0];
 
-    auto results = spark_rapids_jni::map_zip(cudf::lists_column_view(sliced1),
-                                             cudf::lists_column_view(sliced2));
+    auto results =
+      spark_rapids_jni::map_zip(cudf::lists_column_view(sliced1), cudf::lists_column_view(sliced2));
 
-    auto const expected_keys =
-      cudf::test::fixed_width_column_wrapper<int32_t>{1, 2, 5, 3, 4};
-    auto const expected_v1    = cudf::test::fixed_width_column_wrapper<int32_t>{
-      {10, 20, 0, 30, 40}, {1, 1, 0, 1, 1}};
-    auto const expected_v2    = cudf::test::fixed_width_column_wrapper<int32_t>{
-      {0, 200, 500, 0, 400}, {0, 1, 1, 0, 1}};
+    auto const expected_keys = cudf::test::fixed_width_column_wrapper<int32_t>{1, 2, 5, 3, 4};
+    auto const expected_v1 =
+      cudf::test::fixed_width_column_wrapper<int32_t>{{10, 20, 0, 30, 40}, {1, 1, 0, 1, 1}};
+    auto const expected_v2 =
+      cudf::test::fixed_width_column_wrapper<int32_t>{{0, 200, 500, 0, 400}, {0, 1, 1, 0, 1}};
     expect_map_result(results->view(), {0, 3, 5}, expected_keys, expected_v1, expected_v2);
   }
 }
@@ -786,12 +782,11 @@ TEST_F(MapZipWithUtilsTests, NestedBinaryKeysTest)
 
     auto expected_keys_col =
       make_binary_column({{0x01, 0x02}, {0x02, 0x01}, {0x01, 0x03}, {0x01, 0x01}});
-    auto const expected_v1 = cudf::test::fixed_width_column_wrapper<int32_t>{
-      {4, 5, 8, 0}, {1, 1, 1, 0}};
-    auto const expected_v2 = cudf::test::fixed_width_column_wrapper<int32_t>{
-      {3, 7, 0, 6}, {1, 1, 0, 1}};
-    expect_map_result(
-      results->view(), {0, 4}, expected_keys_col->view(), expected_v1, expected_v2);
+    auto const expected_v1 =
+      cudf::test::fixed_width_column_wrapper<int32_t>{{4, 5, 8, 0}, {1, 1, 1, 0}};
+    auto const expected_v2 =
+      cudf::test::fixed_width_column_wrapper<int32_t>{{3, 7, 0, 6}, {1, 1, 0, 1}};
+    expect_map_result(results->view(), {0, 4}, expected_keys_col->view(), expected_v1, expected_v2);
   }
 }
 
@@ -799,17 +794,17 @@ TEST_F(MapZipWithUtilsTests, NestedStructAndListKeysTest)
 {
   {
     // STRUCT<INT32, STRING> keys across two rows with overlapping keys.
-    auto keys1_int  = cudf::test::fixed_width_column_wrapper<int32_t>{1, 2, 3};
-    auto keys1_str  = cudf::test::strings_column_wrapper{"a", "b", "c"};
-    auto keys1_col  = cudf::test::structs_column_wrapper({keys1_int, keys1_str}).release();
-    auto vals1      = cudf::test::fixed_width_column_wrapper<int32_t>{10, 20, 30};
-    auto list_col1  = make_map_column(std::move(keys1_col), vals1.release(), {0, 2, 3});
+    auto keys1_int = cudf::test::fixed_width_column_wrapper<int32_t>{1, 2, 3};
+    auto keys1_str = cudf::test::strings_column_wrapper{"a", "b", "c"};
+    auto keys1_col = cudf::test::structs_column_wrapper({keys1_int, keys1_str}).release();
+    auto vals1     = cudf::test::fixed_width_column_wrapper<int32_t>{10, 20, 30};
+    auto list_col1 = make_map_column(std::move(keys1_col), vals1.release(), {0, 2, 3});
 
-    auto keys2_int  = cudf::test::fixed_width_column_wrapper<int32_t>{2, 4, 3, 5};
-    auto keys2_str  = cudf::test::strings_column_wrapper{"b", "d", "c", "e"};
-    auto keys2_col  = cudf::test::structs_column_wrapper({keys2_int, keys2_str}).release();
-    auto vals2      = cudf::test::fixed_width_column_wrapper<int32_t>{200, 400, 300, 500};
-    auto list_col2  = make_map_column(std::move(keys2_col), vals2.release(), {0, 2, 4});
+    auto keys2_int = cudf::test::fixed_width_column_wrapper<int32_t>{2, 4, 3, 5};
+    auto keys2_str = cudf::test::strings_column_wrapper{"b", "d", "c", "e"};
+    auto keys2_col = cudf::test::structs_column_wrapper({keys2_int, keys2_str}).release();
+    auto vals2     = cudf::test::fixed_width_column_wrapper<int32_t>{200, 400, 300, 500};
+    auto list_col2 = make_map_column(std::move(keys2_col), vals2.release(), {0, 2, 4});
 
     auto results = spark_rapids_jni::map_zip(cudf::lists_column_view(*list_col1),
                                              cudf::lists_column_view(*list_col2));
@@ -818,10 +813,10 @@ TEST_F(MapZipWithUtilsTests, NestedStructAndListKeysTest)
     auto exp_keys_str = cudf::test::strings_column_wrapper{"a", "b", "d", "c", "e"};
     auto expected_keys_col =
       cudf::test::structs_column_wrapper({exp_keys_int, exp_keys_str}).release();
-    auto const expected_v1 = cudf::test::fixed_width_column_wrapper<int32_t>{
-      {10, 20, 0, 30, 0}, {1, 1, 0, 1, 0}};
-    auto const expected_v2 = cudf::test::fixed_width_column_wrapper<int32_t>{
-      {0, 200, 400, 300, 500}, {0, 1, 1, 1, 1}};
+    auto const expected_v1 =
+      cudf::test::fixed_width_column_wrapper<int32_t>{{10, 20, 0, 30, 0}, {1, 1, 0, 1, 0}};
+    auto const expected_v2 =
+      cudf::test::fixed_width_column_wrapper<int32_t>{{0, 200, 400, 300, 500}, {0, 1, 1, 1, 1}};
     expect_map_result(
       results->view(), {0, 3, 5}, expected_keys_col->view(), expected_v1, expected_v2);
   }
@@ -854,10 +849,10 @@ TEST_F(MapZipWithUtilsTests, NestedStructAndListKeysTest)
       cudf::test::fixed_width_column_wrapper<int32_t>{1, 2, 3, 6, 7, 4, 5}.release(),
       0,
       cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
-    auto const expected_v1 = cudf::test::fixed_width_column_wrapper<int32_t>{
-      {10, 20, 0, 30}, {1, 1, 0, 1}};
-    auto const expected_v2 = cudf::test::fixed_width_column_wrapper<int32_t>{
-      {0, 200, 400, 300}, {0, 1, 1, 1}};
+    auto const expected_v1 =
+      cudf::test::fixed_width_column_wrapper<int32_t>{{10, 20, 0, 30}, {1, 1, 0, 1}};
+    auto const expected_v2 =
+      cudf::test::fixed_width_column_wrapper<int32_t>{{0, 200, 400, 300}, {0, 1, 1, 1}};
     expect_map_result(
       results->view(), {0, 3, 4}, expected_keys_col->view(), expected_v1, expected_v2);
   }
@@ -868,45 +863,45 @@ TEST_F(MapZipWithUtilsTests, FloatingPointSpecialKeysTest)
   {
     // float keys: -0.0 and +0.0 compare equal, and NaN keys match each other.
     auto const nan_f = std::numeric_limits<float>::quiet_NaN();
-    auto keys1      = cudf::test::fixed_width_column_wrapper<float>{-0.0f, 1.5f, nan_f};
-    auto vals1      = cudf::test::fixed_width_column_wrapper<int32_t>{1, 3, 2};
-    auto list_col1  = make_map_column(keys1.release(), vals1.release(), {0, 3});
+    auto keys1       = cudf::test::fixed_width_column_wrapper<float>{-0.0f, 1.5f, nan_f};
+    auto vals1       = cudf::test::fixed_width_column_wrapper<int32_t>{1, 3, 2};
+    auto list_col1   = make_map_column(keys1.release(), vals1.release(), {0, 3});
 
-    auto keys2      = cudf::test::fixed_width_column_wrapper<float>{0.0f, 2.5f, nan_f};
-    auto vals2      = cudf::test::fixed_width_column_wrapper<int32_t>{10, 30, 20};
-    auto list_col2  = make_map_column(keys2.release(), vals2.release(), {0, 3});
+    auto keys2     = cudf::test::fixed_width_column_wrapper<float>{0.0f, 2.5f, nan_f};
+    auto vals2     = cudf::test::fixed_width_column_wrapper<int32_t>{10, 30, 20};
+    auto list_col2 = make_map_column(keys2.release(), vals2.release(), {0, 3});
 
     auto results = spark_rapids_jni::map_zip(cudf::lists_column_view(*list_col1),
                                              cudf::lists_column_view(*list_col2));
 
     auto const expected_keys =
       cudf::test::fixed_width_column_wrapper<float>{-0.0f, 1.5f, nan_f, 2.5f};
-    auto const expected_v1 = cudf::test::fixed_width_column_wrapper<int32_t>{
-      {1, 3, 2, 0}, {1, 1, 1, 0}};
-    auto const expected_v2 = cudf::test::fixed_width_column_wrapper<int32_t>{
-      {10, 0, 20, 30}, {1, 0, 1, 1}};
+    auto const expected_v1 =
+      cudf::test::fixed_width_column_wrapper<int32_t>{{1, 3, 2, 0}, {1, 1, 1, 0}};
+    auto const expected_v2 =
+      cudf::test::fixed_width_column_wrapper<int32_t>{{10, 0, 20, 30}, {1, 0, 1, 1}};
     expect_map_result(results->view(), {0, 4}, expected_keys, expected_v1, expected_v2);
   }
   {
     // Same coverage with double keys.
     auto const nan_d = std::numeric_limits<double>::quiet_NaN();
-    auto keys1      = cudf::test::fixed_width_column_wrapper<double>{-0.0, 1.5, nan_d};
-    auto vals1      = cudf::test::fixed_width_column_wrapper<int32_t>{1, 3, 2};
-    auto list_col1  = make_map_column(keys1.release(), vals1.release(), {0, 3});
+    auto keys1       = cudf::test::fixed_width_column_wrapper<double>{-0.0, 1.5, nan_d};
+    auto vals1       = cudf::test::fixed_width_column_wrapper<int32_t>{1, 3, 2};
+    auto list_col1   = make_map_column(keys1.release(), vals1.release(), {0, 3});
 
-    auto keys2      = cudf::test::fixed_width_column_wrapper<double>{0.0, 2.5, nan_d};
-    auto vals2      = cudf::test::fixed_width_column_wrapper<int32_t>{10, 30, 20};
-    auto list_col2  = make_map_column(keys2.release(), vals2.release(), {0, 3});
+    auto keys2     = cudf::test::fixed_width_column_wrapper<double>{0.0, 2.5, nan_d};
+    auto vals2     = cudf::test::fixed_width_column_wrapper<int32_t>{10, 30, 20};
+    auto list_col2 = make_map_column(keys2.release(), vals2.release(), {0, 3});
 
     auto results = spark_rapids_jni::map_zip(cudf::lists_column_view(*list_col1),
                                              cudf::lists_column_view(*list_col2));
 
     auto const expected_keys =
       cudf::test::fixed_width_column_wrapper<double>{-0.0, 1.5, nan_d, 2.5};
-    auto const expected_v1 = cudf::test::fixed_width_column_wrapper<int32_t>{
-      {1, 3, 2, 0}, {1, 1, 1, 0}};
-    auto const expected_v2 = cudf::test::fixed_width_column_wrapper<int32_t>{
-      {10, 0, 20, 30}, {1, 0, 1, 1}};
+    auto const expected_v1 =
+      cudf::test::fixed_width_column_wrapper<int32_t>{{1, 3, 2, 0}, {1, 1, 1, 0}};
+    auto const expected_v2 =
+      cudf::test::fixed_width_column_wrapper<int32_t>{{10, 0, 20, 30}, {1, 0, 1, 1}};
     expect_map_result(results->view(), {0, 4}, expected_keys, expected_v1, expected_v2);
   }
 }
@@ -915,12 +910,12 @@ TEST_F(MapZipWithUtilsTests, EmptyColumnsAndAllNullMapsTest)
 {
   {
     // 0-row inputs take the explicit empty path in map_zip.
-    auto keys1 = cudf::make_empty_column(cudf::type_id::INT32);
-    auto vals1 = cudf::make_empty_column(cudf::type_id::INT32);
+    auto keys1     = cudf::make_empty_column(cudf::type_id::INT32);
+    auto vals1     = cudf::make_empty_column(cudf::type_id::INT32);
     auto list_col1 = make_map_column(std::move(keys1), std::move(vals1), {});
 
-    auto keys2 = cudf::make_empty_column(cudf::type_id::INT32);
-    auto vals2 = cudf::make_empty_column(cudf::type_id::INT32);
+    auto keys2     = cudf::make_empty_column(cudf::type_id::INT32);
+    auto vals2     = cudf::make_empty_column(cudf::type_id::INT32);
     auto list_col2 = make_map_column(std::move(keys2), std::move(vals2), {});
 
     auto results = spark_rapids_jni::map_zip(cudf::lists_column_view(*list_col1),
@@ -935,44 +930,39 @@ TEST_F(MapZipWithUtilsTests, EmptyColumnsAndAllNullMapsTest)
   }
   {
     // All rows are valid but every map is empty.
-    auto keys1 = cudf::make_empty_column(cudf::type_id::INT32);
-    auto vals1 = cudf::make_empty_column(cudf::type_id::INT32);
+    auto keys1     = cudf::make_empty_column(cudf::type_id::INT32);
+    auto vals1     = cudf::make_empty_column(cudf::type_id::INT32);
     auto list_col1 = make_map_column(std::move(keys1), std::move(vals1), {0, 0, 0});
 
-    auto keys2 = cudf::make_empty_column(cudf::type_id::INT32);
-    auto vals2 = cudf::make_empty_column(cudf::type_id::INT32);
+    auto keys2     = cudf::make_empty_column(cudf::type_id::INT32);
+    auto vals2     = cudf::make_empty_column(cudf::type_id::INT32);
     auto list_col2 = make_map_column(std::move(keys2), std::move(vals2), {0, 0, 0});
 
     auto results = spark_rapids_jni::map_zip(cudf::lists_column_view(*list_col1),
                                              cudf::lists_column_view(*list_col2));
 
     auto const expected_keys = cudf::make_empty_column(cudf::type_id::INT32);
-    auto const expected_v1    = cudf::make_empty_column(cudf::type_id::INT32);
-    auto const expected_v2    = cudf::make_empty_column(cudf::type_id::INT32);
-    expect_map_result(results->view(),
-                      {0, 0, 0},
-                      expected_keys->view(),
-                      expected_v1->view(),
-                      expected_v2->view());
+    auto const expected_v1   = cudf::make_empty_column(cudf::type_id::INT32);
+    auto const expected_v2   = cudf::make_empty_column(cudf::type_id::INT32);
+    expect_map_result(
+      results->view(), {0, 0, 0}, expected_keys->view(), expected_v1->view(), expected_v2->view());
   }
   {
     // Every row of both maps is null; the result rows must all be null.
-    auto keys1 = cudf::make_empty_column(cudf::type_id::INT32);
-    auto vals1 = cudf::make_empty_column(cudf::type_id::INT32);
-    auto list_col1 =
-      make_map_column(std::move(keys1), std::move(vals1), {0, 0, 0}, {false, false});
+    auto keys1     = cudf::make_empty_column(cudf::type_id::INT32);
+    auto vals1     = cudf::make_empty_column(cudf::type_id::INT32);
+    auto list_col1 = make_map_column(std::move(keys1), std::move(vals1), {0, 0, 0}, {false, false});
 
-    auto keys2 = cudf::make_empty_column(cudf::type_id::INT32);
-    auto vals2 = cudf::make_empty_column(cudf::type_id::INT32);
-    auto list_col2 =
-      make_map_column(std::move(keys2), std::move(vals2), {0, 0, 0}, {false, false});
+    auto keys2     = cudf::make_empty_column(cudf::type_id::INT32);
+    auto vals2     = cudf::make_empty_column(cudf::type_id::INT32);
+    auto list_col2 = make_map_column(std::move(keys2), std::move(vals2), {0, 0, 0}, {false, false});
 
     auto results = spark_rapids_jni::map_zip(cudf::lists_column_view(*list_col1),
                                              cudf::lists_column_view(*list_col2));
 
     auto const expected_keys = cudf::make_empty_column(cudf::type_id::INT32);
-    auto const expected_v1    = cudf::make_empty_column(cudf::type_id::INT32);
-    auto const expected_v2    = cudf::make_empty_column(cudf::type_id::INT32);
+    auto const expected_v1   = cudf::make_empty_column(cudf::type_id::INT32);
+    auto const expected_v2   = cudf::make_empty_column(cudf::type_id::INT32);
     expect_map_result(results->view(),
                       {0, 0, 0},
                       expected_keys->view(),
@@ -1002,16 +992,12 @@ TEST_F(MapZipWithUtilsTests, DeterministicOrderRepeatedCallsTest)
     keys2_v.push_back(22);
     vals2_v.push_back(2200);
 
-    auto keys1 = cudf::test::fixed_width_column_wrapper<int32_t>(
-      keys1_v.begin(), keys1_v.end());
-    auto vals1 = cudf::test::fixed_width_column_wrapper<int32_t>(
-      vals1_v.begin(), vals1_v.end());
+    auto keys1 = cudf::test::fixed_width_column_wrapper<int32_t>(keys1_v.begin(), keys1_v.end());
+    auto vals1 = cudf::test::fixed_width_column_wrapper<int32_t>(vals1_v.begin(), vals1_v.end());
     auto list_col1 = make_map_column(keys1.release(), vals1.release(), {0, 20});
 
-    auto keys2 = cudf::test::fixed_width_column_wrapper<int32_t>(
-      keys2_v.begin(), keys2_v.end());
-    auto vals2 = cudf::test::fixed_width_column_wrapper<int32_t>(
-      vals2_v.begin(), vals2_v.end());
+    auto keys2 = cudf::test::fixed_width_column_wrapper<int32_t>(keys2_v.begin(), keys2_v.end());
+    auto vals2 = cudf::test::fixed_width_column_wrapper<int32_t>(vals2_v.begin(), vals2_v.end());
     auto list_col2 = make_map_column(keys2.release(), vals2.release(), {0, 22});
 
     std::vector<std::unique_ptr<cudf::column>> results;
@@ -1035,13 +1021,9 @@ TEST_F(MapZipWithUtilsTests, DeterministicOrderRepeatedCallsTest)
     auto const expected_keys = cudf::test::fixed_width_column_wrapper<int32_t>(
       expected_keys_v.begin(), expected_keys_v.end());
     auto const expected_v1 = cudf::test::fixed_width_column_wrapper<int32_t>(
-      expected_v1_data.begin(),
-      expected_v1_data.end(),
-      expected_v1_validity.begin());
+      expected_v1_data.begin(), expected_v1_data.end(), expected_v1_validity.begin());
     auto const expected_v2 = cudf::test::fixed_width_column_wrapper<int32_t>(
-      expected_v2_data.begin(),
-      expected_v2_data.end(),
-      expected_v2_validity.begin());
+      expected_v2_data.begin(), expected_v2_data.end(), expected_v2_validity.begin());
     expect_map_result(results[0]->view(), {0, 22}, expected_keys, expected_v1, expected_v2);
   }
 }

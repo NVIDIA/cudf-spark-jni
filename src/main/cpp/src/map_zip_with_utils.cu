@@ -90,37 +90,35 @@ std::unique_ptr<column> generate_labels(
  *         match `cudf::has_nested_columns` of the compared columns
  */
 template <bool has_nested_columns>
-void find_key_matches(
-  cuda::stream_ref stream,
-  cudf::detail::row::equality::two_table_comparator const& comparator,
-  bool const has_nulls,
-  size_type const total_compares,
-  size_type const* d_key_index,
-  size_type const* d_values_sizes_offsets,
-  size_type const* d_keys_labels,
-  size_type const* d_values_offsets,
-  size_type* d_results)
+void find_key_matches(cuda::stream_ref stream,
+                      cudf::detail::row::equality::two_table_comparator const& comparator,
+                      bool const has_nulls,
+                      size_type const total_compares,
+                      size_type const* d_key_index,
+                      size_type const* d_values_sizes_offsets,
+                      size_type const* d_keys_labels,
+                      size_type const* d_values_offsets,
+                      size_type* d_results)
 {
   auto const d_comp = comparator.equal_to<has_nested_columns>(cudf::nullate::DYNAMIC{has_nulls});
-  thrust::for_each(
-    rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
-    thrust::make_counting_iterator<size_type>(0),
-    thrust::make_counting_iterator<size_type>(total_compares),
-    [d_key_index,
-     d_values_sizes_offsets,
-     d_keys_labels,
-     d_values_offsets,
-     d_comp,
-     d_results] __device__(auto const idx) {
-      auto const k         = d_key_index[idx];
-      auto const local_idx = idx - d_values_sizes_offsets[k];
-      auto const row       = d_keys_labels[k];
-      auto const val_idx   = local_idx + d_values_offsets[row];
-      if (d_comp(static_cast<cudf::detail::row::lhs_index_type>(val_idx),
-                 static_cast<cudf::detail::row::rhs_index_type>(k))) {
-        atomicMax(&d_results[k], local_idx);
-      }
-    });
+  thrust::for_each(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
+                   thrust::make_counting_iterator<size_type>(0),
+                   thrust::make_counting_iterator<size_type>(total_compares),
+                   [d_key_index,
+                    d_values_sizes_offsets,
+                    d_keys_labels,
+                    d_values_offsets,
+                    d_comp,
+                    d_results] __device__(auto const idx) {
+                     auto const k         = d_key_index[idx];
+                     auto const local_idx = idx - d_values_sizes_offsets[k];
+                     auto const row       = d_keys_labels[k];
+                     auto const val_idx   = local_idx + d_values_offsets[row];
+                     if (d_comp(static_cast<cudf::detail::row::lhs_index_type>(val_idx),
+                                static_cast<cudf::detail::row::rhs_index_type>(k))) {
+                       atomicMax(&d_results[k], local_idx);
+                     }
+                   });
 }
 
 /**
@@ -272,26 +270,24 @@ std::unique_ptr<column> indices_of(
   // This tells us how many values we need to compare against for each key
   auto search_key_to_num_search_values = thrust::make_transform_iterator(
     thrust::make_counting_iterator(0),
-    cuda::proclaim_return_type<size_type>(
-      [values_sizes = values_sizes->view().begin<size_type>(),
-       keys_labels  = keys_labels->view().begin<size_type>(),
-       keys_nulls   = keys_nulls->view().begin<bool>(),
-       values_nulls = values_nulls->view().begin<bool>(),
-       num_keys] __device__(auto const idx) {
-        if (idx >= num_keys) { return size_type{0}; }
-        auto const keys_label = keys_labels[idx];
-        if (keys_nulls[keys_label] || values_nulls[keys_label]) { return size_type{0}; }
-        return values_sizes[keys_label];
-      }));
+    cuda::proclaim_return_type<size_type>([values_sizes = values_sizes->view().begin<size_type>(),
+                                           keys_labels  = keys_labels->view().begin<size_type>(),
+                                           keys_nulls   = keys_nulls->view().begin<bool>(),
+                                           values_nulls = values_nulls->view().begin<bool>(),
+                                           num_keys] __device__(auto const idx) {
+      if (idx >= num_keys) { return size_type{0}; }
+      auto const keys_label = keys_labels[idx];
+      if (keys_nulls[keys_label] || values_nulls[keys_label]) { return size_type{0}; }
+      return values_sizes[keys_label];
+    }));
 
   // Calculate cumulative offsets for the associated list sizes
   // This gives us the starting position for each key's value comparisons
-  auto values_sizes_offsets = make_numeric_column(
-    data_type(type_to_id<size_type>()),
-    num_keys + 1,
-    cudf::mask_state::UNALLOCATED,
-    stream,
-    cudf::get_current_device_resource_ref());
+  auto values_sizes_offsets   = make_numeric_column(data_type(type_to_id<size_type>()),
+                                                  num_keys + 1,
+                                                  cudf::mask_state::UNALLOCATED,
+                                                  stream,
+                                                  cudf::get_current_device_resource_ref());
   auto d_values_sizes_offsets = values_sizes_offsets->mutable_view().template data<size_type>();
   thrust::exclusive_scan(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
                          search_key_to_num_search_values,
@@ -300,12 +296,11 @@ std::unique_ptr<column> indices_of(
 
   // Create an array that maps each comparison to its corresponding key
   // This tells us which key we're comparing in each comparison operation.
-  auto key_index = make_numeric_column(
-    data_type(type_to_id<size_type>()),
-    total_compares,
-    cudf::mask_state::UNALLOCATED,
-    stream,
-    cudf::get_current_device_resource_ref());
+  auto key_index   = make_numeric_column(data_type(type_to_id<size_type>()),
+                                       total_compares,
+                                       cudf::mask_state::UNALLOCATED,
+                                       stream,
+                                       cudf::get_current_device_resource_ref());
   auto d_key_index = key_index->mutable_view().template data<size_type>();
 
   // Use label_segments to expand the key indices based on the list size offsets
@@ -365,8 +360,7 @@ std::unique_ptr<cudf::column> map_zip(
                "col2 must have exactly 1 child (STRUCT) column.");
   CUDF_EXPECTS(col2.child().num_children() == 2,
                "col2 key-value struct must have exactly 2 children.");
-  CUDF_EXPECTS(col1.size() == col2.size(),
-               "Input columns must have the same number of rows.");
+  CUDF_EXPECTS(col1.size() == col2.size(), "Input columns must have the same number of rows.");
 
   if (col1.is_empty()) {
     std::vector<std::unique_ptr<column>> value_pair_children;
@@ -405,8 +399,7 @@ std::unique_ptr<cudf::column> map_zip(
     col1.null_mask(),
     col1.null_count(),
     col1.offset(),
-    {col1.offsets(),
-     cudf::structs_column_view(col1.child()).get_sliced_child(0, stream)}};
+    {col1.offsets(), cudf::structs_column_view(col1.child()).get_sliced_child(0, stream)}};
   auto const map1_values = column_view{
     data_type{type_id::LIST},
     col1.size(),
@@ -414,8 +407,7 @@ std::unique_ptr<cudf::column> map_zip(
     col1.null_mask(),
     col1.null_count(),
     col1.offset(),
-    {col1.offsets(),
-     cudf::structs_column_view(col1.child()).get_sliced_child(1, stream)}};
+    {col1.offsets(), cudf::structs_column_view(col1.child()).get_sliced_child(1, stream)}};
 
   // Extract keys and values from the second map column (col2)
   // Create a column view that represents the keys and values part of col2
@@ -426,8 +418,7 @@ std::unique_ptr<cudf::column> map_zip(
     col2.null_mask(),
     col2.null_count(),
     col2.offset(),
-    {col2.offsets(),
-     cudf::structs_column_view(col2.child()).get_sliced_child(0, stream)}};
+    {col2.offsets(), cudf::structs_column_view(col2.child()).get_sliced_child(0, stream)}};
   auto const map2_values = column_view{
     data_type{type_id::LIST},
     col2.size(),
@@ -435,22 +426,21 @@ std::unique_ptr<cudf::column> map_zip(
     col2.null_mask(),
     col2.null_count(),
     col2.offset(),
-    {col2.offsets(),
-     cudf::structs_column_view(col2.child()).get_sliced_child(1, stream)}};
+    {col2.offsets(), cudf::structs_column_view(col2.child()).get_sliced_child(1, stream)}};
 
   // Find the union of all unique keys from both maps, keeping the first
   // occurrence so the output preserves map1 keys followed by map2-only keys.
-  auto const concat_keys = cudf::lists::concatenate_rows(
-    cudf::table_view{{map1_keys, map2_keys}},
-    cudf::lists::concatenate_null_policy::NULLIFY_OUTPUT_ROW,
-    stream,
-    cudf::get_current_device_resource_ref());
-  auto search_keys = cudf::lists::distinct(cudf::lists_column_view{concat_keys->view()},
-                                         cudf::null_equality::EQUAL,
-                                         cudf::nan_equality::ALL_EQUAL,
-                                         cudf::duplicate_keep_option::KEEP_FIRST,
-                                         stream,
-                                         mr);
+  auto const concat_keys =
+    cudf::lists::concatenate_rows(cudf::table_view{{map1_keys, map2_keys}},
+                                  cudf::lists::concatenate_null_policy::NULLIFY_OUTPUT_ROW,
+                                  stream,
+                                  cudf::get_current_device_resource_ref());
+  auto search_keys            = cudf::lists::distinct(cudf::lists_column_view{concat_keys->view()},
+                                           cudf::null_equality::EQUAL,
+                                           cudf::nan_equality::ALL_EQUAL,
+                                           cudf::duplicate_keep_option::KEEP_FIRST,
+                                           stream,
+                                           mr);
   auto const search_keys_list = cudf::lists_column_view(*search_keys);
 
   // Find the indices of each key in the first map
@@ -460,22 +450,20 @@ std::unique_ptr<cudf::column> map_zip(
 
   // Wrap the per-key indices in zero-copy list views sharing the search_keys offsets;
   // each output row has one index per union key in that row.
-  auto const map1_indices_list = column_view{
-    data_type{type_id::LIST},
-    search_keys_list.size(),
-    nullptr,
-    nullptr,
-    0,
-    0,
-    {search_keys_list.offsets(), map1_indices->view()}};
-  auto const map2_indices_list = column_view{
-    data_type{type_id::LIST},
-    search_keys_list.size(),
-    nullptr,
-    nullptr,
-    0,
-    0,
-    {search_keys_list.offsets(), map2_indices->view()}};
+  auto const map1_indices_list = column_view{data_type{type_id::LIST},
+                                             search_keys_list.size(),
+                                             nullptr,
+                                             nullptr,
+                                             0,
+                                             0,
+                                             {search_keys_list.offsets(), map1_indices->view()}};
+  auto const map2_indices_list = column_view{data_type{type_id::LIST},
+                                             search_keys_list.size(),
+                                             nullptr,
+                                             nullptr,
+                                             0,
+                                             0,
+                                             {search_keys_list.offsets(), map2_indices->view()}};
 
   // Gather the values from map1 and map2 using the calculated indices
   // This extracts the values corresponding to each key in the union
@@ -499,9 +487,9 @@ std::unique_ptr<cudf::column> map_zip(
   // Move the gathered value children and the search_keys offsets/child out of their
   // parent columns to assemble the result without deep copies. The gathered lists
   // share the search_keys row lengths, so the search_keys offsets describe them.
-  auto map1_gathered          = map1_values_list_gather->release();
-  auto map2_gathered          = map2_values_list_gather->release();
-  auto search_keys_contents   = search_keys->release();
+  auto map1_gathered        = map1_values_list_gather->release();
+  auto map2_gathered        = map2_values_list_gather->release();
+  auto search_keys_contents = search_keys->release();
 
   std::vector<std::unique_ptr<column>> value_pair_children;
   value_pair_children.push_back(
@@ -530,12 +518,12 @@ std::unique_ptr<cudf::column> map_zip(
                         mr);
   auto [result_mask, null_count] =
     cudf::bitmask_and(cudf::table_view({col1.parent(), col2.parent()}), stream, mr);
-  return make_lists_column(search_keys_size,
-                           std::move(
-                             search_keys_contents.children[cudf::lists_column_view::offsets_column_index]),
-                           std::move(map_structs),
-                           null_count,
-                           std::move(result_mask));
+  return make_lists_column(
+    search_keys_size,
+    std::move(search_keys_contents.children[cudf::lists_column_view::offsets_column_index]),
+    std::move(map_structs),
+    null_count,
+    std::move(result_mask));
 }
 
 }  // namespace spark_rapids_jni
