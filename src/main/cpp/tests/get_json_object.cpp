@@ -640,7 +640,7 @@ void expect_budget_routes(int rows,
   }
   auto const ordinary = col_from(same_rows(rows, std::string(value_bytes, 'A')));
   auto const first    = col_from(same_rows(rows, std::string(value_bytes + extra, 'A')));
-  for (auto const [budget, spill] : budgets) {
+  for (auto const& [budget, spill] : budgets) {
     SCOPED_TRACE(budget);
     std::vector<char> routes(124, 1);
     std::fill_n(routes.begin(), spill, 0);
@@ -738,7 +738,8 @@ TEST_F(GetJsonObjectTest, MergedRouteDepthFloors)
   auto valid      = std::vector<bool>(32, true);
   valid[1]        = false;
   auto const five = expected_column(same_rows(32, "five"), valid);
-  for (auto const [shallow, deep] : std::array{std::pair{3, 0}, std::pair{4, 7}, std::pair{1, 8}}) {
+  for (auto const& [shallow, deep] :
+       std::array{std::pair{3, 0}, std::pair{4, 7}, std::pair{1, 8}}) {
     SCOPED_TRACE(shallow);
     multi_paths paths(shallow, named({"s", "v"}));
     paths.insert(paths.end(), deep, named({"d", "e", "f", "g", "h"}));
