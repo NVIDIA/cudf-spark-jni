@@ -841,20 +841,24 @@ path_staging stage_commands(path_batch const& paths,
   CUDF_CUDA_TRY(cudaMemcpyAsync(d, h, bytes, cudaMemcpyDefault, stream.get()));
   return out;
 }
+// Launch overhead dominates small inputs; four warps times 16 B per path gives 768 in 48 KiB.
 constexpr int k_merged_max_paths      = 768;
 constexpr int k_merged_min_paths      = 4;
 constexpr int k_merged_max_depth      = 2;
 constexpr int k_merged_deep_max_depth = 5;
 constexpr int k_deep_merged_min_paths = 8;
 // A smaller group cannot amortize the merged launch overhead.
-constexpr int k_min_rows_per_family     = 32;
-constexpr int k_request_deny            = k_merged_max_paths + 1;
-constexpr int64_t k_request_credit      = 128;
-constexpr int64_t k_request_member_cost = 395;
-constexpr int64_t k_request_width_scale = 57;
-constexpr int64_t k_request_margin      = 88;
-constexpr int k_request_sample_bytes    = 12'288;
-constexpr int k_exact_scan_threads      = 64;
+constexpr int k_min_rows_per_family = 32;
+constexpr int k_request_deny        = k_merged_max_paths + 1;
+// A budget split wider than this amortizes a fully rooted census's subtree skipping; narrower
+// splits re-price through the exact walk.
+constexpr std::size_t k_cap_rooted_min_width = 32;
+constexpr int64_t k_request_credit           = 128;
+constexpr int64_t k_request_member_cost      = 395;
+constexpr int64_t k_request_width_scale      = 57;
+constexpr int64_t k_request_margin           = 88;
+constexpr int k_request_sample_bytes         = 12'288;
+constexpr int k_exact_scan_threads           = 64;
 
 // Byte sizing is exact in every state; a zero threshold requests the exact pass.
 struct request_scan {
@@ -1037,7 +1041,8 @@ walk_request_row(char const* row, int64_t len, request_limit limit, request_pref
 {
   using state = request_walk_state;
   enum { object = 1, want_name = 2, after_comma = 4, unpaid = 8 };
-  if (len == 0) { return {0, 0, state::deny}; }
+  // Null or empty rows parse to nothing on either route; they must not veto the request.
+  if (len == 0) { return {0, 0, state::complete}; }
   // A warm cursor follows a whole root member; the next token is still unconsumed.
   auto const end    = sampled ? cuda::std::min<int64_t>(len, k_request_sample_bytes) : len;
   auto const at_end = end == len ? state::deny : state::clipped;
@@ -1149,9 +1154,9 @@ __global__ void scan_request_kernel(cudf::detail::input_offsetalator offsets,
   // At the merged-record cap the member/credit cutoffs fire long before rows are counted, so
   // the walk prices counts only and lets the caller treat cap saturation as its limit signal.
   // The cutoff-free limit prices the full-cap design point on purpose: the cost model's
-  // width-linear extrapolation is invalid there, so the budget clamp that narrows `eligible`
-  // below governs only the non-saturated branch, and narrower executing batches still admit
-  // from the merged minimum.
+  // width-linear extrapolation is invalid there. Saturation is not automatically an admit:
+  // the caller re-prices narrow budget-clamped batches with the exact walk, and fully flat
+  // censuses keep the deny outright.
   bool const cap_saturated = sample_members && eligible_upper == k_merged_max_paths;
   if constexpr (sample_members) {
     __shared__ int64_t eligible;
@@ -1889,6 +1894,7 @@ void launch_merged_named(cudf::column_device_view const& input,
                          merged_group_plan const& plan,
                          int64_t max_row_size,
                          int8_t* depth_error,
+                         int* rows_per_warp_out,
                          cuda::stream_ref stream)
 {
   constexpr auto warps = k_merged_block_size / warp_size;
@@ -1903,6 +1909,7 @@ void launch_merged_named(cudf::column_device_view const& input,
   bool const pair_rows =
     rows > sms * warps * k_merged_min_blocks_per_sm && max_row_size <= k_packed_end_max;
   auto const launch = [&]<int Depth, int R>() {
+    if (rows_per_warp_out != nullptr) { *rows_per_warp_out = R; }
     auto const blocks = (rows + R * warps - 1) / (R * warps);
     get_json_object_kernel_merged_named<Depth, R>
       <<<blocks, k_merged_block_size, smem, stream.get()>>>(input, paths, plan.view, depth_error);
@@ -1992,6 +1999,7 @@ std::optional<grouped_upload> launch_grouped(
   int8_t* depth_error,
   bool use_last_non_null,
   int64_t max_row_size,
+  int* rows_per_warp_out,
   cuda::stream_ref stream)
 {
   auto const mr = cudf::get_current_device_resource_ref();
@@ -2025,10 +2033,10 @@ std::optional<grouped_upload> launch_grouped(
     cudaMemcpyAsync(device.data(), host.data(), bytes, cudaMemcpyDefault, stream.get()));
   bind_merged_plan_view(plan, reinterpret_cast<uint8_t const*>(device.data()));
   if (general.empty()) {
-    launch_merged_named(input, merged, plan, max_row_size, depth_error, stream);
+    launch_merged_named(input, merged, plan, max_row_size, depth_error, rows_per_warp_out, stream);
   } else {
     auto fork = cudf::detail::fork_streams(stream, 1);
-    launch_merged_named(input, merged, plan, max_row_size, depth_error, stream);
+    launch_merged_named(input, merged, plan, max_row_size, depth_error, rows_per_warp_out, stream);
     kernel_launcher::exec(input, general, depth_error, use_last_non_null, fork[0]);
     cudf::detail::join_streams(fork, stream);
   }
@@ -2086,7 +2094,8 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
   bool use_segmented_gather,
   cuda::stream_ref stream,
   rmm::device_async_resource_ref mr,
-  std::vector<char>* routes_out)
+  std::vector<char>* routes_out,
+  int* rows_per_warp_out)
 {
   auto const count  = paths.size();
   auto const rows   = input.size();
@@ -2097,7 +2106,8 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
   }
   auto host_flags     = cudf::detail::make_pinned_vector_async<int8_t>(count + 1, stream);
   auto const commands = stage_commands(paths, routes.general, stream);
-  cuda::device_buffer<row_pair> pairs(stream, mr, count * rows, cuda::no_init);
+  cuda::device_buffer<row_pair> pairs(
+    stream, cudf::get_current_device_resource_ref(), count * rows, cuda::no_init);
   std::vector<cuda::device_buffer<char>> scratch;
   std::vector<json_path_processing_data> jobs;
   rmm::device_uvector<int8_t> flags(count + 1, stream);
@@ -2105,7 +2115,7 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
   jobs.reserve(count);
   using cudf::detail::input_offsetalator;
   auto const add_slot = [&](std::size_t i, input_offsetalator slots, int64_t base, int64_t bytes) {
-    scratch.emplace_back(stream, mr, bytes, cuda::no_init);
+    scratch.emplace_back(stream, cudf::get_current_device_resource_ref(), bytes, cuda::no_init);
     jobs.push_back({commands.paths[i],
                     slots,
                     base,
@@ -2120,9 +2130,16 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
   auto const run_pass = [&](path_batch const& pass, grouped_routes const& plan) {
     auto const n = pass.size();
     CUDF_CUDA_TRY(cudaMemsetAsync(flags.data(), 0, n + 1, stream.get()));
-    auto* const depth = flags.data() + n;
-    [[maybe_unused]] auto const upload =
-      launch_grouped(input, pass, plan, jobs, depth, use_last_non_null, scan.max_row_bytes, stream);
+    auto* const depth                  = flags.data() + n;
+    [[maybe_unused]] auto const upload = launch_grouped(input,
+                                                        pass,
+                                                        plan,
+                                                        jobs,
+                                                        depth,
+                                                        use_last_non_null,
+                                                        scan.max_row_bytes,
+                                                        rows_per_warp_out,
+                                                        stream);
     CUDF_CUDA_TRY(
       cudaMemcpyAsync(host_flags.data(), flags.data(), n + 1, cudaMemcpyDefault, stream.get()));
     stream.sync();
@@ -2246,8 +2263,8 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
         return cuda::std::max(view[row].second,
                               static_cast<cudf::size_type>(offsets[row + 1] - offsets[row]));
       }));
-    auto [col, bytes] =
-      cudf::strings::detail::make_offsets_child_column(sizes, sizes + input.size(), stream, mr);
+    auto [col, bytes] = cudf::strings::detail::make_offsets_child_column(
+      sizes, sizes + input.size(), stream, cudf::get_current_device_resource_ref());
     add_slot(i, cudf::detail::offsetalator_factory::make_input_iterator(col->view()), 0, bytes);
     retry_offsets.emplace_back(std::move(col));
     retry_paths.emplace_back(paths[i]);
@@ -2270,11 +2287,13 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
   cuda::stream_ref stream,
   rmm::device_async_resource_ref mr,
   std::vector<char>* routes_out,
+  int* rows_per_warp_out,
   gjo_scan_mode* scan_mode)
 {
   auto const count = paths.size();
   std::vector<std::unique_ptr<cudf::column>> out(count);
   if (routes_out != nullptr) { routes_out->assign(count, 0); }
+  if (rows_per_warp_out != nullptr) { *rows_per_warp_out = 0; }
   if (scan_mode != nullptr) { *scan_mode = gjo_scan_mode::offset_only; }
   if (count == 0) { return out; }
   if (input.is_empty() || input.size() == input.null_count()) {
@@ -2287,7 +2306,7 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
     cudf::detail::offsetalator_factory::make_input_iterator(input.offsets(), input.offset());
   auto const rows  = input.size();
   auto const chars = input.chars_begin(stream);
-  int32_t eligible = 0;
+  int32_t eligible = 0, rooted = 0;
   if (!use_last_non_null && rows >= k_min_rows_per_family && count >= k_merged_min_paths &&
       (parallel_override <= 0 || parallel_override >= k_merged_min_paths)) {
     int32_t shallow = 0, deep = 0;
@@ -2297,6 +2316,7 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
         if (deep < k_merged_max_paths) { ++deep; }
       } else if (depth != 0 && shallow < k_merged_max_paths) {
         ++shallow;
+        if (depth == k_merged_max_depth) { ++rooted; }
       }
     }
     if (deep < k_deep_merged_min_paths ||
@@ -2329,7 +2349,26 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
                      : (memory_budget_bytes <= 0 || scratch_size == 0)
                        ? count
                        : static_cast<std::size_t>(1 + (memory_budget_bytes - 1) / scratch_size);
-  if (scan.min_eligible == 0) {
+  // Cap saturation is the cost model's validity limit: the model's linear width extrapolation
+  // cannot price the general route's per-path work, so sampled completeness evidence admits the
+  // request at its design point. The design points re-admit from the merged minimum: full-width
+  // execution of a census with rooted paths, or a fully rooted census whose budget split is wide
+  // enough to amortize its subtree skipping. A census with no rooted paths has no design point:
+  // unsplit, its walk visits every root sibling of every row and the deny stands; a split routes
+  // general long before saturating, so narrower saturated batches re-price through the exact walk.
+  bool const cap_admit = scan.min_eligible == k_merged_max_paths && eligible == k_merged_max_paths;
+  bool const cap_remapped =
+    rooted != 0 &&
+    (width >= static_cast<std::size_t>(k_merged_max_paths) ||
+     (parallel_override <= 0 && rooted == k_merged_max_paths && width >= k_cap_rooted_min_width));
+  bool const cap_denied = rooted == 0 && width >= static_cast<std::size_t>(k_merged_max_paths);
+  if (scan.min_eligible == 0 || (cap_admit && !cap_remapped && !cap_denied)) {
+    if (scan.min_eligible != 0) {
+      // scan_exact_admission accumulates via atomic fetch_max; a saturated scan leaves
+      // min_eligible at the cap, which would clamp every re-priced threshold to the cap.
+      CUDF_CUDA_TRY(
+        cudaMemsetAsync(&d_scan.data()->min_eligible, 0, sizeof(scan.min_eligible), stream.get()));
+    }
     int device = 0, sms = 0;
     CUDF_CUDA_TRY(cudaGetDevice(&device));
     CUDF_CUDA_TRY(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
@@ -2347,13 +2386,14 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
     stream.sync();
     scan.min_eligible = h_scan[0].min_eligible;
     if (scan_mode != nullptr) { *scan_mode = gjo_scan_mode::exact; }
-  } else if (scan.min_eligible == k_merged_max_paths && eligible == k_merged_max_paths) {
-    // Cap saturation is the cost model's validity limit: the model's linear width extrapolation
-    // cannot price the general route's per-path work, so the sampled completeness evidence alone
-    // admits the request at its design point. Batches below the minimum still spill general.
-    // The design point prices the request's path census, not the executing chunk width:
-    // budget-clamped widths and tail chunks below the cap still admit from the merged minimum.
-    scan.min_eligible = k_merged_min_paths;
+  } else if (cap_admit) {
+    if (cap_denied) {
+      // plan_routes compares the executing chunk's merged count against min_eligible; a full-cap
+      // chunk would still admit from the cap, so push past k_request_deny to deny every chunk.
+      scan.min_eligible = k_request_deny;
+    } else {
+      scan.min_eligible = k_merged_min_paths;
+    }
   }
   auto const device = cudf::column_device_view::create(
     input.parent(), stream, cudf::get_current_device_resource_ref());
@@ -2377,7 +2417,8 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
                            use_segmented_gather,
                            stream,
                            mr,
-                           observed);
+                           observed,
+                           rows_per_warp_out);
     for (std::size_t i = 0; i < size; ++i) {
       auto const id = order[begin + i];
       out[id]       = std::move(next[i]);

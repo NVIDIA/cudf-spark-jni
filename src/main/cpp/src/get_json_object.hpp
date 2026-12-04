@@ -106,8 +106,9 @@ namespace detail {
 // Scan work selected for the request; offset sizing is exact in all three modes.
 enum class gjo_scan_mode { offset_only, sampled, exact };
 
-// The optional test observer records first-pass routes in request order: 0 general, 1 shallow;
-// higher codes are reserved for deeper families. It does not change admission.
+// The optional test observers record first-pass behavior without changing admission. Route codes
+// are per path in request order: 0 general, 1 shallow; higher codes are reserved for deeper
+// families. Rows per warp reports the merged launch's instantiated R (1 or 2; 0 if none ran).
 std::vector<std::unique_ptr<cudf::column>> get_json_object(
   cudf::strings_column_view const& input,
   std::vector<std::vector<std::tuple<path_instruction_type, std::string, int32_t>>> const&
@@ -118,6 +119,7 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
   cuda::stream_ref stream,
   rmm::device_async_resource_ref mr,
   std::vector<char>* merged_routed_out = nullptr,
+  int* merged_rows_per_warp            = nullptr,
   gjo_scan_mode* scan_mode             = nullptr);
 
 }  // namespace detail
