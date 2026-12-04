@@ -15,6 +15,7 @@
  */
 
 #include "get_json_object.hpp"
+#include "get_json_object_detail.hpp"
 #include "json_parser.cuh"
 #include "nvtx_ranges.hpp"
 #include "utilities/iterator.cuh"
