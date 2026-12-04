@@ -54,7 +54,7 @@
 #include <cstdint>
 #include <numeric>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace detail {
 
@@ -1050,7 +1050,7 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object_batch(
       oob_indices.emplace_back(idx);
 
       // Non-OOB rows' discarded writes never exceed their input row size.
-      auto const size_it = spark_rapids_jni::util::make_counting_transform_iterator(
+      auto const size_it = cudf_spark_jni::util::make_counting_transform_iterator(
         0,
         cuda::proclaim_return_type<cudf::size_type>(
           [string_pairs = out_sview.data(), in_offsets] __device__(auto const idx) {
@@ -1242,4 +1242,4 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object_multiple_paths(
     input, json_paths, memory_budget_bytes, parallel_override, true, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

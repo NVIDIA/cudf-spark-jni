@@ -21,7 +21,7 @@
 
 #include <cuda/stream>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 /**
  * @brief Throws exception_with_row_index if has any row is invalid for a unary operation.
@@ -98,4 +98,4 @@ void throw_row_error_if_any(cudf::scalar const& input1,
                             cudf::column_view const& result,
                             cuda::stream_ref stream = cudf::get_default_stream());
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

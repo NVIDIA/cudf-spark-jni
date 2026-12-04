@@ -37,7 +37,7 @@ TEST_F(UtilitiesTest, RoundUpSafe)
     constexpr T multiple = 8;
     constexpr T largest  = std::numeric_limits<T>::max() / multiple * multiple;
 
-    using spark_rapids_jni::util::round_up_safe;
+    using cudf_spark_jni::util::round_up_safe;
     EXPECT_EQ(round_up_safe(zero, multiple), zero);
     EXPECT_EQ(round_up_safe(multiple, multiple), multiple);
     EXPECT_EQ(round_up_safe(largest - T{1}, multiple), largest);
@@ -63,7 +63,7 @@ TEST_F(UtilitiesTest, BitwiseOr)
 
     std::vector<cudf::bitmask_type> expect{
       0x11111001, 0xffffffff, 0xffff0000, 0xf101010f, 0xab0100ab};
-    auto d_result = spark_rapids_jni::bitmask_bitwise_or({{da}, {db}}, stream);
+    auto d_result = cudf_spark_jni::bitmask_bitwise_or({{da}, {db}}, stream);
     CUDF_EXPECTS(d_result->size() == expect.size(), "Unexpected output size");
     std::vector<cudf::bitmask_type> result(expect.size());
     cudaMemcpy(result.data(),
@@ -94,7 +94,7 @@ TEST_F(UtilitiesTest, BitwiseOr)
 
     std::vector<cudf::bitmask_type> expect{
       0x10011001, 0x0000ffff, 0xffff0000, 0x01010101, 0xab0000ab};
-    auto d_result = spark_rapids_jni::bitmask_bitwise_or({{da}, {db}, {dc}, {dd}}, stream);
+    auto d_result = cudf_spark_jni::bitmask_bitwise_or({{da}, {db}, {dc}, {dd}}, stream);
     CUDF_EXPECTS(d_result->size() == expect.size(), "Unexpected output size");
     std::vector<cudf::bitmask_type> result(expect.size());
     cudaMemcpy(result.data(),
@@ -112,7 +112,7 @@ TEST_F(UtilitiesTest, BitwiseOrEmptyInput)
 
   rmm::device_uvector<cudf::bitmask_type> da(0, stream);
   rmm::device_uvector<cudf::bitmask_type> db(0, stream);
-  auto result = spark_rapids_jni::bitmask_bitwise_or({{da}, {db}}, stream);
+  auto result = cudf_spark_jni::bitmask_bitwise_or({{da}, {db}}, stream);
   CUDF_EXPECTS(result->size() == 0, "Expected empty output");
 }
 
@@ -129,10 +129,10 @@ TEST_F(UtilitiesTest, BitwiseOrExpectedFailures)
     rmm::device_uvector<cudf::bitmask_type> db(b.size(), stream);
     cudaMemcpyAsync(db.data(), b.data(), sizeof(cudf::bitmask_type) * b.size(), cudaMemcpyDefault);
 
-    EXPECT_THROW(spark_rapids_jni::bitmask_bitwise_or({{da}, {db}}, stream), cudf::logic_error);
+    EXPECT_THROW(cudf_spark_jni::bitmask_bitwise_or({{da}, {db}}, stream), cudf::logic_error);
   }
 
   {
-    EXPECT_THROW(spark_rapids_jni::bitmask_bitwise_or({}, stream), cudf::logic_error);
+    EXPECT_THROW(cudf_spark_jni::bitmask_bitwise_or({}, stream), cudf::logic_error);
   }
 }

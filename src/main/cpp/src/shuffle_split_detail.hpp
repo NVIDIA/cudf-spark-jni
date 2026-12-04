@@ -18,7 +18,7 @@
 
 #include <cuda/std/type_traits>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace detail {
 
@@ -97,4 +97,4 @@ enum class buffer_type { VALIDITY = 0, OFFSETS = 1, DATA = 2 };
 
 }  // namespace detail
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

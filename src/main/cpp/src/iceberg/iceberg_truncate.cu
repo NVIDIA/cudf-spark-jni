@@ -36,7 +36,7 @@
 
 #include <cstdint>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 
@@ -270,4 +270,4 @@ std::unique_ptr<cudf::column> truncate_binary(cudf::column_view const& input,
   return truncate_binary_impl(input, truncate_length, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

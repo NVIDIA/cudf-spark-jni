@@ -46,7 +46,7 @@
 #include <cstdint>
 #include <memory>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 
@@ -356,4 +356,4 @@ std::unique_ptr<cudf::column> map_from_entries(cudf::column_view const& input,
                                  std::move(null_mask_buf));
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

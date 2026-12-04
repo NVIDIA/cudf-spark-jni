@@ -30,7 +30,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_iceberg_IcebergDateTime
   {
     cudf::jni::auto_set_device(env);
     auto const input_cv = std::bit_cast<cudf::column_view const*>(input);
-    auto output         = spark_rapids_jni::years_from_epoch(*input_cv);
+    auto output         = cudf_spark_jni::years_from_epoch(*input_cv);
     return std::bit_cast<jlong>(output.release());
   }
   JNI_CATCH(env, 0);
@@ -47,7 +47,7 @@ Java_com_nvidia_spark_rapids_jni_iceberg_IcebergDateTimeUtil_monthsFromEpoch(JNI
   {
     cudf::jni::auto_set_device(env);
     auto const input_cv = std::bit_cast<cudf::column_view const*>(input);
-    auto output         = spark_rapids_jni::months_from_epoch(*input_cv);
+    auto output         = cudf_spark_jni::months_from_epoch(*input_cv);
     return std::bit_cast<jlong>(output.release());
   }
   JNI_CATCH(env, 0);
@@ -62,7 +62,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_iceberg_IcebergDateTime
   {
     cudf::jni::auto_set_device(env);
     auto const input_cv = std::bit_cast<cudf::column_view const*>(input);
-    auto output         = spark_rapids_jni::days_from_epoch(*input_cv);
+    auto output         = cudf_spark_jni::days_from_epoch(*input_cv);
     return std::bit_cast<jlong>(output.release());
   }
   JNI_CATCH(env, 0);
@@ -77,7 +77,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_iceberg_IcebergDateTime
   {
     cudf::jni::auto_set_device(env);
     auto const input_cv = std::bit_cast<cudf::column_view const*>(input);
-    auto output         = spark_rapids_jni::hours_from_epoch(*input_cv);
+    auto output         = cudf_spark_jni::hours_from_epoch(*input_cv);
     return std::bit_cast<jlong>(output.release());
   }
   JNI_CATCH(env, 0);

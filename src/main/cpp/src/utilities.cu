@@ -28,7 +28,7 @@
 #include <cuda/functional>
 #include <cuda/stream>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 bool is_basic_spark_numeric(cudf::data_type type)
 {
@@ -79,4 +79,4 @@ std::unique_ptr<cuda::device_buffer<cudf::bitmask_type>> bitmask_bitwise_or(
   return out;
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

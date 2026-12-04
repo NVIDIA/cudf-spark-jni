@@ -27,7 +27,7 @@
 #include <cuda/std/utility>
 #include <thrust/binary_search.h>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 /**
  * @brief The utilities for date and time.
@@ -606,4 +606,4 @@ __device__ static timestamp_type convert_timestamp(
   return to_utc ? timestamp - utc_offset : timestamp + utc_offset;
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

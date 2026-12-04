@@ -48,7 +48,7 @@ class ProtobufHelpersTest : public cudf::test::BaseFixture {};
 
 namespace {
 
-namespace protobuf = spark_rapids_jni::protobuf;
+namespace protobuf = cudf_spark_jni::protobuf;
 
 protobuf::protobuf_decode_context make_numeric_enum_context(int64_t default_value)
 {
@@ -145,7 +145,7 @@ TEST_F(ProtobufHelpersTest, NullMaskFromPaddedValidUsesZeroLogicalRows)
                                 cudaMemcpyDefault,
                                 stream.get()));
 
-  auto [mask, null_count] = spark_rapids_jni::protobuf::detail::make_null_mask_from_valid(
+  auto [mask, null_count] = cudf_spark_jni::protobuf::detail::make_null_mask_from_valid(
     valid, 0, stream, cudf::get_current_device_resource_ref());
 
   EXPECT_EQ(0u, mask.size());
@@ -165,7 +165,7 @@ TEST_F(ProtobufHelpersTest, NullMaskFromPaddedValidIgnoresTail)
                                 cudaMemcpyDefault,
                                 stream.get()));
 
-  auto [mask, null_count] = spark_rapids_jni::protobuf::detail::make_null_mask_from_valid(
+  auto [mask, null_count] = cudf_spark_jni::protobuf::detail::make_null_mask_from_valid(
     valid, 2, stream, cudf::get_current_device_resource_ref());
 
   EXPECT_EQ(cudf::bitmask_allocation_size_words(2), mask.size());
@@ -195,7 +195,7 @@ TEST_F(ProtobufHelpersTest, NullMaskFromAllValidRowsIsEmpty)
                                 cudaMemcpyDefault,
                                 stream.get()));
 
-  auto [mask, null_count] = spark_rapids_jni::protobuf::detail::make_null_mask_from_valid(
+  auto [mask, null_count] = cudf_spark_jni::protobuf::detail::make_null_mask_from_valid(
     valid, h_valid.size(), stream, cudf::get_current_device_resource_ref());
 
   EXPECT_EQ(0u, mask.size());
@@ -203,18 +203,18 @@ TEST_F(ProtobufHelpersTest, NullMaskFromAllValidRowsIsEmpty)
   EXPECT_EQ(0, null_count);
 }
 
-namespace spark_rapids_jni::protobuf::detail {
+namespace cudf_spark_jni::protobuf::detail {
 
 std::ostream& operator<<(std::ostream& out, field_location const& location)
 {
   return out << "{offset=" << location.offset << ", length=" << location.length << "}";
 }
 
-}  // namespace spark_rapids_jni::protobuf::detail
+}  // namespace cudf_spark_jni::protobuf::detail
 
 namespace {
 
-namespace protobuf_detail = spark_rapids_jni::protobuf::detail;
+namespace protobuf_detail = cudf_spark_jni::protobuf::detail;
 using protobuf_detail::field_location;
 
 // Named accessors avoid member-pointer template arguments in NVCC's generated host stubs.

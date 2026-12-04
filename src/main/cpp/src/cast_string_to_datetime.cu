@@ -41,7 +41,7 @@
 /**
  * This file is ported from Spark version 3.5.0 SparkDateTimeUtils.scala
  */
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 
@@ -782,7 +782,7 @@ struct parse_timestamp_string_fn {
 
           // Step 1: rebase `current_seconds_since_epoch` from utc timezone to
           // local timezone to get the current date
-          auto rebased_seconds = spark_rapids_jni::convert_timestamp<cudf::timestamp_s>(
+          auto rebased_seconds = cudf_spark_jni::convert_timestamp<cudf::timestamp_s>(
             cudf::timestamp_s{cudf::duration_s{current_seconds_since_epoch}},
             fixed_transitions,
             dst_rules,
@@ -906,7 +906,7 @@ std::unique_ptr<cudf::column> parse_timestamp_strings(
   int64_t default_epoch_day,
   cudf::column_view const& tz_name_to_index_map,
   cudf::table_view const& tz_info_table,
-  spark_rapids_jni::spark_system const& spark_system,
+  cudf_spark_jni::spark_system const& spark_system,
   cuda::stream_ref stream,
   rmm::device_async_resource_ref mr)
 {
@@ -932,4 +932,4 @@ std::unique_ptr<cudf::column> parse_strings_to_date(cudf::strings_column_view co
   return date_parse::parse_dates(input, date_parse::cast_parser{}, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

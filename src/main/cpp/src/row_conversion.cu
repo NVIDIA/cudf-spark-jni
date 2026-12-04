@@ -88,7 +88,7 @@ using detail::make_device_uvector;
 using detail::make_device_uvector_async;
 using rmm::device_uvector;
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 namespace detail {
 
 /*
@@ -1436,7 +1436,7 @@ std::vector<detail::tile_info> build_validity_tile_infos(size_type const& num_co
 
   // we fit as much as we can given the column stride note that an element in the table takes just 1
   // bit, but a row with a single element still takes 8 bytes!
-  auto const bytes_per_row = spark_rapids_jni::util::round_up_safe(
+  auto const bytes_per_row = cudf_spark_jni::util::round_up_safe(
     cuda::ceil_div(column_stride, CHAR_BIT), JCUDF_ROW_ALIGNMENT);
   auto const row_stride =
     std::min(num_rows, cuda::round_down(shmem_limit_per_tile / bytes_per_row, 64));
@@ -1580,7 +1580,7 @@ batch_data build_batches(size_type num_rows,
     auto const num_entries = row_end - last_row_end + 1;
     device_uvector<size_type> output_batch_row_offsets(num_entries, stream, mr);
 
-    auto row_size_iter_bounded = spark_rapids_jni::util::make_counting_transform_iterator(
+    auto row_size_iter_bounded = cudf_spark_jni::util::make_counting_transform_iterator(
       0, row_size_functor(row_end, row_sizes, last_row_end));
 
     thrust::exclusive_scan(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
@@ -1689,7 +1689,7 @@ size_type build_tiles(
                    num_tiles.end());
 
   device_uvector<size_type> tile_starts(num_batches + 1, stream);
-  auto tile_iter = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto tile_iter = cudf_spark_jni::util::make_counting_transform_iterator(
     0,
     cuda::proclaim_return_type<size_type>(
       [num_tiles = num_tiles.data(), num_batches] __device__(auto i) {
@@ -1769,7 +1769,7 @@ void determine_tiles(std::vector<size_type> const& column_sizes,
   // or columns.
   auto const square_bias         = 32;  // bias towards columns for performance reasons
   auto const optimal_square_len  = static_cast<size_type>(sqrt(shmem_limit_per_tile));
-  auto const desired_tile_height = spark_rapids_jni::util::round_up_safe<int>(
+  auto const desired_tile_height = cudf_spark_jni::util::round_up_safe<int>(
     std::min(optimal_square_len / square_bias, total_number_of_rows), cudf::detail::warp_size);
   auto const tile_height = std::clamp(desired_tile_height, 1, first_row_batch_size);
 
@@ -2161,7 +2161,7 @@ std::vector<std::unique_ptr<column>> convert_to_rows(table_view const& tbl,
     auto offset_data = detail::build_string_row_offsets(tbl, size_per_row, stream);
     auto& row_sizes  = std::get<0>(offset_data);
 
-    auto row_size_iter = spark_rapids_jni::util::make_counting_transform_iterator(
+    auto row_size_iter = cudf_spark_jni::util::make_counting_transform_iterator(
       0, detail::row_size_functor(num_rows, row_sizes.data(), 0));
 
     auto batch_info = detail::build_batches(num_rows, row_size_iter, fixed_width_only, stream, mr);
@@ -2525,7 +2525,7 @@ std::unique_ptr<table> convert_from_rows(lists_column_view const& input,
         [num_rows, col_string_lengths] __device__(auto const& i) {
           return i < num_rows ? col_string_lengths[i] : 0;
         });
-      auto bounded_iter = spark_rapids_jni::util::make_counting_transform_iterator(0, tmp);
+      auto bounded_iter = cudf_spark_jni::util::make_counting_transform_iterator(0, tmp);
       thrust::exclusive_scan(
         rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
         bounded_iter,
@@ -2678,4 +2678,4 @@ std::unique_ptr<table> convert_from_rows_fixed_width_optimized(lists_column_view
   return std::make_unique<table>(std::move(output_columns));
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

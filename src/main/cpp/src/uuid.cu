@@ -37,7 +37,7 @@
 
 #include <limits>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 
@@ -202,4 +202,4 @@ std::unique_ptr<cudf::column> random_uuids(int row_count,
   return generate_uuids(row_count, seed, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

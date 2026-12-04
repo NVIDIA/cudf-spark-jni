@@ -70,7 +70,7 @@ class chunk_assembler_64bit {
 
 }  // anonymous namespace
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 // Extract a 32-bit chunk from a 64-bit value.
 std::unique_ptr<cudf::column> extract_chunk32_from_64bit(cudf::column_view const& in_col,
@@ -154,4 +154,4 @@ std::unique_ptr<cudf::table> assemble64_from_sum(cudf::table_view const& chunks_
   return std::make_unique<cudf::table>(std::move(columns));
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

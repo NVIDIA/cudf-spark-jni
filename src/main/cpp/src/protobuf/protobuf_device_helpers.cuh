@@ -29,7 +29,7 @@
 
 #include <type_traits>
 
-namespace spark_rapids_jni::protobuf::detail {
+namespace cudf_spark_jni::protobuf::detail {
 
 // ============================================================================
 // Device helper functions
@@ -394,4 +394,4 @@ __device__ __forceinline__ int lookup_field(int field_number, lookup_view<T> tab
     field_number, table, [&table](int f, int n) { return table.data[f].field_number == n; });
 }
 
-}  // namespace spark_rapids_jni::protobuf::detail
+}  // namespace cudf_spark_jni::protobuf::detail

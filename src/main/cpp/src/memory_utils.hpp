@@ -30,7 +30,7 @@
 #include <span>
 #include <vector>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 /**
  * @brief Where each host buffer lands in packed device allocations
@@ -76,4 +76,4 @@ std::vector<std::unique_ptr<rmm::device_buffer>> copy_packed_async(
   cuda::stream_ref stream           = cudf::get_default_stream(),
   rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

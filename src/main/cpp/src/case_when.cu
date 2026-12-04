@@ -25,7 +25,7 @@
 #include <cuda/stream>
 #include <thrust/transform.h>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 namespace detail {
 namespace {
 
@@ -102,4 +102,4 @@ std::unique_ptr<cudf::column> select_first_true_index(cudf::table_view const& wh
   return detail::select_first_true_index(when_bool_columns, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

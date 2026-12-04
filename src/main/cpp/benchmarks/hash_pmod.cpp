@@ -77,8 +77,8 @@ static void bench_spark_hash_pmod(nvbench::state& state)
   auto const memory_stats = cudf::memory_stats_logger();
   state.exec(nvbench::exec_tag::sync, [&](nvbench::launch&) {
     auto const map = [&] {
-      if (fused) { return spark_rapids_jni::murmur_hash3_32_pmod(keys, partitions, 42, stream); }
-      auto const hashes  = spark_rapids_jni::murmur_hash3_32(keys, 42, stream);
+      if (fused) { return cudf_spark_jni::murmur_hash3_32_pmod(keys, partitions, 42, stream); }
+      auto const hashes  = cudf_spark_jni::murmur_hash3_32(keys, 42, stream);
       auto const divisor = cudf::numeric_scalar<int32_t>{partitions, true, stream};
       return cudf::binary_operation(hashes->view(),
                                     divisor,

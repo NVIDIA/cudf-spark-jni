@@ -35,7 +35,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_ParseURI_parseProtocol(
     cudf::jni::auto_set_device(env);
     auto const input = std::bit_cast<cudf::column_view const*>(input_column);
     return cudf::jni::ptr_as_jlong(
-      spark_rapids_jni::parse_uri_to_protocol(*input, static_cast<bool>(ansi_mode)).release());
+      cudf_spark_jni::parse_uri_to_protocol(*input, static_cast<bool>(ansi_mode)).release());
   }
   CATCH_EXCEPTION_WITH_ROW_INDEX(env, 0);
 }
@@ -52,7 +52,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_ParseURI_parseHost(JNIE
     cudf::jni::auto_set_device(env);
     auto const input = std::bit_cast<cudf::column_view const*>(input_column);
     return cudf::jni::ptr_as_jlong(
-      spark_rapids_jni::parse_uri_to_host(*input, static_cast<bool>(ansi_mode)).release());
+      cudf_spark_jni::parse_uri_to_host(*input, static_cast<bool>(ansi_mode)).release());
   }
   CATCH_EXCEPTION_WITH_ROW_INDEX(env, 0);
 }
@@ -69,7 +69,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_ParseURI_parseQuery(JNI
     cudf::jni::auto_set_device(env);
     auto const input = std::bit_cast<cudf::column_view const*>(input_column);
     return cudf::jni::ptr_as_jlong(
-      spark_rapids_jni::parse_uri_to_query(*input, static_cast<bool>(ansi_mode)).release());
+      cudf_spark_jni::parse_uri_to_query(*input, static_cast<bool>(ansi_mode)).release());
   }
   CATCH_EXCEPTION_WITH_ROW_INDEX(env, 0);
 }
@@ -86,7 +86,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_ParseURI_parseQueryWith
     auto const input = std::bit_cast<cudf::column_view const*>(input_column);
     cudf::jni::native_jstring native_query(env, query);
     return cudf::jni::ptr_as_jlong(
-      spark_rapids_jni::parse_uri_to_query(
+      cudf_spark_jni::parse_uri_to_query(
         *input, std::string(native_query.get()), static_cast<bool>(ansi_mode))
         .release());
   }
@@ -105,7 +105,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_ParseURI_parseQueryWith
     auto const input = std::bit_cast<cudf::column_view const*>(input_column);
     auto const query = std::bit_cast<cudf::column_view const*>(query_column);
     return cudf::jni::ptr_as_jlong(
-      spark_rapids_jni::parse_uri_to_query(*input, *query, static_cast<bool>(ansi_mode)).release());
+      cudf_spark_jni::parse_uri_to_query(*input, *query, static_cast<bool>(ansi_mode)).release());
   }
   CATCH_EXCEPTION_WITH_ROW_INDEX(env, 0);
 }
@@ -122,7 +122,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_ParseURI_parsePath(JNIE
     cudf::jni::auto_set_device(env);
     auto const input = std::bit_cast<cudf::column_view const*>(input_column);
     return cudf::jni::ptr_as_jlong(
-      spark_rapids_jni::parse_uri_to_path(*input, static_cast<bool>(ansi_mode)).release());
+      cudf_spark_jni::parse_uri_to_path(*input, static_cast<bool>(ansi_mode)).release());
   }
   CATCH_EXCEPTION_WITH_ROW_INDEX(env, 0);
 }

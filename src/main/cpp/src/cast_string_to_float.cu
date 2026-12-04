@@ -38,7 +38,7 @@
 
 using namespace cudf;
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace detail {
 
@@ -1063,4 +1063,4 @@ std::unique_ptr<column> string_to_float(data_type dtype,
   return out;
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

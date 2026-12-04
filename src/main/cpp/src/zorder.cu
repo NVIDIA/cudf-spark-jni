@@ -133,7 +133,7 @@ __device__ uint_backed_array<uint64_t> hilbert_transposed_index(
 
 }  // namespace
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 std::unique_ptr<cudf::column> interleave_bits(cudf::table_view const& tbl,
                                               cuda::stream_ref stream,
@@ -274,4 +274,4 @@ std::unique_ptr<cudf::column> hilbert_index(int32_t const num_bits_per_entry,
   return output_data_col;
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

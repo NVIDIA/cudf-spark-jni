@@ -70,7 +70,7 @@ namespace {
 // `$.a.*` and a missing top-level field can never hit, so they appear as `$[*].a.b` /
 // `$[0].m.p`.
 
-using path_instruction_type = spark_rapids_jni::path_instruction_type;
+using path_instruction_type = cudf_spark_jni::path_instruction_type;
 using path_instructions     = std::vector<std::tuple<path_instruction_type, std::string, int32_t>>;
 
 // == Shared generated input (gen once per size, process-global cache) =========================
@@ -125,8 +125,8 @@ cudf::column_view cached_input(std::size_t size_bytes)
     cudf::test::strings_column_wrapper wrapper(host_rows.begin(), host_rows.end());
     return wrapper.release();
   };
-  return spark_rapids_jni::bench::get_or_generate_input(
-    spark_rapids_jni::bench::make_input_cache_key(k_row_kind, size_bytes, /*seed=*/0), generate);
+  return cudf_spark_jni::bench::get_or_generate_input(
+    cudf_spark_jni::bench::make_input_cache_key(k_row_kind, size_bytes, /*seed=*/0), generate);
 }
 
 // == Per-mix fixed path lists =================================================================
@@ -219,10 +219,10 @@ void ensure_pre_flight_once()
     auto const& paths = mix_paths(mix);
     total_paths += paths.size();
     auto const outputs =
-      spark_rapids_jni::get_json_object_multiple_paths(cudf::strings_column_view{slice},
-                                                       paths,
-                                                       /*memory_budget_bytes=*/0,
-                                                       /*parallel_override=*/0);
+      cudf_spark_jni::get_json_object_multiple_paths(cudf::strings_column_view{slice},
+                                                     paths,
+                                                     /*memory_budget_bytes=*/0,
+                                                     /*parallel_override=*/0);
     CUDF_EXPECTS(outputs.size() == paths.size(),
                  "get_json_object_path_types pre-flight: expected " + std::to_string(paths.size()) +
                    " outputs for mix " + std::to_string(mix) + ", got " +
@@ -264,7 +264,7 @@ void BM_get_json_object_path_types(nvbench::state& state)
   state.exec(nvbench::exec_tag::sync, [&](nvbench::launch&) {
     for (auto const* path : cell_paths) {
       [[maybe_unused]] auto const output =
-        spark_rapids_jni::get_json_object(cudf::strings_column_view{input}, *path);
+        cudf_spark_jni::get_json_object(cudf::strings_column_view{input}, *path);
     }
   });
   // Every cell_paths entry runs get_json_object once per sample; count all of them so the

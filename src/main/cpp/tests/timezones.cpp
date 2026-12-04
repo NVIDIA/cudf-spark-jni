@@ -138,11 +138,11 @@ TEST_F(TimeZoneTest, ConvertToUTCSeconds)
                                     1699537367L,
                                     568008000L};
   auto const actual =
-    spark_rapids_jni::convert_timestamp_to_utc(ts_col,
-                                               *transitions,
-                                               1,
-                                               cudf::get_default_stream(),
-                                               rmm::mr::get_current_device_resource_ref());
+    cudf_spark_jni::convert_timestamp_to_utc(ts_col,
+                                             *transitions,
+                                             1,
+                                             cudf::get_default_stream(),
+                                             rmm::mr::get_current_device_resource_ref());
 
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *actual);
 }
@@ -171,11 +171,11 @@ TEST_F(TimeZoneTest, ConvertToUTCMilliseconds)
                                    1699542834312L,
                                    568008000000L};
   auto const actual =
-    spark_rapids_jni::convert_timestamp_to_utc(ts_col,
-                                               *transitions,
-                                               1,
-                                               cudf::get_default_stream(),
-                                               rmm::mr::get_current_device_resource_ref());
+    cudf_spark_jni::convert_timestamp_to_utc(ts_col,
+                                             *transitions,
+                                             1,
+                                             cudf::get_default_stream(),
+                                             rmm::mr::get_current_device_resource_ref());
 
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *actual);
 }
@@ -204,11 +204,11 @@ TEST_F(TimeZoneTest, ConvertToUTCMicroseconds)
                                    1699542834312000L,
                                    568008000000000L};
   auto const actual =
-    spark_rapids_jni::convert_timestamp_to_utc(ts_col,
-                                               *transitions,
-                                               1,
-                                               cudf::get_default_stream(),
-                                               rmm::mr::get_current_device_resource_ref());
+    cudf_spark_jni::convert_timestamp_to_utc(ts_col,
+                                             *transitions,
+                                             1,
+                                             cudf::get_default_stream(),
+                                             rmm::mr::get_current_device_resource_ref());
 
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *actual);
 }
@@ -237,11 +237,11 @@ TEST_F(TimeZoneTest, ConvertFromUTCSeconds)
     568036800L,
   };
   auto const actual =
-    spark_rapids_jni::convert_utc_timestamp_to_timezone(ts_col,
-                                                        *transitions,
-                                                        1,
-                                                        cudf::get_default_stream(),
-                                                        rmm::mr::get_current_device_resource_ref());
+    cudf_spark_jni::convert_utc_timestamp_to_timezone(ts_col,
+                                                      *transitions,
+                                                      1,
+                                                      cudf::get_default_stream(),
+                                                      rmm::mr::get_current_device_resource_ref());
 
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *actual);
 }
@@ -270,11 +270,11 @@ TEST_F(TimeZoneTest, ConvertFromUTCMilliseconds)
     568036800000L,
   };
   auto const actual =
-    spark_rapids_jni::convert_utc_timestamp_to_timezone(ts_col,
-                                                        *transitions,
-                                                        1,
-                                                        cudf::get_default_stream(),
-                                                        rmm::mr::get_current_device_resource_ref());
+    cudf_spark_jni::convert_utc_timestamp_to_timezone(ts_col,
+                                                      *transitions,
+                                                      1,
+                                                      cudf::get_default_stream(),
+                                                      rmm::mr::get_current_device_resource_ref());
 
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *actual);
 }
@@ -303,11 +303,11 @@ TEST_F(TimeZoneTest, ConvertFromUTCMicroseconds)
     568036800000000L,
   };
   auto const actual =
-    spark_rapids_jni::convert_utc_timestamp_to_timezone(ts_col,
-                                                        *transitions,
-                                                        1,
-                                                        cudf::get_default_stream(),
-                                                        rmm::mr::get_current_device_resource_ref());
+    cudf_spark_jni::convert_utc_timestamp_to_timezone(ts_col,
+                                                      *transitions,
+                                                      1,
+                                                      cudf::get_default_stream(),
+                                                      rmm::mr::get_current_device_resource_ref());
 
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *actual);
 }
@@ -320,11 +320,11 @@ TEST_F(TimeZoneTest, ConvertFromUTCMicrosecondsSubSecondBeforeGap)
   auto const ts_col   = micros_col{-908870400000001L, -908870400000000L};
   auto const expected = micros_col{-908841600000001L, -908838000000000L};
   auto const actual =
-    spark_rapids_jni::convert_utc_timestamp_to_timezone(ts_col,
-                                                        *transitions,
-                                                        1,
-                                                        cudf::get_default_stream(),
-                                                        rmm::mr::get_current_device_resource_ref());
+    cudf_spark_jni::convert_utc_timestamp_to_timezone(ts_col,
+                                                      *transitions,
+                                                      1,
+                                                      cudf::get_default_stream(),
+                                                      rmm::mr::get_current_device_resource_ref());
 
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *actual);
 }
@@ -352,15 +352,15 @@ TEST_F(TimeZoneTest, ConvertOrcTimezonesSubMillisBeforeGap)
 
   auto const ts_col   = micros_col{-1L};
   auto const expected = micros_col{-1L};
-  auto const actual   = spark_rapids_jni::convert_orc_writer_reader_timezones(
-    ts_col,
-    nullptr,
-    0,
-    /*writer_2015_year_base_offset_us=*/0,
-    &reader_tv,
-    7200000,
-    cudf::get_default_stream(),
-    rmm::mr::get_current_device_resource_ref());
+  auto const actual =
+    cudf_spark_jni::convert_orc_writer_reader_timezones(ts_col,
+                                                        nullptr,
+                                                        0,
+                                                        /*writer_2015_year_base_offset_us=*/0,
+                                                        &reader_tv,
+                                                        7200000,
+                                                        cudf::get_default_stream(),
+                                                        rmm::mr::get_current_device_resource_ref());
 
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *actual);
 }
@@ -370,9 +370,9 @@ namespace {
 // 1st Sunday of November at 01:00 standard, +1h savings. Mirrors the encoding
 // produced by OrcDstRuleExtractor (0-based month; dayOfWeek 1=Sun..7=Sat;
 // mode 2 = DOW_GE_DOM; timeMode 1 = STANDARD).
-spark_rapids_jni::dst_rule make_us_dst_rule()
+cudf_spark_jni::dst_rule make_us_dst_rule()
 {
-  spark_rapids_jni::dst_rule rule{};
+  cudf_spark_jni::dst_rule rule{};
   rule.has_dst         = 1;
   rule.dst_savings     = 3'600'000;
   rule.start_month     = 2;          // March
@@ -390,16 +390,16 @@ spark_rapids_jni::dst_rule make_us_dst_rule()
   return rule;
 }
 
-[[nodiscard]] spark_rapids_jni::dst_rule make_dst_rule(int32_t start_mode,
-                                                       int32_t start_day,
-                                                       int32_t start_dow,
-                                                       int32_t end_mode,
-                                                       int32_t end_day,
-                                                       int32_t end_dow,
-                                                       int32_t start_month = 2,
-                                                       int32_t end_month   = 9)
+[[nodiscard]] cudf_spark_jni::dst_rule make_dst_rule(int32_t start_mode,
+                                                     int32_t start_day,
+                                                     int32_t start_dow,
+                                                     int32_t end_mode,
+                                                     int32_t end_day,
+                                                     int32_t end_dow,
+                                                     int32_t start_month = 2,
+                                                     int32_t end_month   = 9)
 {
-  spark_rapids_jni::dst_rule rule{};
+  cudf_spark_jni::dst_rule rule{};
   rule.has_dst         = 1;
   rule.dst_savings     = 3'600'000;
   rule.start_month     = start_month;
@@ -419,16 +419,16 @@ spark_rapids_jni::dst_rule make_us_dst_rule()
 
 [[nodiscard]] std::unique_ptr<cudf::column> convert_utc_to_dst_reader(
   cudf::column_view const& input,
-  spark_rapids_jni::dst_rule reader_dst,
+  cudf_spark_jni::dst_rule reader_dst,
   int64_t writer_2015_year_base_offset_us = 0)
 {
-  spark_rapids_jni::dst_rule no_dst{};
+  cudf_spark_jni::dst_rule no_dst{};
   no_dst.has_dst = 0;
-  return spark_rapids_jni::convert_orc_writer_reader_timezones(
+  return cudf_spark_jni::convert_orc_writer_reader_timezones(
     input,
     writer_2015_year_base_offset_us,
-    spark_rapids_jni::orc_tz_side{/*tz_info_table=*/nullptr, 0, 0, no_dst},
-    spark_rapids_jni::orc_tz_side{/*tz_info_table=*/nullptr, 0, 0, reader_dst},
+    cudf_spark_jni::orc_tz_side{/*tz_info_table=*/nullptr, 0, 0, no_dst},
+    cudf_spark_jni::orc_tz_side{/*tz_info_table=*/nullptr, 0, 0, reader_dst},
     cudf::get_default_stream(),
     cudf::get_current_device_resource_ref());
 }
@@ -436,7 +436,7 @@ spark_rapids_jni::dst_rule make_us_dst_rule()
 
 TEST_F(TimeZoneTest, ConvertOrcTimezonesAppliesWriter2015BaseOffset)
 {
-  spark_rapids_jni::dst_rule no_dst{};
+  cudf_spark_jni::dst_rule no_dst{};
   no_dst.has_dst = 0;
 
   auto const input    = micros_col{3'600'000'000L, 7'200'000'000L};
@@ -452,11 +452,11 @@ TEST_F(TimeZoneTest, ConvertOrcTimezonesAppliesWriter2015BaseOffset)
 
   auto const transition_input    = micros_col{1'000L};
   auto const transition_expected = micros_col{-1'000L};
-  auto const transition_actual   = spark_rapids_jni::convert_orc_writer_reader_timezones(
+  auto const transition_actual   = cudf_spark_jni::convert_orc_writer_reader_timezones(
     transition_input,
     /*writer_2015_year_base_offset_us=*/int64_t{2'000},
-    spark_rapids_jni::orc_tz_side{&writer_tv, 0, 0, no_dst},
-    spark_rapids_jni::orc_tz_side{nullptr, 0, 0, no_dst},
+    cudf_spark_jni::orc_tz_side{&writer_tv, 0, 0, no_dst},
+    cudf_spark_jni::orc_tz_side{nullptr, 0, 0, no_dst},
     cudf::get_default_stream(),
     cudf::get_current_device_resource_ref());
 
@@ -465,18 +465,18 @@ TEST_F(TimeZoneTest, ConvertOrcTimezonesAppliesWriter2015BaseOffset)
 
 TEST_F(TimeZoneTest, ConvertOrcTimezonesAppliesWriterBaseOffsetToPreEpochTimestamp)
 {
-  spark_rapids_jni::dst_rule no_dst{};
+  cudf_spark_jni::dst_rule no_dst{};
   no_dst.has_dst = 0;
 
   // Decoder folds the negative nanos borrow in; the Shanghai base offset shifts the decode back
   // to the instant Apache ORC reconstructs.
   auto const input    = micros_col{21'086'883'873L};
   auto const expected = micros_col{-7'713'116'127L};
-  auto const actual   = spark_rapids_jni::convert_orc_writer_reader_timezones(
+  auto const actual   = cudf_spark_jni::convert_orc_writer_reader_timezones(
     input,
     /*writer_2015_year_base_offset_us=*/int64_t{28'800'000'000},
-    spark_rapids_jni::orc_tz_side{nullptr, 28'800'000, 28'800'000, no_dst},
-    spark_rapids_jni::orc_tz_side{nullptr, 28'800'000, 28'800'000, no_dst},
+    cudf_spark_jni::orc_tz_side{nullptr, 28'800'000, 28'800'000, no_dst},
+    cudf_spark_jni::orc_tz_side{nullptr, 28'800'000, 28'800'000, no_dst},
     cudf::get_default_stream(),
     cudf::get_current_device_resource_ref());
 
@@ -485,14 +485,14 @@ TEST_F(TimeZoneTest, ConvertOrcTimezonesAppliesWriterBaseOffsetToPreEpochTimesta
 
 TEST_F(TimeZoneTest, ConvertOrcTimezonesPreEpochTimestampColumnShapes)
 {
-  spark_rapids_jni::dst_rule no_dst{};
+  cudf_spark_jni::dst_rule no_dst{};
   no_dst.has_dst     = 0;
   auto const convert = [&](cudf::column_view const& input) {
-    return spark_rapids_jni::convert_orc_writer_reader_timezones(
+    return cudf_spark_jni::convert_orc_writer_reader_timezones(
       input,
       /*writer_2015_year_base_offset_us=*/int64_t{28'800'000'000},
-      spark_rapids_jni::orc_tz_side{nullptr, 28'800'000, 28'800'000, no_dst},
-      spark_rapids_jni::orc_tz_side{nullptr, 28'800'000, 28'800'000, no_dst},
+      cudf_spark_jni::orc_tz_side{nullptr, 28'800'000, 28'800'000, no_dst},
+      cudf_spark_jni::orc_tz_side{nullptr, 28'800'000, 28'800'000, no_dst},
       cudf::get_default_stream(),
       cudf::get_current_device_resource_ref());
   };
@@ -530,7 +530,7 @@ TEST_F(TimeZoneTest, ConvertOrcTimezonesPreEpochTimestampWithDstRule)
                                         /*end_dow=*/1,
                                         /*start_month=*/9,
                                         /*end_month=*/3);
-  spark_rapids_jni::dst_rule no_dst{};
+  cudf_spark_jni::dst_rule no_dst{};
   no_dst.has_dst = 0;
 
   // Java passes TimeZone.getOffset at ORC's 2015-01-01 base instant: the southern-hemisphere
@@ -538,11 +538,11 @@ TEST_F(TimeZoneTest, ConvertOrcTimezonesPreEpochTimestampWithDstRule)
   // UTC+11. The decoder already folded in the borrow; the shift covers the DST writer offset.
   auto const input    = micros_col{31'886'883'873L};
   auto const expected = micros_col{31'886'883'873L};
-  auto const actual   = spark_rapids_jni::convert_orc_writer_reader_timezones(
+  auto const actual   = cudf_spark_jni::convert_orc_writer_reader_timezones(
     input,
     /*writer_2015_year_base_offset_us=*/int64_t{39'600'000'000},
-    spark_rapids_jni::orc_tz_side{nullptr, 36'000'000, 36'000'000, writer_dst},
-    spark_rapids_jni::orc_tz_side{nullptr, 0, 0, no_dst},
+    cudf_spark_jni::orc_tz_side{nullptr, 36'000'000, 36'000'000, writer_dst},
+    cudf_spark_jni::orc_tz_side{nullptr, 0, 0, no_dst},
     cudf::get_default_stream(),
     cudf::get_current_device_resource_ref());
 
@@ -554,15 +554,15 @@ TEST_F(TimeZoneTest, ConvertOrcTimezonesTableOverloadAppliesWriter2015BaseOffset
   auto const input    = micros_col{21'086'883'873L};
   auto const expected = micros_col{-7'713'116'127L};
   auto const actual =
-    spark_rapids_jni::convert_orc_writer_reader_timezones(input,
-                                                          /*writer_tz_info_table=*/nullptr,
-                                                          /*writer_raw_offset=*/28'800'000,
-                                                          /*writer_2015_year_base_offset_us=*/
-                                                          int64_t{28'800'000'000},
-                                                          /*reader_tz_info_table=*/nullptr,
-                                                          /*reader_raw_offset=*/28'800'000,
-                                                          cudf::get_default_stream(),
-                                                          cudf::get_current_device_resource_ref());
+    cudf_spark_jni::convert_orc_writer_reader_timezones(input,
+                                                        /*writer_tz_info_table=*/nullptr,
+                                                        /*writer_raw_offset=*/28'800'000,
+                                                        /*writer_2015_year_base_offset_us=*/
+                                                        int64_t{28'800'000'000},
+                                                        /*reader_tz_info_table=*/nullptr,
+                                                        /*reader_raw_offset=*/28'800'000,
+                                                        cudf::get_default_stream(),
+                                                        cudf::get_current_device_resource_ref());
 
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *actual);
 }
@@ -576,21 +576,21 @@ TEST_F(TimeZoneTest, ConvertOrcTimezonesTableOverloadAcceptsWriterTransitionsWit
   auto const writer_tv   = cudf::table_view({transitions, offsets});
 
   auto const actual =
-    spark_rapids_jni::convert_orc_writer_reader_timezones(input,
-                                                          /*writer_tz_info_table=*/&writer_tv,
-                                                          /*writer_raw_offset=*/0,
-                                                          /*writer_2015_year_base_offset_us=*/2'000,
-                                                          /*reader_tz_info_table=*/nullptr,
-                                                          /*reader_raw_offset=*/0,
-                                                          cudf::get_default_stream(),
-                                                          cudf::get_current_device_resource_ref());
+    cudf_spark_jni::convert_orc_writer_reader_timezones(input,
+                                                        /*writer_tz_info_table=*/&writer_tv,
+                                                        /*writer_raw_offset=*/0,
+                                                        /*writer_2015_year_base_offset_us=*/2'000,
+                                                        /*reader_tz_info_table=*/nullptr,
+                                                        /*reader_raw_offset=*/0,
+                                                        cudf::get_default_stream(),
+                                                        cudf::get_current_device_resource_ref());
 
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *actual);
 }
 
 TEST_F(TimeZoneTest, ConvertOrcTimezonesAppliesWriter2015BaseOffsetAfterCudfBorrow)
 {
-  spark_rapids_jni::dst_rule no_dst{};
+  cudf_spark_jni::dst_rule no_dst{};
   no_dst.has_dst = 0;
 
   struct test_case {
@@ -611,11 +611,11 @@ TEST_F(TimeZoneTest, ConvertOrcTimezonesAppliesWriter2015BaseOffsetAfterCudfBorr
   for (auto const& test_case_data : cases) {
     auto const input    = micros_col{test_case_data.decoded_us};
     auto const expected = micros_col{test_case_data.expected_us};
-    auto const actual   = spark_rapids_jni::convert_orc_writer_reader_timezones(
+    auto const actual   = cudf_spark_jni::convert_orc_writer_reader_timezones(
       input,
       test_case_data.writer_2015_year_base_offset_us,
-      spark_rapids_jni::orc_tz_side{nullptr, 0, 0, no_dst},
-      spark_rapids_jni::orc_tz_side{nullptr, 0, 0, no_dst},
+      cudf_spark_jni::orc_tz_side{nullptr, 0, 0, no_dst},
+      cudf_spark_jni::orc_tz_side{nullptr, 0, 0, no_dst},
       cudf::get_default_stream(),
       cudf::get_current_device_resource_ref());
 
@@ -625,7 +625,7 @@ TEST_F(TimeZoneTest, ConvertOrcTimezonesAppliesWriter2015BaseOffsetAfterCudfBorr
 
 TEST_F(TimeZoneTest, ConvertOrcTimezonesReconstructsBorrowForUnresolvedWriterTimezone)
 {
-  spark_rapids_jni::dst_rule no_dst{};
+  cudf_spark_jni::dst_rule no_dst{};
   no_dst.has_dst = 0;
 
   struct test_case {
@@ -643,11 +643,11 @@ TEST_F(TimeZoneTest, ConvertOrcTimezonesReconstructsBorrowForUnresolvedWriterTim
   for (auto const& test_case_data : cases) {
     auto const input    = micros_col{test_case_data.decoded_us};
     auto const expected = micros_col{test_case_data.expected_us};
-    auto const actual   = spark_rapids_jni::convert_orc_writer_reader_timezones(
+    auto const actual   = cudf_spark_jni::convert_orc_writer_reader_timezones(
       input,
       test_case_data.writer_2015_year_base_offset_us,
-      spark_rapids_jni::orc_tz_side{nullptr, 0, 0, no_dst},
-      spark_rapids_jni::orc_tz_side{nullptr, 0, 0, no_dst},
+      cudf_spark_jni::orc_tz_side{nullptr, 0, 0, no_dst},
+      cudf_spark_jni::orc_tz_side{nullptr, 0, 0, no_dst},
       cudf::get_default_stream(),
       cudf::get_current_device_resource_ref(),
       /*writer_reader_rules_differ=*/false,
@@ -662,11 +662,11 @@ TEST_F(TimeZoneTest, ConvertOrcTimezonesReconstructsBorrowForUnresolvedWriterTim
     auto const input = micros_col{test_case_data.decoded_us};
     auto const expected =
       micros_col{test_case_data.decoded_us - test_case_data.writer_2015_year_base_offset_us};
-    auto const actual = spark_rapids_jni::convert_orc_writer_reader_timezones(
+    auto const actual = cudf_spark_jni::convert_orc_writer_reader_timezones(
       input,
       test_case_data.writer_2015_year_base_offset_us,
-      spark_rapids_jni::orc_tz_side{nullptr, 0, 0, no_dst},
-      spark_rapids_jni::orc_tz_side{nullptr, 0, 0, no_dst},
+      cudf_spark_jni::orc_tz_side{nullptr, 0, 0, no_dst},
+      cudf_spark_jni::orc_tz_side{nullptr, 0, 0, no_dst},
       cudf::get_default_stream(),
       cudf::get_current_device_resource_ref());
 
@@ -713,14 +713,14 @@ TEST_F(TimeZoneTest, ConvertOrcTimezonesEndToEndDecoderBorrowFrame)
   EXPECT_EQ(decoded_us, instant_us + 28'800'000'000L);
 
   // The conversion must shift straight back to the instant Apache ORC reconstructs.
-  spark_rapids_jni::dst_rule no_dst{};
+  cudf_spark_jni::dst_rule no_dst{};
   no_dst.has_dst      = 0;
   auto const expected = micros_col{instant_us};
-  auto const actual   = spark_rapids_jni::convert_orc_writer_reader_timezones(
+  auto const actual   = cudf_spark_jni::convert_orc_writer_reader_timezones(
     decoded.view(),
     /*writer_2015_year_base_offset_us=*/int64_t{28'800'000'000},
-    spark_rapids_jni::orc_tz_side{nullptr, 28'800'000, 28'800'000, no_dst},
-    spark_rapids_jni::orc_tz_side{nullptr, 28'800'000, 28'800'000, no_dst},
+    cudf_spark_jni::orc_tz_side{nullptr, 28'800'000, 28'800'000, no_dst},
+    cudf_spark_jni::orc_tz_side{nullptr, 28'800'000, 28'800'000, no_dst},
     cudf::get_default_stream(),
     cudf::get_current_device_resource_ref());
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *actual);
@@ -729,24 +729,24 @@ TEST_F(TimeZoneTest, ConvertOrcTimezonesEndToEndDecoderBorrowFrame)
 TEST_F(TimeZoneTest, ConvertOrcTimezonesRejectsInvalidTables)
 {
   auto const input = micros_col{0L};
-  spark_rapids_jni::dst_rule no_dst{};
+  cudf_spark_jni::dst_rule no_dst{};
 
   auto const transitions = int64_col({0L});
   auto const offsets     = int32_col({0});
   auto const one_column  = cudf::table_view({transitions});
   auto const wrong_types = cudf::table_view({offsets, offsets});
 
-  EXPECT_THROW(static_cast<void>(spark_rapids_jni::convert_orc_writer_reader_timezones(
+  EXPECT_THROW(static_cast<void>(cudf_spark_jni::convert_orc_writer_reader_timezones(
                  input,
                  /*writer_2015_year_base_offset_us=*/0,
-                 spark_rapids_jni::orc_tz_side{&one_column, 0, 0, no_dst},
-                 spark_rapids_jni::orc_tz_side{nullptr, 0, 0, no_dst})),
+                 cudf_spark_jni::orc_tz_side{&one_column, 0, 0, no_dst},
+                 cudf_spark_jni::orc_tz_side{nullptr, 0, 0, no_dst})),
                cudf::logic_error);
-  EXPECT_THROW(static_cast<void>(spark_rapids_jni::convert_orc_writer_reader_timezones(
+  EXPECT_THROW(static_cast<void>(cudf_spark_jni::convert_orc_writer_reader_timezones(
                  input,
                  /*writer_2015_year_base_offset_us=*/0,
-                 spark_rapids_jni::orc_tz_side{nullptr, 0, 0, no_dst},
-                 spark_rapids_jni::orc_tz_side{&wrong_types, 0, 0, no_dst})),
+                 cudf_spark_jni::orc_tz_side{nullptr, 0, 0, no_dst},
+                 cudf_spark_jni::orc_tz_side{&wrong_types, 0, 0, no_dst})),
                cudf::logic_error);
 }
 
@@ -758,16 +758,16 @@ TEST_F(TimeZoneTest, ConvertOrcTimezonesRejectsInvalidTables)
 TEST_F(TimeZoneTest, ConvertOrcTimezonesReaderDstBeyondTable)
 {
   auto const reader_dst = make_us_dst_rule();
-  spark_rapids_jni::dst_rule no_dst{};
+  cudf_spark_jni::dst_rule no_dst{};
   no_dst.has_dst = 0;
 
   auto const input    = micros_col{1894665600000000L, 1910304000000000L};
   auto const expected = micros_col{1894665600000000L, 1910300400000000L};
-  auto const actual   = spark_rapids_jni::convert_orc_writer_reader_timezones(
+  auto const actual   = cudf_spark_jni::convert_orc_writer_reader_timezones(
     input,
     /*writer_2015_year_base_offset_us=*/int64_t{0},
-    spark_rapids_jni::orc_tz_side{nullptr, 0, 0, no_dst},
-    spark_rapids_jni::orc_tz_side{nullptr, 0, 0, reader_dst},
+    cudf_spark_jni::orc_tz_side{nullptr, 0, 0, no_dst},
+    cudf_spark_jni::orc_tz_side{nullptr, 0, 0, reader_dst},
     cudf::get_default_stream(),
     cudf::get_current_device_resource_ref());
 
@@ -785,11 +785,11 @@ TEST_F(TimeZoneTest, ConvertOrcTimezonesUsesInitialOffsetBeforeFirstTransition)
   // The historical initial offset must win over the fallback DST rule.
   auto const input    = micros_col{1'910'304'000'000'000L};
   auto const expected = micros_col{1'910'304'000'000'000L};
-  auto const actual   = spark_rapids_jni::convert_orc_writer_reader_timezones(
+  auto const actual   = cudf_spark_jni::convert_orc_writer_reader_timezones(
     input,
     /*writer_2015_year_base_offset_us=*/0,
-    spark_rapids_jni::orc_tz_side{nullptr, 0, 0},
-    spark_rapids_jni::orc_tz_side{&reader_tv, 0, 0, rule},
+    cudf_spark_jni::orc_tz_side{nullptr, 0, 0},
+    cudf_spark_jni::orc_tz_side{&reader_tv, 0, 0, rule},
     cudf::get_default_stream(),
     cudf::get_current_device_resource_ref());
 
@@ -930,11 +930,11 @@ TEST_F(TimeZoneTest, ConvertOrcTimezonesSameDstZoneIsIdentity)
 
   auto const input    = micros_col{1894665600000000L, 1910304000000000L};
   auto const expected = micros_col{1894665600000000L, 1910304000000000L};
-  auto const actual   = spark_rapids_jni::convert_orc_writer_reader_timezones(
+  auto const actual   = cudf_spark_jni::convert_orc_writer_reader_timezones(
     input,
     /*writer_2015_year_base_offset_us=*/int64_t{0},
-    spark_rapids_jni::orc_tz_side{nullptr, 0, 0, rule},
-    spark_rapids_jni::orc_tz_side{nullptr, 0, 0, rule},
+    cudf_spark_jni::orc_tz_side{nullptr, 0, 0, rule},
+    cudf_spark_jni::orc_tz_side{nullptr, 0, 0, rule},
     cudf::get_default_stream(),
     cudf::get_current_device_resource_ref());
 

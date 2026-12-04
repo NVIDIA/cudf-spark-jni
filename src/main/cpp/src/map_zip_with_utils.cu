@@ -34,7 +34,7 @@
 
 using namespace cudf;
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 
@@ -434,4 +434,4 @@ std::unique_ptr<cudf::column> map_zip(
                            std::move(result_mask));
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

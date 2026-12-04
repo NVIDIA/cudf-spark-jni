@@ -34,7 +34,7 @@ JNIEXPORT jlong Java_com_nvidia_spark_rapids_jni_Map_sort(JNIEnv* env,
     cudf::jni::auto_set_device(env);
     auto sort_order = is_descending ? cudf::order::DESCENDING : cudf::order::ASCENDING;
     cudf::column_view const& map_view = *std::bit_cast<cudf::column_view const*>(map_haldle);
-    return cudf::jni::release_as_jlong(spark_rapids_jni::sort_map_column(map_view, sort_order));
+    return cudf::jni::release_as_jlong(cudf_spark_jni::sort_map_column(map_view, sort_order));
   }
   JNI_CATCH(env, 0);
 }

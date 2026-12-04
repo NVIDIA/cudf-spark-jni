@@ -42,8 +42,8 @@ std::unique_ptr<cudf::column> make_hex_strings(cudf::size_type num_rows, int32_t
       .no_validity()
       .cardinality(0);
   auto const bytes = create_random_column(cudf::type_id::STRING, row_count{num_rows}, profile);
-  return spark_rapids_jni::bytes_to_hex(cudf::strings_column_view{bytes->view()},
-                                        cudf::get_default_stream());
+  return cudf_spark_jni::bytes_to_hex(cudf::strings_column_view{bytes->view()},
+                                      cudf::get_default_stream());
 }
 
 void unhex(nvbench::state& state)
@@ -89,7 +89,7 @@ void unhex(nvbench::state& state)
   state.add_global_memory_reads<nvbench::int8_t>(input_view.chars_size(stream));
   state.add_global_memory_writes<nvbench::int8_t>(input_view.chars_size(stream) / 2);
   state.exec(nvbench::exec_tag::sync, [&](nvbench::launch&) {
-    auto result = spark_rapids_jni::hex_to_bytes(input_view, stream);
+    auto result = cudf_spark_jni::hex_to_bytes(input_view, stream);
   });
 }
 

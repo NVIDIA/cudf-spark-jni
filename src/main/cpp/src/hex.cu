@@ -46,7 +46,7 @@
 
 #include <cstdint>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace detail {
 namespace {
@@ -458,4 +458,4 @@ std::unique_ptr<cudf::column> hex_to_bytes(cudf::strings_column_view const& inpu
   return detail::hex_to_bytes(input, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni
