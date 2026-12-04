@@ -208,6 +208,7 @@ add_library(
   src/HyperLogLogPlusPlusHostUDFJni.cpp
   src/JSONUtilsJni.cpp
   src/KudoGpuSerializerJni.cpp
+  src/ColPackShuffleJni.cpp
   src/ListSliceJni.cpp
   src/MapJni.cpp
   src/MapUtilsJni.cpp
@@ -266,6 +267,8 @@ add_library(
   src/join_primitives.cu
   src/list_slice.cu
   src/like.cu
+  src/colpack/colpack_encode.cu
+  src/colpack/colpack_decode.cu
   src/map.cu
   src/map_utils.cu
   src/map_zip_with_utils.cu
