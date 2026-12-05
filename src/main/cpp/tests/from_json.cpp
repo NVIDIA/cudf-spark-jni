@@ -1024,6 +1024,49 @@ TEST_F(FromJsonTest, RawMapOpt_Render_NestedEscapeSwallowAndLoneSurrogate)
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
 }
 
+// V2 lone-surrogate replacement set for top-level leaf strings and keys: every unpaired surrogate
+// escape (high alone, low alone, high not followed by a low, low without a high) becomes one ASCII
+// `?` instead of the parser's invalid CESU-8 bytes, so the output stays valid UTF-8; valid pairs
+// still decode to one 4-byte character; a real escape sequence and an escaped backslash are
+// untouched; and escaped keys take the same path as values.
+TEST_F(FromJsonTest, RawMapOpt_StringUnescape_LoneSurrogateReplacement)
+{
+  auto const input_col = cudf::test::strings_column_wrapper{
+    R"({"a":"\uD800","b":"\uDC00","c":"\uD800x","d":"\uDC00y","e":"\uD800\u0041",)"
+    R"("f":"\uDC00\uD800","g":"\uD800\uD800","h":"\uD83D\uDE00","i":"\uDC00\uD83D\uDE00",)"
+    R"("j":"\u005c\uD800","k\uD800l":"v"})"};
+  auto const input = cudf::strings_column_view{input_col};
+
+  auto const expected = make_expected_raw_map({{{"a", "?"},
+                                                {"b", "?"},
+                                                {"c", "?x"},
+                                                {"d", "?y"},
+                                                {"e", "?A"},
+                                                {"f", "??"},
+                                                {"g", "??"},
+                                                {"h", "\U0001F600"},
+                                                {"i", "?\U0001F600"},
+                                                {"j", R"(\?)"},
+                                                {"k?l", "v"}}},
+                                              all_valid(1));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
+}
+
+// Array mirror of RawMapOpt_StringUnescape_LoneSurrogateReplacement: direct ARRAY elements take
+// the same replacement path, with a valid pair and an escaped backslash in the mix.
+TEST_F(FromJsonTest, RawMapArray_StringUnescape_LoneSurrogateReplacement)
+{
+  auto const input_col = cudf::test::strings_column_wrapper{
+    R"({"k":["\uD800","\uDC00","\uD800x","\uDC00y","\uD800\u0041","\uD800\uD800",)"
+    R"("\uD83D\uDE00","\uDC00\uD83D\uDE00","\u005c\uD800","\uD800"]})"};
+  auto const input = cudf::strings_column_view{input_col};
+
+  auto const expected = make_expected_raw_map_array(
+    {{{"k", arr({"?", "?", "?x", "?y", "?A", "??", "\U0001F600", "?\U0001F600", R"(\?)", "?"})}}},
+    all_valid(1));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map_array(input), *expected);
+}
+
 // Nested value deeper than 64 levels (the in-tree `json_parser` depth cap): the token-walk
 // renderer has no depth limit, so a 70-deep value must re-render, not error. The innermost lenient
 // scalar proves the walker composes with the number re-render at depth.
