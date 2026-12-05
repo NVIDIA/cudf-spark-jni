@@ -1573,9 +1573,9 @@ struct transform_fn {
         if (out != nullptr) { memcpy(out, json + range.first, size); }
         break;
       case token_category::string_unescape:
-        // `render_unescaped_string` requires the quoted-inclusive span (its contract reads
+        // `render_unescaped_json_string` requires the quoted-inclusive span (its contract reads
         // `json[begin]` as the delimiter), so widen the de-quoted range by one byte per side.
-        size = render_unescaped_string(json, range.first - 1, range.second + 1, out);
+        size = render_unescaped_json_string(json, range.first - 1, range.second + 1, out);
         break;
       case token_category::int_strip:
         size = render_stripped_int(json, range.first, range.second, out);
