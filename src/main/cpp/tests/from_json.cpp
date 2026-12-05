@@ -723,6 +723,66 @@ TEST_F(FromJsonTest, RawMapOpt_Render_FloatLeadingZeros)
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
 }
 
+// Exact Java `Double.toString` parity for the map float arm (V3): every vector below was dumped
+// from a real JVM (`Double.parseDouble` + `Double.toString`, JDK 11 and JDK 25 agree on all of
+// them) and pins the previously-lossy `stod` + shortest-repr path at the boundaries where the two
+// disagreed -- the minimum subnormal `5e-324` (Java prints `4.9E-324`), long mantissas that a
+// double parse re-rounds (`1e-24`), an overflow-boundary lexeme just past `Double.MAX_VALUE`, and
+// subnormals. Both map schemas and a nested object value share the same render path.
+TEST_F(FromJsonTest, RawMapOpt_Render_FloatJavaParity)
+{
+  auto const input_col = cudf::test::strings_column_wrapper{
+    R"({"a":5e-324,"b":1e-24,"c":1.7976931348623158e308,"d":2.5e-320,"e":1e-320,)"
+    R"("f":1e7,"g":0.001,"h":1e-4,"i":-5e-324,"j":-1e-24})"};
+  auto const input = cudf::strings_column_view{input_col};
+
+  auto const expected = make_expected_raw_map({{{"a", "4.9E-324"},
+                                                {"b", "1.0E-24"},
+                                                {"c", "1.7976931348623157E308"},
+                                                {"d", "2.5E-320"},
+                                                {"e", "1.0E-320"},
+                                                {"f", "1.0E7"},
+                                                {"g", "0.001"},
+                                                {"h", "1.0E-4"},
+                                                {"i", "-4.9E-324"},
+                                                {"j", "-1.0E-24"}}},
+                                              all_valid(1));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
+}
+
+// Array mirror of RawMapOpt_Render_FloatJavaParity: direct array elements take the same
+// `dto_java` engine, so the JDK-dumped boundaries hold there too.
+TEST_F(FromJsonTest, RawMapArray_Render_FloatJavaParity)
+{
+  auto const input_col = cudf::test::strings_column_wrapper{
+    R"({"k":[5e-324,1e-24,1.7976931348623158e308,2.5e-320,1e7,-5e-324,-1e-24]})"};
+  auto const input = cudf::strings_column_view{input_col};
+
+  auto const expected = make_expected_raw_map_array({{{"k",
+                                                       arr({"4.9E-324",
+                                                            "1.0E-24",
+                                                            "1.7976931348623157E308",
+                                                            "2.5E-320",
+                                                            "1.0E7",
+                                                            "-4.9E-324",
+                                                            "-1.0E-24"})}}},
+                                                    all_valid(1));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map_array(input), *expected);
+}
+
+// The parity engine inside a nested object value: the float leaf re-renders through the same
+// `dto_java` path as top-level map values, byte for byte against the JVM.
+TEST_F(FromJsonTest, RawMapOpt_Render_NestedFloatJavaParity)
+{
+  auto const input_col = cudf::test::strings_column_wrapper{
+    R"({"k":{"a":5e-324,"b":1e-24,"c":-1.7976931348623158e308}})"};
+  auto const input = cudf::strings_column_view{input_col};
+
+  auto const expected = make_expected_raw_map(
+    {{{"k", R"({"a":4.9E-324,"b":1.0E-24,"c":-1.7976931348623157E308})"}}}, all_valid(1));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
+}
+
 namespace {
 
 // The JSON parser's number digit cap (`max_num_len` in `json_parser.cuh`, which also matches

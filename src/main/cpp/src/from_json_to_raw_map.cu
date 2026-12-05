@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "dto_java.cuh"
 #include "from_json_to_raw_map_debug.cuh"
 #include "ftos_converter.cuh"
 #include "json_parser.cuh"
@@ -1010,43 +1011,24 @@ __device__ cudf::size_type render_stripped_int(char const* json,
   return num_digits + (negative ? 1 : 0);
 }
 
-// Re-render a float via the in-tree `json_parser` float path (`stod` + Java `Double.toString`
-// rendering, NaN/Infinity results quoted). The strict parser rejects leading zeros, so those are
-// stripped first (reachable only with `allow_leading_zeros`); a clean float, sign included, parses
-// whole. When zeros were stripped from a NEGATIVE float the sign is re-applied to the rendered
-// text, landing INSIDE the quote for a quoted special (`-007e309` renders `"-Infinity"`).
+// Re-render a float to Java `Double.toString` parity via the `dto_java` engine: the decimal
+// lexeme parses exactly (bignum single-rounding, matching `Double.parseDouble`) and renders
+// through the legacy JDK `FloatingDecimal.dtoa` port, so map values match the JVM byte for
+// byte (the previous `stod` + Ryu path could differ: `5e-324`, long mantissas like `1e-24`,
+// subnormal/overflow boundaries). Overflow renders `"Infinity"`/`"-Infinity"` and NaN inputs
+// render `"NaN"`, all quoted like the non-numeric specials. Leading zeros (`allow_leading_zeros`)
+// need no stripping: the parser-side scanner mirrors Java's own zero bookkeeping.
+// `out == nullptr` sizes; specials include their quotes in the returned length.
 __device__ cudf::size_type render_normalized_float(char const* json,
                                                    SymbolOffsetT const begin,
                                                    SymbolOffsetT const end,
                                                    char* out)
 {
-  bool const negative     = json[begin] == '-';
-  auto const digits_begin = begin + (negative ? 1 : 0);
-  auto const pos          = skip_leading_zeros(json, digits_begin, end);
-  if (pos == digits_begin) {
-    json_parser parser(char_range(json + begin, static_cast<cudf::size_type>(end - begin)));
-    parser.next_token();
-    return parser.write_token_text(out, escape_style::UNESCAPED);
-  }
-  json_parser parser(char_range(json + pos, static_cast<cudf::size_type>(end - pos)));
-  parser.next_token();
-  if (!negative) { return parser.write_token_text(out, escape_style::UNESCAPED); }
-  // The parser was handed the digits without their sign, so it renders the POSITIVE value and the
-  // answer is always exactly one byte longer. Sizing therefore only needs the parser's own length,
-  // and writing renders one byte in and fills the prefix -- no staging buffer to bound.
-  if (out == nullptr) { return parser.write_token_text(nullptr, escape_style::UNESCAPED) + 1; }
-  auto const len = parser.write_token_text(out + 1, escape_style::UNESCAPED);
-  // `out[1]` is the parser's first byte; the only quoted special reachable from digits is
-  // `"Infinity"`, whose sign belongs inside the quote. A zero-length render means the parser
-  // refused the token, which `classify_value_bytes` reproduces as `rejected` before it can arrive
-  // here; the guard keeps that drift from reading a byte the parser never wrote.
-  if (len > 0 && out[1] == '"') {
-    out[1] = '-';
-    out[0] = '"';
-  } else {
-    out[0] = '-';
-  }
-  return len + 1;
+  double value      = 0.0;
+  bool const parsed = dto_java::parse_decimal_java(json + begin, json + end, &value);
+  assert(parsed && "tokenizer-validated float lexeme must parse");
+  (void)parsed;
+  return dto_java::dtoa_java_json(value, out);
 }
 
 // Render a non-numeric spelling as its fixed quoted canonical form, selected by the first byte:
