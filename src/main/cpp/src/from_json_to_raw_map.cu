@@ -724,7 +724,13 @@ __device__ token_category classify_value_bytes(char const* json,
   int number_digits_length = 0;
   for (auto p = digits_pos; p < end; ++p) {
     char const c = json[p];
-    if (c == '.' || c == 'e' || c == 'E') {
+    if (c == '.') {
+      // The tokenizer accepts `1.e2`, but `json_parser::parse_number_from_fraction` refuses a '.'
+      // with no digit after it; reject rather than render the parser's zero-byte fragment (`""`,
+      // or the sign-only `"-"` on a negative spelling).
+      if (p + 1 >= end || !is_ascii_digit(json[p + 1])) { return token_category::rejected; }
+      is_float = true;
+    } else if (c == 'e' || c == 'E') {
       is_float = true;
     } else if (is_ascii_digit(c)) {
       ++number_digits_length;

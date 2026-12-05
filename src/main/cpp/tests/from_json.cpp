@@ -859,6 +859,31 @@ TEST_F(FromJsonTest, RawMapOpt_Reject_AfterValidPairsPurgesNonEmptyNull)
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*result, *expected);
   EXPECT_TRUE(row_is_null(result->view(), 0));
 }
+
+// A `.` followed by no digit (`1.e2`, `0.e0`, `1.E+5`, `-001.e2`) is tokenizer-valid but the
+// number parser refuses it. Classification must therefore route it into the rejected bad-record
+// path -- a NULL row, never a rendered fragment (`""`, `"-"`) -- on every spelling the tokenizer
+// accepts without a digit between the radix point and the exponent.
+TEST_F(FromJsonTest, RawMapOpt_Reject_RadixWithoutDigit)
+{
+  auto const input_col = cudf::test::strings_column_wrapper{R"({"a":1.e2})",
+                                                            R"({"a":-001.e2})",
+                                                            R"({"a":0.e0})",
+                                                            R"({"a":1.E+5})",
+                                                            R"({"ok":"still here"})"};
+  auto const input     = cudf::strings_column_view{input_col};
+
+  auto const expected = make_expected_raw_map({{}, {}, {}, {}, {{"ok", "still here"}}},
+                                              {false, false, false, false, true});
+  auto const result   = raw_map(input);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*result, *expected);
+  for (cudf::size_type row = 0; row < 4; ++row) {
+    SCOPED_TRACE(std::format("row={}", row));
+    EXPECT_TRUE(row_is_null(result->view(), row));
+  }
+  EXPECT_FALSE(row_is_null(result->view(), 4));
+}
+
 // All six tokenizer-accepted non-numeric spellings (`allow_nonnumeric_numbers`) render as their
 // QUOTED canonical forms, exactly as Jackson writes them with QUOTE_NON_NUMERIC_NUMBERS.
 TEST_F(FromJsonTest, RawMapOpt_Render_NonNumeric)
@@ -1799,6 +1824,26 @@ TEST_F(FromJsonTest, RawMapArray_Reject_ElementNullsWholeRow)
   EXPECT_TRUE(row_is_null(result->view(), 1));
   EXPECT_FALSE(row_is_null(result->view(), 2));
 }
+
+// Array mirror of `RawMapOpt_Reject_RadixWithoutDigit`: a `.` with no following digit inside an
+// element refuses the number, nullifying the WHOLE row like any other rejected element.
+TEST_F(FromJsonTest, RawMapArray_Reject_ElementRadixWithoutDigit)
+{
+  auto const input_col = cudf::test::strings_column_wrapper{
+    R"({"k":[1.e2]})", R"({"k":[0.e0,"ok"]})", R"({"k":[-001.e2]})", R"({"k":["fine"]})"};
+  auto const input = cudf::strings_column_view{input_col};
+
+  auto const expected = make_expected_raw_map_array(
+    {{{"k", arr({})}}, {}, {}, {{"k", arr({"fine"})}}}, {false, false, false, true});
+  auto const result = raw_map_array(input);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*result, *expected);
+  for (cudf::size_type row = 0; row < 3; ++row) {
+    SCOPED_TRACE(std::format("row={}", row));
+    EXPECT_TRUE(row_is_null(result->view(), row));
+  }
+  EXPECT_FALSE(row_is_null(result->view(), 3));
+}
+
 // Whitespace around values: insignificant whitespace is not part of the element bytes. The
 // expectation pins the de-quoted-string and trimmed-scalar interpretation.
 TEST_F(FromJsonTest, RawMapArray_WhitespaceAroundValues)
