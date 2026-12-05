@@ -673,15 +673,19 @@ TEST_F(FromJsonTest, RawMapOpt_Render_FloatOverflow)
 }
 
 // Extreme decimal exponents: lexemes far outside double range (|dec exp| beyond ~1544 for a
-// 1-digit mantissa, or a near-cap mantissa paired with a large exponent) previously ran a
-// doomed multi-thousand-iteration bignum loop that overran the 56-limb buffer (device abort /
-// OOB write). They must now short-circuit to the same result Java produces: +/-Infinity
-// (QUOTED, with the closing quote -- the V3 engine's specials path dropped it) or +/-0.0.
-// The e1543/e-1518 rows sit just INSIDE the gate, on the exact bignum path, pinning that the
-// pre-gate does not swallow reachable values.
+// 1-digit mantissa) previously ran a doomed multi-thousand-iteration bignum loop that overran the
+// 56-limb buffer (device abort / OOB write). They must now short-circuit to the same result Java
+// produces: +/-Infinity (QUOTED, with the closing quote -- the V3 engine's specials path dropped
+// it) or +/-0.0. Row 2's near-cap mantissas stay within the digit cap but overflow the bignum
+// product, so the bit-capacity gate resolves them to Infinity before the multiply runs; row 3's
+// 1e1543/1e-1518 sit just INSIDE the exponent gate and pin that it does not swallow reachable
+// values.
 TEST_F(FromJsonTest, RawMapOpt_Render_FloatExtremeExponents)
 {
-  auto const deep_mantissa = std::string{"9."} + std::string(1000, '7');  // 1002 counted digits
+  // Mantissa + exponent digits together sit exactly at the cap (1000); one more digit anywhere
+  // makes the classifier reject the token, which nullifies the whole row (pinned by the digit-cap
+  // boundary tests below). Row 2 here is the deepest mantissa that still renders.
+  auto const deep_mantissa = std::string{"9."} + std::string(994, '7');
   auto const input_col     = cudf::test::strings_column_wrapper{
     R"({"a":1e1544,"b":1e9999,"c":1e99999,"d":-1e9999,"e":1e-1519,"f":1e-9999,"g":-1e-99999})",
     "{\"h\":" + deep_mantissa + "e115,\"i\":" + deep_mantissa + "e9999,\"j\":" + deep_mantissa +
@@ -689,6 +693,9 @@ TEST_F(FromJsonTest, RawMapOpt_Render_FloatExtremeExponents)
     R"({"k":1e1543,"l":1e-1518})"};
   auto const input = cudf::strings_column_view{input_col};
 
+  // Row 2: each lexeme carries 1000 counted digits and Java under/overflows to a special (JDK 11
+  // legacy correction renders `9.7777777777777778E+115` for `h`; the Schubfach rewrite since JDK
+  // 19 renders `9.777777777777777E115`).
   auto const expected =
     make_expected_raw_map({{{"a", R"("Infinity")"},
                             {"b", R"("Infinity")"},
@@ -697,7 +704,7 @@ TEST_F(FromJsonTest, RawMapOpt_Render_FloatExtremeExponents)
                             {"e", "0.0"},
                             {"f", "0.0"},
                             {"g", "-0.0"}},
-                           {{"h", R"("Infinity")"}, {"i", R"("Infinity")"}, {"j", "0.0"}},
+                           {{"h", "9.7777777777777778E+115"}, {"i", R"("Infinity")"}, {"j", "0.0"}},
                            {{"k", R"("Infinity")"}, {"l", "0.0"}}},
                           all_valid(3));
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);

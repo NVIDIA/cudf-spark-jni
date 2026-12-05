@@ -51,7 +51,10 @@
 // the two peaks never coinciding (a 1000-digit mantissa forces the 5^k factor
 // to 1); the dtoa side needs at most ~16 limbs. Lexemes whose decimal
 // exponent leaves the double range are pre-gated to +/-Infinity/+/-0.0 in
-// `parse_decimal_java` before any bignum work, keeping that bound total.
+// `parse_decimal_java` before any bignum work, and the multiply path rejects
+// products whose bit length exceeds the buffer (bitlen(mantissa) + bitlen(5^e10)
+// > 3584) the same way, so a near-cap mantissa times a large exponent cannot
+// overflow either.
 // Bignum work lives in noinline functions so their stack frames stay off the
 // verbatim fast paths. Floating-point steps Java performs as separate
 // operations use explicit round-to-nearest intrinsics on device so nvcc
@@ -1244,6 +1247,15 @@ JAVA_DTO_NOINLINE uint64_t bi_div_round53(bigval const& num, bigval const& den, 
                 bexp);  // value = s53 * 2^(bexp+1) = the rounded quotient head scaled
 }
 
+// Ceiling division of positive 64-bit operands.
+JAVA_DTO_DEVICE int64_t ceil_div64(int64_t const a, int64_t const b) { return (a + b - 1) / b; }
+
+// Over-approximates log2(5) (2.3219280948...): the bit-capacity gate must never
+// under-estimate `e10 * log2(5)`, and the <=1-bit excess of this rational can
+// only reject values >= 2^3583 (~10^1078), which Java renders +/-Infinity
+// anyway.
+constexpr int64_t LOG2_5_NUM9 = 2321928095;  // ceil(log2(5) * 10^9)
+
 // Parse the strict JSON number spelling in [begin, end) into the exact double
 // Java's `Double.parseDouble` produces for it. The grammar was validated by the
 // tokenizer; this re-scan only walks digits and mirrors the JDK scanner's zero
@@ -1370,6 +1382,20 @@ JAVA_DTO_NOINLINE bool parse_decimal_java(char const* const begin,
   if (e10 >= 0) {
     // value = num * 5^e10 * 2^e10: exact multiply into the bignum, then one
     // rounding.
+    // Bit-capacity gate: the product `num * 5^e10` must fit BI_CAP limbs
+    // before the multiply runs. A near-cap mantissa (~52 limbs) can enter
+    // with e10 <= 308 and overflow the buffer, so gate on the product's bit
+    // length: bitlen(num) plus the bit length of 5^e10 bounds it from above.
+    // bitlen(num) lower-bounds the value (value >= 2^(bitlen-1) * 5^e10 >=
+    // 2^(bitlen-1+2.32*e10-1)), so everything this gate rejects renders
+    // +/-Infinity in Java (value > 2^3583 ~ 10^1078, far beyond the max
+    // double) -- nothing finitely renderable can be over-rejected.
+    if (static_cast<int64_t>(bi_bitlen(num)) + ceil_div64(e10 * LOG2_5_NUM9, 1000000000) >
+        BI_CAP * 64) {
+      uint64_t const inf_bits = 0x7ff0000000000000ull | (neg ? 0x8000000000000000ull : 0ull);
+      std::memcpy(out, &inf_bits, sizeof(double));
+      return true;
+    }
     bigval scaled = num;
     uint32_t rem5 = static_cast<uint32_t>(e10);
     while (rem5 > 0) {
