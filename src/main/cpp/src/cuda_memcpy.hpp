@@ -1,0 +1,83 @@
+/*
+ * Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#pragma once
+
+#include <cudf/utilities/default_stream.hpp>
+#include <cudf/utilities/error.hpp>
+
+#include <cuda/stream>
+
+#include <cstddef>
+
+namespace spark_rapids_jni {
+
+/**
+ * @brief Wrapper around cudaMemcpyBatchAsync
+ *
+ * Uses `cudaMemcpyBatchAsync` on CUDA 13.0+ with
+ * `cudaMemcpySrcAccessOrderStream`, which defers reading the source buffers
+ * until the stream reaches each copy. The source buffers must therefore remain
+ * valid until the stream has executed the copies; for device memory this is
+ * naturally satisfied, but for host memory the caller must ensure the source is
+ * not freed before the stream is synchronized.
+ *
+ * A batch uses `cudaMemcpyFlagPreferOverlapWithCompute` when every copy is 128
+ * KiB or less. If any copy is larger, the batch uses `cudaMemcpyFlagDefault`.
+ *
+ * Entries with a null destination or source, or a zero size, are filtered out
+ * and skipped; if every entry is invalid the call is a no-op. The fallback path
+ * (see the note below) does not filter; a null source or destination there
+ * surfaces as the raw error from the corresponding `cudaMemcpyAsync` call.
+ *
+ * @param dsts Host pointer to a list of destination pointers.
+ * @param srcs Host pointer to a list of source pointers.
+ * @param sizes Host pointer to a list of sizes.
+ * @param count Size of dsts, srcs, sizes arrays
+ * @param stream CUDA stream on which copies are enqueued
+ *
+ * @note if \p stream is the default stream, this function will fallback to
+ * `cudaMemcpyAsync` for each copy. The fallback is also used on CUDA releases
+ * before 13.0.
+ */
+[[nodiscard]] cudaError_t memcpy_batch_async(void* const* dsts,
+                                             void const* const* srcs,
+                                             std::size_t const* sizes,
+                                             std::size_t count,
+                                             cuda::stream_ref stream);
+
+/**
+ * @brief Asynchronously copies a single buffer, wrapping `memcpy_batch_async`.
+ *
+ * Carries the same source-lifetime requirement as `memcpy_batch_async`: the
+ * source buffer must remain valid until the stream has executed the copy.
+ *
+ * Use this function for device-to-device copies or when a raw `void*` interface
+ * is required. The copy direction is inferred from the pointer types
+ * (`cudaMemcpyDefault`).
+ *
+ * @param dst Destination memory address
+ * @param src Source memory address
+ * @param count Size in bytes to copy
+ * @param stream CUDA stream on which the copy is enqueued
+ * @return cudaError_t CUDA error code
+ */
+[[nodiscard]] cudaError_t memcpy_async(void* dst,
+                                       void const* src,
+                                       size_t count,
+                                       cuda::stream_ref stream);
+
+}  // namespace spark_rapids_jni

@@ -1,0 +1,325 @@
+/*
+ * Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// Tests for the vendored `spark_rapids_jni::memcpy_batch_async` and
+// `memcpy_async`: batched D2D copies, sizes spanning the 128 KiB prefer-overlap
+// threshold, zero-count no-ops, invalid-entry filtering, and raw cudaError_t
+// error propagation on the default-stream fallback path.
+
+#include "cuda_memcpy.hpp"
+
+#include <cudf_test/base_fixture.hpp>
+
+#include <cudf/utilities/default_stream.hpp>
+
+#include <rmm/device_buffer.hpp>
+
+#include <cuda_runtime_api.h>
+
+#include <algorithm>
+#include <cstring>
+#include <numeric>
+#include <vector>
+
+using spark_rapids_jni::memcpy_async;
+using spark_rapids_jni::memcpy_batch_async;
+
+namespace {
+
+// Aligned 4 KiB blocks make it easy to confirm each copy landed in the right
+// destination slice.
+constexpr std::size_t kBlock = 4096;
+
+struct CudaMemcpyTests : public cudf::test::BaseFixture {};
+
+}  // namespace
+
+TEST_F(CudaMemcpyTests, BatchD2DCopiesMultipleBuffers)
+{
+  auto const stream = cudf::get_default_stream();
+
+  std::vector<std::vector<char>> src_patterns;
+  src_patterns.emplace_back(3 * kBlock, 'a');
+  src_patterns.emplace_back(1 * kBlock, 'b');
+  src_patterns.emplace_back(7 * kBlock, 'c');
+  src_patterns.emplace_back(2 * kBlock, 'd');
+  auto const total =
+    std::accumulate(src_patterns.begin(),
+                    src_patterns.end(),
+                    std::size_t{0},
+                    [](std::size_t sum, auto const& pattern) { return sum + pattern.size(); });
+
+  std::vector<char> src_host(total);
+  std::vector<char> dst_host(total, '\0');
+  std::vector<std::size_t> offsets;
+  offsets.reserve(src_patterns.size() + 1);
+  std::size_t offset = 0;
+  for (auto const& pattern : src_patterns) {
+    std::memcpy(src_host.data() + offset, pattern.data(), pattern.size());
+    offsets.push_back(offset);
+    offset += pattern.size();
+  }
+  offsets.push_back(total);
+
+  rmm::device_buffer src(src_host.data(), total, stream);
+  rmm::device_buffer dst(total, stream);
+  auto* src_base = static_cast<char*>(src.data());
+  auto* dst_base = static_cast<char*>(dst.data());
+
+  std::vector<void*> dsts;
+  std::vector<void const*> srcs;
+  std::vector<std::size_t> sizes;
+  for (std::size_t i = 0; i < src_patterns.size(); ++i) {
+    dsts.push_back(dst_base + offsets[i]);
+    srcs.push_back(src_base + offsets[i]);
+    sizes.push_back(src_patterns[i].size());
+  }
+
+  ASSERT_EQ(memcpy_batch_async(dsts.data(), srcs.data(), sizes.data(), dsts.size(), stream),
+            cudaSuccess);
+  ASSERT_EQ(cudaMemcpy(dst_host.data(), dst_base, total, cudaMemcpyDefault), cudaSuccess);
+
+  for (std::size_t i = 0; i < src_patterns.size(); ++i) {
+    EXPECT_EQ(std::vector<char>(dst_host.begin() + offsets[i],
+                                dst_host.begin() + offsets[i] + src_patterns[i].size()),
+              src_patterns[i])
+      << "copy " << i << " landed at the wrong offset";
+  }
+}
+
+TEST_F(CudaMemcpyTests, BatchUnderThresholdUsesPreferOverlap)
+{
+  auto const stream = cudf::get_default_stream();
+
+  // Every size is at or below the 128 KiB prefer-overlap threshold (boundary
+  // included), so the batch takes the cudaMemcpyFlagPreferOverlapWithCompute
+  // path.
+  std::vector<std::size_t> const sizes = {kBlock, 128 * 1024 - kBlock, 128 * 1024};
+  auto const total = std::accumulate(sizes.begin(), sizes.end(), std::size_t{0});
+
+  std::vector<char> src_host(total);
+  std::iota(src_host.begin(), src_host.end(), 0);
+  std::vector<char> dst_host(total, '\0');
+
+  rmm::device_buffer src(src_host.data(), total, stream);
+  rmm::device_buffer dst(total, stream);
+  auto* src_base = static_cast<char*>(src.data());
+  auto* dst_base = static_cast<char*>(dst.data());
+
+  std::vector<void*> dsts;
+  std::vector<void const*> srcs;
+  std::size_t offset = 0;
+  for (auto const size : sizes) {
+    dsts.push_back(dst_base + offset);
+    srcs.push_back(src_base + offset);
+    offset += size;
+  }
+
+  ASSERT_EQ(memcpy_batch_async(dsts.data(), srcs.data(), sizes.data(), sizes.size(), stream),
+            cudaSuccess);
+  ASSERT_EQ(cudaMemcpy(dst_host.data(), dst_base, total, cudaMemcpyDefault), cudaSuccess);
+  EXPECT_EQ(dst_host, src_host);
+}
+
+TEST_F(CudaMemcpyTests, BatchAboveThresholdUsesDefaultFlag)
+{
+  auto const stream = cudf::get_default_stream();
+
+  // One size above the 128 KiB prefer-overlap threshold flips the whole batch
+  // to cudaMemcpyFlagDefault.
+  std::vector<std::size_t> const sizes = {kBlock, 128 * 1024 + 1};
+  auto const total = std::accumulate(sizes.begin(), sizes.end(), std::size_t{0});
+
+  std::vector<char> src_host(total);
+  std::iota(src_host.begin(), src_host.end(), 0);
+  std::vector<char> dst_host(total, '\0');
+
+  rmm::device_buffer src(src_host.data(), total, stream);
+  rmm::device_buffer dst(total, stream);
+  auto* src_base = static_cast<char*>(src.data());
+  auto* dst_base = static_cast<char*>(dst.data());
+
+  std::vector<void*> dsts;
+  std::vector<void const*> srcs;
+  std::size_t offset = 0;
+  for (auto const size : sizes) {
+    dsts.push_back(dst_base + offset);
+    srcs.push_back(src_base + offset);
+    offset += size;
+  }
+
+  ASSERT_EQ(memcpy_batch_async(dsts.data(), srcs.data(), sizes.data(), sizes.size(), stream),
+            cudaSuccess);
+  ASSERT_EQ(cudaMemcpy(dst_host.data(), dst_base, total, cudaMemcpyDefault), cudaSuccess);
+  EXPECT_EQ(dst_host, src_host);
+}
+
+TEST_F(CudaMemcpyTests, BatchFallbackLoopCopiesOnLegacyStream)
+{
+  // The CUDA 13 batch path is skipped on the legacy default stream, exercising
+  // the per-copy cudaMemcpyAsync fallback loop for data integrity.
+  auto const stream = cuda::stream_ref{cudaStreamLegacy};
+
+  std::vector<std::size_t> const sizes = {kBlock, 3 * kBlock, 2 * kBlock};
+  auto const total = std::accumulate(sizes.begin(), sizes.end(), std::size_t{0});
+
+  std::vector<char> src_host(total);
+  std::iota(src_host.begin(), src_host.end(), 0);
+  std::vector<char> dst_host(total, '\0');
+
+  rmm::device_buffer src(src_host.data(), total, stream);
+  rmm::device_buffer dst(total, stream);
+  auto* src_base = static_cast<char*>(src.data());
+  auto* dst_base = static_cast<char*>(dst.data());
+
+  std::vector<void*> dsts;
+  std::vector<void const*> srcs;
+  std::size_t offset = 0;
+  for (auto const size : sizes) {
+    dsts.push_back(dst_base + offset);
+    srcs.push_back(src_base + offset);
+    offset += size;
+  }
+
+  ASSERT_EQ(memcpy_batch_async(dsts.data(), srcs.data(), sizes.data(), sizes.size(), stream),
+            cudaSuccess);
+  ASSERT_EQ(cudaMemcpy(dst_host.data(), dst_base, total, cudaMemcpyDefault), cudaSuccess);
+  EXPECT_EQ(dst_host, src_host);
+}
+
+TEST_F(CudaMemcpyTests, BatchZeroCountIsNoOp)
+{
+  auto const stream = cudf::get_default_stream();
+  void* bogus_dst   = reinterpret_cast<void*>(0xdeadbeef);
+  EXPECT_EQ(memcpy_batch_async(&bogus_dst, &bogus_dst, nullptr, 0, stream), cudaSuccess);
+}
+
+TEST_F(CudaMemcpyTests, BatchAllInvalidEntriesCopiesNothing)
+{
+#if CUDART_VERSION < 13000
+  GTEST_SKIP() << "batch filtering requires CUDA 13+; the fallback loop rejects invalid entries";
+#else
+  if (cudf::get_default_stream().get() == nullptr and not cudf::is_ptds_enabled()) {
+    GTEST_SKIP()
+      << "batch filtering requires a non-legacy stream; the fallback loop rejects invalid entries";
+  }
+#endif
+  auto const stream = cudf::get_default_stream();
+
+  rmm::device_buffer dst(2 * kBlock, stream);
+  // Sentinel-fill: the test asserts the batch left the buffer untouched, so any
+  // stray write (including RMM pool reuse handing back dirty memory) fails
+  // loudly instead of passing by luck.
+  CUDF_CUDA_TRY(cudaMemsetAsync(dst.data(), 0x5A, dst.size(), stream.get()));
+  std::vector<char> dst_host(2 * kBlock, '\x5A');
+
+  // Every entry is invalid: one with a null destination, one with a null
+  // source, one with size 0.
+  auto* dst_mid = static_cast<char*>(dst.data()) + kBlock;
+  std::vector<void*> dsts{nullptr, dst.data(), dst_mid};
+  std::vector<void const*> srcs{dst.data(), nullptr, dst_mid};
+  std::vector<std::size_t> sizes{kBlock, kBlock, 0};
+
+  EXPECT_EQ(memcpy_batch_async(dsts.data(), srcs.data(), sizes.data(), dsts.size(), stream),
+            cudaSuccess);
+  ASSERT_EQ(cudaMemcpy(dst_host.data(), dst.data(), dst_host.size(), cudaMemcpyDefault),
+            cudaSuccess);
+  EXPECT_EQ(dst_host, std::vector<char>(dst_host.size(), '\x5A'));
+}
+
+TEST_F(CudaMemcpyTests, BatchFiltersInvalidEntries)
+{
+#if CUDART_VERSION < 13000
+  GTEST_SKIP() << "batch filtering requires CUDA 13+; the fallback loop rejects invalid entries";
+#else
+  if (cudf::get_default_stream().get() == nullptr and not cudf::is_ptds_enabled()) {
+    GTEST_SKIP()
+      << "batch filtering requires a non-legacy stream; the fallback loop rejects invalid entries";
+  }
+#endif
+  auto const stream = cudf::get_default_stream();
+
+  std::vector<char> src_host(3 * kBlock, 'x');
+
+  rmm::device_buffer src(src_host.data(), src_host.size(), stream);
+  std::vector<char> dst_host(3 * kBlock, '\x5A');
+  rmm::device_buffer dst(dst_host.size(), stream);
+  // Sentinel-fill so the skipped middle slice proves the batch skipped it
+  // rather than the allocation happening to be zero.
+  CUDF_CUDA_TRY(cudaMemsetAsync(dst.data(), 0x5A, dst.size(), stream.get()));
+  auto* dst_base = static_cast<char*>(dst.data());
+
+  // The middle entry is invalid and must be skipped; the surrounding valid
+  // copies still run.
+  std::vector<void*> dsts{dst_base, nullptr, dst_base + 2 * kBlock};
+  std::vector<void const*> srcs{
+    src.data(), dst_base + kBlock, static_cast<char const*>(src.data()) + 2 * kBlock};
+  std::vector<std::size_t> sizes{kBlock, kBlock, kBlock};
+
+  ASSERT_EQ(memcpy_batch_async(dsts.data(), srcs.data(), sizes.data(), dsts.size(), stream),
+            cudaSuccess);
+  ASSERT_EQ(cudaMemcpy(dst_host.data(), dst_base, dst_host.size(), cudaMemcpyDefault), cudaSuccess);
+  EXPECT_EQ(std::vector<char>(dst_host.begin(), dst_host.begin() + kBlock),
+            std::vector<char>(kBlock, 'x'));
+  EXPECT_EQ(std::vector<char>(dst_host.begin() + kBlock, dst_host.begin() + 2 * kBlock),
+            std::vector<char>(kBlock, '\x5A'));
+  EXPECT_EQ(std::vector<char>(dst_host.begin() + 2 * kBlock, dst_host.end()),
+            std::vector<char>(kBlock, 'x'));
+}
+
+TEST_F(CudaMemcpyTests, SingleBufferMemcpyAsync)
+{
+  auto const stream = cudf::get_default_stream();
+
+  std::vector<char> src_host(kBlock + 123, 'z');
+  std::vector<char> dst_host(src_host.size(), '\0');
+
+  rmm::device_buffer src(src_host.data(), src_host.size(), stream);
+  rmm::device_buffer dst(dst_host.size(), stream);
+
+  ASSERT_EQ(memcpy_async(dst.data(), src.data(), src_host.size(), stream), cudaSuccess);
+  ASSERT_EQ(cudaMemcpy(dst_host.data(), dst.data(), dst_host.size(), cudaMemcpyDefault),
+            cudaSuccess);
+  EXPECT_EQ(dst_host, src_host);
+}
+
+TEST_F(CudaMemcpyTests, SingleBufferZeroCountIsNoOp)
+{
+  auto const stream = cudf::get_default_stream();
+  rmm::device_buffer dst(kBlock, stream);
+  void* bogus_src = reinterpret_cast<void*>(0xdeadbeef);
+  EXPECT_EQ(memcpy_async(dst.data(), bogus_src, 0, stream), cudaSuccess);
+}
+
+TEST_F(CudaMemcpyTests, BatchErrorPropagatesAsRawErrorCode)
+{
+  // The batch path filters null entries (and an unmapped pointer wedges the
+  // CUDA 13 driver in every API), so the raw-error contract is exercised on the
+  // documented default-stream fallback path: the per-copy cudaMemcpyAsync loop
+  // surfaces a null source as a raw cudaError_t, not a C++ exception; callers
+  // wrap this function in CUDF_CUDA_TRY themselves.
+  auto const stream = cuda::stream_ref{cudaStreamLegacy};
+  rmm::device_buffer dst(kBlock, stream);
+  std::vector<void*> dsts{dst.data()};
+  std::vector<void const*> srcs{nullptr};
+  std::vector<std::size_t> sizes{kBlock};
+  auto const status = memcpy_batch_async(dsts.data(), srcs.data(), sizes.data(), 1, stream);
+  EXPECT_NE(status, cudaSuccess);
+
+  // A failed async copy leaves the error state sticky; clear it so later tests
+  // are unaffected.
+  cudaGetLastError();
+}

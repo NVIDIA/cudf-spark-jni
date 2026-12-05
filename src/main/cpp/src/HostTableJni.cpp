@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "cuda_memcpy.hpp"
 #include "cudf_jni_apis.hpp"
 #include "host_table_view.hpp"
 #include "jni_utils.hpp"
@@ -87,7 +88,7 @@ uint8_t* copy_to_host_async(
   void const* src, uint8_t* dest, std::size_t size, uint8_t const* dest_end, cudaStream_t stream)
 {
   if (dest + size > dest_end) { throw std::runtime_error("buffer overflow"); }
-  CUDF_CUDA_TRY(cudaMemcpyAsync(dest, src, size, cudaMemcpyDefault, stream));
+  CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(dest, src, size, cuda::stream_ref{stream}));
   return dest + size;
 }
 
@@ -198,12 +199,20 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_HostTable_copyFromTable
   JNI_TRY
   {
     cudf::jni::auto_set_device(env);
-    auto table           = std::bit_cast<cudf::table_view const*>(table_handle);
-    auto buffer          = std::bit_cast<uint8_t*>(host_address);
-    auto buffer_size     = static_cast<std::size_t>(host_size);
-    auto stream          = std::bit_cast<cudaStream_t>(jstream);
-    auto host_table_view = to_host_table_async(*table, buffer, buffer_size, stream);
-    return std::bit_cast<jlong>(host_table_view.release());
+    auto table       = std::bit_cast<cudf::table_view const*>(table_handle);
+    auto buffer      = std::bit_cast<uint8_t*>(host_address);
+    auto buffer_size = static_cast<std::size_t>(host_size);
+    auto stream      = std::bit_cast<cudaStream_t>(jstream);
+    try {
+      auto host_table_view = to_host_table_async(*table, buffer, buffer_size, stream);
+      return std::bit_cast<jlong>(host_table_view.release());
+    } catch (...) {
+      // On failure, some deferred D2H copies may already be queued on the
+      // stream; they must complete before the Java caller closes the host
+      // buffer in its catch, or they write to freed memory.
+      static_cast<void>(cudaStreamSynchronize(stream));
+      throw;
+    }
   }
   JNI_CATCH(env, 0);
 }

@@ -149,3 +149,6 @@ ConfigureTest(PAGEABLE_POOL
 
 ConfigureTest(GET_JSON_OBJECT
     get_json_object.cpp)
+
+ConfigureTest(CUDA_MEMCPY
+    cuda_memcpy_test.cu)
