@@ -1881,9 +1881,8 @@ struct is_line_begin {
   }
 };
 
-// The input row an arbitrary node belongs to: the last line-begin `StructBegin` id not exceeding
-// it. `line_begin` holds one such id per row, sorted by construction (see `is_line_begin`). Every
-// row-nullifying fold shares this one lookup so they cannot drift apart.
+// A node's row is the last line-begin `StructBegin` id not exceeding it. Every row-nullifying fold
+// shares this one lookup so they cannot drift apart.
 __device__ inline cudf::size_type row_of_node(NodeIndexT const* line_begin,
                                               cudf::size_type const num_rows,
                                               NodeIndexT const node_id)
