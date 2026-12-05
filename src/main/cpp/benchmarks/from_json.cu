@@ -397,12 +397,13 @@ std::unique_ptr<cudf::column> generate_map_of_array_input(std::size_t num_rows,
                                    cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
 }
 
-// Convert an integer percentage in [0,100] to the `zero_prefix_pct` cadence field (0 disables).
-// Kept as a separate function so the call sites read like the shared array-path generator's
-// `to_stride`; the numeric cadence itself is `key_index % 100 < pct`, which fires on exactly `pct`
-// of every 100 consecutive indices -- a "1 in stride" formulation cannot represent any fraction in
-// (0.50, 1.0), so this field is an integer percentage, not a stride.
-cudf::size_type percent_to_stride(int pct) { return static_cast<cudf::size_type>(pct); }
+// Convert a fraction in [0,1] to a deterministic "1 in stride" cadence; 0 disables. Shared shape
+// with the lambda inside `generate_map_of_array_input`; kept separate so that function's body
+// stays byte-identical.
+cudf::size_type percent_to_stride(double pct)
+{
+  return static_cast<cudf::size_type>(pct > 0.0 ? std::max(1, static_cast<int>(1.0 / pct)) : 0);
+}
 
 // Builds one JSON object row `{"<key>":<number>,...}` whose values exercise the number
 // canonicalization renderers. The value kind is `kind_base + (key_index % kind_modulus)`:
@@ -549,7 +550,7 @@ std::unique_ptr<cudf::column> generate_number_map_input(std::size_t num_rows,
   number_map_row_fn fn{.keys_per_row    = static_cast<cudf::size_type>(keys_per_row),
                        .kind_base       = static_cast<cudf::size_type>(kind_base),
                        .kind_modulus    = static_cast<cudf::size_type>(kind_modulus),
-                       .zero_prefix_pct = percent_to_stride(options.leading_zero_pct),
+                       .zero_prefix_pct = static_cast<cudf::size_type>(options.leading_zero_pct),
                        .reject_digits   = 1100};
 
   auto const stream    = cudf::get_default_stream();
