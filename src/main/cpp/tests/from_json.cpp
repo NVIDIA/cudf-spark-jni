@@ -972,6 +972,10 @@ TEST_F(FromJsonTest, RawMapOpt_Render_Nested)
 // Re-escape round-trip inside a nested value: the inner strings are unescaped and RE-escaped, so
 // `\uXXXX` and a surrogate pair become raw UTF-8 and `\/` collapses to `/`, while `\"`, `\\` and
 // `\t` come back byte-identical. The escaped KEY takes the same path as the inner string values.
+// NOTE: the `"\U0001F600"` expectation pins the CURRENT `json_parser.cuh` `ESCAPED` output (the
+// decoded surrogate pair emitted as raw 4-byte UTF-8). Spark 3.5.4 CPU re-escodes astral code
+// points as the surrogate escape pair `\uD83D\uDE00`; this expectation MUST flip to that form
+// when the shared `json_parser.cuh` `ESCAPED` path is fixed.
 TEST_F(FromJsonTest, RawMapOpt_Render_NestedStringEscapes)
 {
   auto const input_col =
@@ -1106,6 +1110,29 @@ TEST_F(FromJsonTest, RawMapOpt_Reject_NestedInnerAfterValidPairs)
   EXPECT_FALSE(row_is_null(result->view(), 0));
   EXPECT_TRUE(row_is_null(result->view(), 1));
   EXPECT_FALSE(row_is_null(result->view(), 2));
+}
+
+// A `.` with no following digit (`1.e2`, `-001.e2`) inside a nested value is refused by the
+// number parser exactly like an over-cap number, so `nested_has_rejected_scalar` must nullify
+// the whole row through `render_nested` -- not emit the parser's zero-byte fragment (`""`, or the
+// sign-only `"-"`) inside the re-serialized nested text.
+TEST_F(FromJsonTest, RawMapOpt_Reject_NestedInnerRadixWithoutDigit)
+{
+  auto const input_col = cudf::test::strings_column_wrapper{R"({"k":{"a":1.e2}})",
+                                                            R"({"k":[0.e0,"ok"]})",
+                                                            R"({"k":{"a":-001.e2,"b":"drop"}})",
+                                                            R"({"k":{"a":1.5,"b":"fine"}})"};
+  auto const input     = cudf::strings_column_view{input_col};
+
+  auto const expected = make_expected_raw_map({{}, {}, {}, {{"k", R"({"a":1.5,"b":"fine"})"}}},
+                                              {false, false, false, true});
+  auto const result   = raw_map(input);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*result, *expected);
+  for (cudf::size_type row = 0; row < 3; ++row) {
+    SCOPED_TRACE(std::format("row={}", row));
+    EXPECT_TRUE(row_is_null(result->view(), row));
+  }
+  EXPECT_FALSE(row_is_null(result->view(), 3));
 }
 
 // All-canonical, escape-free column: every key/value classifies verbatim, so the extraction takes
@@ -1954,6 +1981,10 @@ TEST_F(FromJsonTest, RawMapArray_Render_NestedElements)
 // Array mirror of RawMapOpt_Render_NestedStringEscapes: the inner strings and the escaped KEY of
 // a nested ELEMENT take the same unescape-then-RE-escape walk, so `\uXXXX` and a surrogate pair
 // become raw UTF-8 and `\/` collapses to `/`, while `\"`, `\\` and `\t` come back byte-identical.
+// NOTE: the `"\U0001F600"` expectation pins the CURRENT `json_parser.cuh` `ESCAPED` output (the
+// decoded surrogate pair emitted as raw 4-byte UTF-8). Spark 3.5.4 CPU re-escodes astral code
+// points as the surrogate escape pair `\uD83D\uDE00`; this expectation MUST flip to that form
+// when the shared `json_parser.cuh` `ESCAPED` path is fixed.
 TEST_F(FromJsonTest, RawMapArray_Render_NestedElementStringEscapes)
 {
   auto const input_col =

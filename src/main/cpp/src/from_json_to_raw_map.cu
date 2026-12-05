@@ -1431,9 +1431,10 @@ std::unique_ptr<cudf::column> extract_keys_or_values(
   rmm::device_async_resource_ref mr)
 {
   auto const& spec = extraction.spec;
-  CUDF_EXPECTS(
-    spec.selector.size() == node_ranges.size() && spec.categories.size() == node_ranges.size(),
-    "Extraction requires equally sized node metadata.");
+  CUDF_EXPECTS(spec.selector.size() == node_ranges.size() &&
+                 spec.categories.size() == node_ranges.size() &&
+                 node_token_ids.size() == node_ranges.size(),
+               "Extraction requires equally sized node metadata.");
   auto const is_key_or_value = cuda::proclaim_return_type<bool>(
     [selector = spec.selector, sentinel = spec.sentinel] __device__(auto const node_id) {
       return selector[node_id] == sentinel;

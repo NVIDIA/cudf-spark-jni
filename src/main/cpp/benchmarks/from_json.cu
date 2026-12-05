@@ -397,6 +397,382 @@ std::unique_ptr<cudf::column> generate_map_of_array_input(std::size_t num_rows,
                                    cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
 }
 
+// Convert an integer percentage in [0,100] to the `zero_prefix_pct` cadence field (0 disables).
+// Kept as a separate function so the call sites read like the shared array-path generator's
+// `to_stride`; the numeric cadence itself is `key_index % 100 < pct`, which fires on exactly `pct`
+// of every 100 consecutive indices -- a "1 in stride" formulation cannot represent any fraction in
+// (0.50, 1.0), so this field is an integer percentage, not a stride.
+cudf::size_type percent_to_stride(int pct) { return static_cast<cudf::size_type>(pct); }
+
+// Builds one JSON object row `{"<key>":<number>,...}` whose values exercise the number
+// canonicalization renderers. The value kind is `kind_base + (key_index % kind_modulus)`:
+//   0 plain integer, 1 `007`, 2 `-0`, 3 `-007` (integer strip path),
+//   4 plain float, 5 `1.00000`, 6 `1e2` (Java `Double.toString` path),
+//   7 `NaN`, 8 `Infinity` (quoted non-numeric path), 9 `null` (SQL NULL value slot),
+//   10 `9`-run digits past the parser's digit cap (rejected, bad-record row).
+// So (base 0, modulus 4) isolates the int-strip family, (4, 3) the float renderer, (7, 2) the
+// non-numeric renderer, (0, 10) the full mix, and (0, 11) adds the reject kind. Numeric kinds
+// append a deterministic digit filler so values carry real digit counts; the fixed spellings
+// (`-0`, `1e2`, `NaN`, `Infinity`, `null`) ignore it, which keeps their byte size constant. When
+// `zero_prefix_pct` fires (a `key_index % 100` cadence), a non-negative numeric kind gains a `0`
+// prefix, making the leading-zero tokenizer branch the common case instead of the exception;
+// negative spellings (kinds 2, 3) are never prefixed because `0-0` would be invalid JSON, and
+// `NaN`/`Infinity`/`null` kinds are never prefixed because `0NaN` would be invalid JSON. The same
+// code path computes the row size (when `d_chars == nullptr`) and writes the bytes, so the two
+// passes cannot disagree.
+struct number_map_row_fn {
+  cudf::size_type keys_per_row;
+  cudf::size_type kind_base;        // first kind id in the rotation
+  cudf::size_type kind_modulus;     // spellings rotate modulo this
+  cudf::size_type zero_prefix_pct;  // 0 disables; else non-negative kinds get `0` at this %
+  cudf::size_type reject_digits;    // digit run length for the rejected kind
+
+  cudf::size_type* d_sizes{};
+  char* d_chars{};
+  int64_t const* d_offsets{};
+
+  // Digit content draws from a different stream than the keys so values do not mirror the key
+  // they sit next to.
+  static constexpr std::uint64_t digit_seed_salt = 0x3000041ULL;
+
+  // Emit a deterministic run of `width` ASCII digits (never a bare `0`, so an appended filler
+  // never turns `007` into `0070...` ambiguously -- leading zeros stay the spelling's own).
+  __device__ void emit_digits_filler(char* out, cudf::size_type& n, std::uint64_t seed) const
+  {
+    auto const width = static_cast<cudf::size_type>(1 + hash_index(seed) % 8);
+    for (cudf::size_type c = 0; c < width; ++c) {
+      if (out) { out[n] = static_cast<char>('1' + (seed + c) % 9); }
+      ++n;
+    }
+  }
+
+  __device__ void operator()(cudf::size_type row) const
+  {
+    char* out         = d_chars ? d_chars + d_offsets[row] : nullptr;
+    cudf::size_type n = 0;
+
+    auto emit = [&](char c) {
+      if (out) { out[n] = c; }
+      ++n;
+    };
+    auto emit_literal = [&](char const* s) {
+      for (; *s != '\0'; ++s) {
+        emit(*s);
+      }
+    };
+
+    emit('{');
+    for (cudf::size_type k = 0; k < keys_per_row; ++k) {
+      if (k > 0) { emit(','); }
+      auto const key_index = static_cast<std::uint64_t>(row) * keys_per_row + k;
+      // Keys are quoted tokens like the device-written generators emit; the writer-backed
+      // generators use "col<i>" names, but key shape is irrelevant to the number renderers.
+      auto const key_width = static_cast<cudf::size_type>(1 + hash_index(key_index) % 8);
+      emit('"');
+      for (cudf::size_type c = 0; c < key_width; ++c) {
+        emit(static_cast<char>('a' + (key_index + c) % 26));
+      }
+      emit('"');
+      emit(':');
+
+      auto const kind       = kind_base + static_cast<cudf::size_type>(key_index % kind_modulus);
+      auto const digit_seed = key_index + digit_seed_salt;
+      // Only non-negative spellings can take the extra `0` prefix; a negative kind would emit
+      // `0-007` (invalid JSON). Kinds 1 and 3 already carry their own leading zeros.
+      bool const zero_prefix = zero_prefix_pct != 0 && key_index % 100 < zero_prefix_pct &&
+                               (kind == 0 || kind == 1 || (kind >= 4 && kind <= 6));
+
+      if (kind >= 7 && kind <= 8) {
+        // Non-numeric spellings (quoted NaN/Infinity canonical forms on render).
+        emit_literal(kind == 7 ? "NaN" : "Infinity");
+        continue;
+      }
+      if (kind == 9) {
+        emit_literal("null");
+        continue;
+      }
+      if (kind >= 10) {
+        // Past the parser's digit cap: the row nullifies (Spark bad record).
+        for (cudf::size_type c = 0; c < reject_digits; ++c) {
+          emit('9');
+        }
+        continue;
+      }
+      if (zero_prefix) { emit('0'); }
+      switch (kind) {
+        case 0:
+          emit_digits_filler(out, n, digit_seed);  // plain integer
+          break;
+        case 1:
+          emit_literal("007");
+          emit_digits_filler(out, n, digit_seed);  // integer with leading zeros
+          break;
+        case 2: emit_literal("-0"); break;  // negative zero
+        case 3:
+          emit_literal("-007");
+          emit_digits_filler(out, n, digit_seed);  // negative integer with leading zeros
+          break;
+        case 4:
+          emit_literal("1.5");
+          emit_digits_filler(out, n, digit_seed);  // plain float
+          break;
+        case 5:
+          emit_literal("1.00000");
+          emit_digits_filler(out, n, digit_seed);  // float with trailing zeros
+          break;
+        default: emit_literal("1e2"); break;  // float in exponent form
+      }
+    }
+    emit('}');
+
+    if (out == nullptr) { d_sizes[row] = n; }
+  }
+};
+
+// Generate a strings column where each row is one JSON object mapping `keys_per_row` keys to
+// number spellings, targeting `from_json_to_raw_map_number_types`. The value kind rotates over
+// `[kind_base, kind_base + kind_modulus)`; the mix semantics are in `number_map_row_fn`.
+// `leading_zero_pct` makes the `0`-prefixed (tokenizer leading-zero branch) spellings fire on an
+// integer percentage (index % 100 < pct); 0 keeps canonical spellings. The `null` SQL-NULL slot
+// and the reject kind are part of the kind rotation, so they need no separate axis. The column is
+// built entirely on the GPU, so large row counts stay cheap.
+struct number_map_options {
+  int leading_zero_pct = 0;
+};
+
+std::unique_ptr<cudf::column> generate_number_map_input(std::size_t num_rows,
+                                                        int keys_per_row,
+                                                        int kind_base,
+                                                        int kind_modulus,
+                                                        number_map_options options = {})
+{
+  number_map_row_fn fn{.keys_per_row    = static_cast<cudf::size_type>(keys_per_row),
+                       .kind_base       = static_cast<cudf::size_type>(kind_base),
+                       .kind_modulus    = static_cast<cudf::size_type>(kind_modulus),
+                       .zero_prefix_pct = percent_to_stride(options.leading_zero_pct),
+                       .reject_digits   = 1100};
+
+  auto const stream    = cudf::get_default_stream();
+  auto const row_count = static_cast<cudf::size_type>(num_rows);
+
+  // Size pass: each row's byte count fits in size_type, so accumulate per-row sizes in size_type.
+  rmm::device_uvector<cudf::size_type> sizes(num_rows, stream);
+  fn.d_chars = nullptr;
+  fn.d_sizes = sizes.data();
+  thrust::for_each_n(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
+                     thrust::counting_iterator<cudf::size_type>{0},
+                     row_count,
+                     fn);
+
+  // Offsets must be int64: at the largest axis the total byte count exceeds INT32_MAX, so an int32
+  // scan would overflow. Scan row_count+1 inputs (the trailing element reads 0) into an int64
+  // buffer so the prefix sum accumulates in int64 and the final offset holds the total byte count.
+  rmm::device_uvector<int64_t> offsets(num_rows + 1, stream);
+  auto const sizes_in = thrust::make_transform_iterator(
+    thrust::counting_iterator<cudf::size_type>{0},
+    cuda::proclaim_return_type<int64_t>(
+      [d_sizes = sizes.data(), row_count] __device__(cudf::size_type i) {
+        return i < row_count ? static_cast<int64_t>(d_sizes[i]) : int64_t{0};
+      }));
+  thrust::exclusive_scan(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
+                         sizes_in,
+                         sizes_in + (num_rows + 1),
+                         offsets.begin(),
+                         int64_t{0});
+  auto const total_bytes = offsets.element(num_rows, stream);
+
+  // Char pass: write each row's bytes at d_chars + d_offsets[row].
+  rmm::device_uvector<char> chars(total_bytes, stream);
+  fn.d_chars   = chars.data();
+  fn.d_offsets = offsets.data();
+  thrust::for_each_n(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
+                     thrust::counting_iterator<cudf::size_type>{0},
+                     row_count,
+                     fn);
+
+  auto offsets_col = std::make_unique<cudf::column>(
+    std::move(offsets), cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED), 0);
+  return cudf::make_strings_column(row_count,
+                                   std::move(offsets_col),
+                                   chars.release(),
+                                   0,
+                                   cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
+}
+
+// Builds one JSON object row `{"<key>":<nested>,...}` whose values are nested containers
+// exercising `render_nested`. Value shape by `nested_depth`: 0 is a PLAIN STRING value (the
+// verbatim control -- the walker never runs); depth d >= 1 nests `d` bracket layers, the leaves
+// (inner strings / inner numbers / `null`s at their stride cadences) sit in the innermost array,
+// and every layer below the outermost also carries a sibling `{ "a" : "s" }` object with spaces,
+// so the compaction (whitespace drop) and the inner-object walk run exactly when the depth axis
+// says so. Inner strings carry a `\"` escape at `escape_stride`, routing the nested walk's
+// re-escape path; inner numbers rotate `007`/`-0`/`1.5e1` through the canonicalization
+// renderers the nested walk invokes. The same code path computes the row size (when `d_chars ==
+// nullptr`) and writes the bytes, so the two passes cannot disagree.
+struct nested_map_row_fn {
+  cudf::size_type keys_per_row;
+  cudf::size_type nested_depth;     // 0 = string values; else bracket layers of the value
+  cudf::size_type escape_stride;    // 0 disables; else inner string escapes at this cadence
+  cudf::size_type null_stride;      // 0 disables; else inner `null` leaves at this cadence
+  cudf::size_type number_stride;    // 0 disables; else inner numbers at this cadence
+  cudf::size_type inner_array_len;  // inner leaves per innermost array
+
+  cudf::size_type* d_sizes{};
+  char* d_chars{};
+  int64_t const* d_offsets{};
+
+  // Element content draws from a different stream than the keys so neither mirrors the other.
+  static constexpr std::uint64_t element_seed_salt = 0x4000053ULL;
+
+  __device__ void operator()(cudf::size_type row) const
+  {
+    char* out         = d_chars ? d_chars + d_offsets[row] : nullptr;
+    cudf::size_type n = 0;
+
+    auto emit = [&](char c) {
+      if (out) { out[n] = c; }
+      ++n;
+    };
+    auto emit_literal = [&](char const* s) {
+      for (; *s != '\0'; ++s) {
+        emit(*s);
+      }
+    };
+    // A quoted token whose content is deterministic in `seed`; `escaped` inserts a `\"` escape.
+    auto emit_token = [&](std::uint64_t seed, bool escaped) {
+      auto const width = static_cast<cudf::size_type>(1 + hash_index(seed) % 8);
+      emit('"');
+      if (escaped) {
+        emit('\\');
+        emit('"');
+      }
+      for (cudf::size_type c = 0; c < width; ++c) {
+        emit(static_cast<char>('a' + (seed + c) % 26));
+      }
+      emit('"');
+    };
+    // Inner number spellings rotate through the three canonicalization classes.
+    auto emit_inner_number = [&](std::uint64_t seed) {
+      switch (seed % 3) {
+        case 0: emit_literal("007"); break;
+        case 1: emit_literal("-0"); break;
+        default: emit_literal("1.5e1"); break;
+      }
+    };
+
+    emit('{');
+    for (cudf::size_type k = 0; k < keys_per_row; ++k) {
+      if (k > 0) { emit(','); }
+      auto const key_index = static_cast<std::uint64_t>(row) * keys_per_row + k;
+      emit_token(key_index, false);
+      emit(':');
+
+      // Depth 0: a plain string value -- the verbatim control cell.
+      if (nested_depth == 0) {
+        emit_token(key_index + element_seed_salt, false);
+        continue;
+      }
+      // Depth >= 1: `nested_depth` open brackets, the leaves innermost, one close, then a
+      // sibling spaced-out inner object per remaining open layer, each closed in turn.
+      for (cudf::size_type d = 0; d < nested_depth; ++d) {
+        emit('[');
+      }
+      for (cudf::size_type e = 0; e < inner_array_len; ++e) {
+        if (e > 0) { emit(','); }
+        auto const element_index = key_index * inner_array_len + e;
+        // The two cadences share the stride but on disjoint residues -- null on residue 0, number
+        // on the stride's midpoint -- so a fixed-stride element can never be both.
+        if (null_stride != 0 && element_index % null_stride == 0) {
+          emit_literal("null");
+        } else if (number_stride != 0 && element_index % number_stride == number_stride / 2) {
+          emit_inner_number(element_index);
+        } else {
+          auto const escaped = escape_stride != 0 && element_index % escape_stride == 0;
+          emit_token(element_index + element_seed_salt, escaped);
+        }
+      }
+      emit(']');
+      for (cudf::size_type d = nested_depth; d > 1; --d) {
+        emit(',');
+        emit_literal("{ \"a\" : \"s\" }");
+        emit(']');
+      }
+    }
+    emit('}');
+
+    if (out == nullptr) { d_sizes[row] = n; }
+  }
+};
+
+// Generate a strings column where each row is one JSON object mapping `keys_per_row` keys to
+// nested object/array values, targeting `from_json_to_raw_map_nested_values`. `nested_depth` 0 is
+// the plain-string verbatim control; 1-3 select the bracket-layer depth. `escape_pct` sets the
+// inner-string `\"` cadence (0 = all inner strings escape-free); inner `null` (10%) and inner
+// numbers (10%) run at fixed cadences so every nested walk also carries its scalar sub-renderers.
+// The column is built entirely on the GPU, so large row counts stay cheap.
+struct nested_map_options {
+  double escape_pct = 0.0;
+};
+
+std::unique_ptr<cudf::column> generate_nested_map_input(std::size_t num_rows,
+                                                        int keys_per_row,
+                                                        int nested_depth,
+                                                        nested_map_options options = {})
+{
+  nested_map_row_fn fn{.keys_per_row    = static_cast<cudf::size_type>(keys_per_row),
+                       .nested_depth    = static_cast<cudf::size_type>(nested_depth),
+                       .escape_stride   = percent_to_stride(options.escape_pct),
+                       .null_stride     = percent_to_stride(0.10),
+                       .number_stride   = percent_to_stride(0.10),
+                       .inner_array_len = 3};
+
+  auto const stream    = cudf::get_default_stream();
+  auto const row_count = static_cast<cudf::size_type>(num_rows);
+
+  // Size pass: each row's byte count fits in size_type, so accumulate per-row sizes in size_type.
+  rmm::device_uvector<cudf::size_type> sizes(num_rows, stream);
+  fn.d_chars = nullptr;
+  fn.d_sizes = sizes.data();
+  thrust::for_each_n(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
+                     thrust::counting_iterator<cudf::size_type>{0},
+                     row_count,
+                     fn);
+
+  // Offsets must be int64: at the largest axis the total byte count exceeds INT32_MAX, so an int32
+  // scan would overflow. Scan row_count+1 inputs (the trailing element reads 0) into an int64
+  // buffer so the prefix sum accumulates in int64 and the final offset holds the total byte count.
+  rmm::device_uvector<int64_t> offsets(num_rows + 1, stream);
+  auto const sizes_in = thrust::make_transform_iterator(
+    thrust::counting_iterator<cudf::size_type>{0},
+    cuda::proclaim_return_type<int64_t>(
+      [d_sizes = sizes.data(), row_count] __device__(cudf::size_type i) {
+        return i < row_count ? static_cast<int64_t>(d_sizes[i]) : int64_t{0};
+      }));
+  thrust::exclusive_scan(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
+                         sizes_in,
+                         sizes_in + (num_rows + 1),
+                         offsets.begin(),
+                         int64_t{0});
+  auto const total_bytes = offsets.element(num_rows, stream);
+
+  // Char pass: write each row's bytes at d_chars + d_offsets[row].
+  rmm::device_uvector<char> chars(total_bytes, stream);
+  fn.d_chars   = chars.data();
+  fn.d_offsets = offsets.data();
+  thrust::for_each_n(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
+                     thrust::counting_iterator<cudf::size_type>{0},
+                     row_count,
+                     fn);
+
+  auto offsets_col = std::make_unique<cudf::column>(
+    std::move(offsets), cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED), 0);
+  return cudf::make_strings_column(row_count,
+                                   std::move(offsets_col),
+                                   chars.release(),
+                                   0,
+                                   cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
+}
+
 }  // namespace
 
 // Map engine: token-walk parser producing the LIST<STRUCT<STRING,STRING>> raw-map output.
@@ -622,14 +998,124 @@ void BM_from_json_to_raw_map_array_values_type_mismatch(nvbench::state& state)
   });
 }
 
+// Map engine: parses MapType[String, String] JSON whose numeric values exercise the number
+// canonicalization renderers into the LIST<STRUCT<STRING,STRING>> raw-map output.
+
+// HEADLINE: raw_map number canonicalization vs spelling mix and row count.
+// `value_mix` selects the value-kind rotation over `[kind_base, kind_base + kind_modulus)`:
+// `int_strip` isolates the integer-strip family (`123`/`007`/`-0`/`-007`), `float_norm` the
+// float renderer (`1.5`/`1.00000`/`1e2`), `nonnumeric` the quoted NaN/Infinity renderer, `full`
+// the whole canonicalization mix plus a verbatim control (and the `null` SQL-NULL slot).
+// `leading_zero_pct` is an integer percentage: the `0`-prefixed spellings fire on (key_index %
+// 100) < pct, so 90 means exactly 90% (a stride formulation cannot represent any fraction in
+// (0.50, 1.0)); 0 keeps every spelling it does not affect. 5 keys per row mirrors the array-path
+// headline shape.
+void BM_from_json_to_raw_map_number_types(nvbench::state& state)
+{
+  auto const mix       = state.get_string("value_mix");
+  auto const kind_pair = [&]() -> std::pair<int, int> {
+    if (mix == "int_strip") { return {0, 4}; }
+    if (mix == "float_norm") { return {4, 3}; }
+    if (mix == "nonnumeric") { return {7, 2}; }
+    if (mix == "full") { return {0, 10}; }
+    CUDF_FAIL("Unknown value_mix: " + mix);
+  }();
+  auto const leading_zero_pct = static_cast<int>(state.get_int64("leading_zero_pct"));
+  auto const num_rows         = static_cast<std::size_t>(state.get_int64("num_rows"));
+  constexpr int keys_per_row  = 5;
+
+  auto const json_strings = generate_number_map_input(num_rows,
+                                                      keys_per_row,
+                                                      kind_pair.first,
+                                                      kind_pair.second,
+                                                      {.leading_zero_pct = leading_zero_pct});
+
+  state.set_cuda_stream(nvbench::make_cuda_stream_view(cudf::get_default_stream().get()));
+  state.add_global_memory_reads<nvbench::int8_t>(input_char_bytes(json_strings->view()));
+  state.exec(nvbench::exec_tag::sync, [&](nvbench::launch&) {
+    [[maybe_unused]] auto const output = spark_rapids_jni::from_json_to_raw_map(
+      cudf::strings_column_view{json_strings->view()}, benchmark_parse_options());
+  });
+}
+
+// Scenario: raw_map number canonicalization vs digit-cap reject density. Only the mix differs
+// from the headline benchmark: (0, 11) carries the kind-10 reject spelling (1100 digits, past the
+// parser's cap), so one value in 11 rejects per key and `keys_per_row` scales how many rejected
+// rows a grid cell carries. The nullify+purge path runs on every contaminated row; the other
+// ten kinds rotate through the non-canonical spellings (`007`, `-0`, floats, `NaN`/`Infinity`,
+// `null`), so this cell also exercises rendering under contamination rather than a canonical
+// control.
+void BM_from_json_to_raw_map_number_types_reject_density(nvbench::state& state)
+{
+  auto const keys_per_row        = static_cast<int>(state.get_int64("keys_per_row"));
+  constexpr std::size_t num_rows = 1'000'000;
+
+  auto const json_strings = generate_number_map_input(num_rows, keys_per_row, 0, 11);
+
+  state.set_cuda_stream(nvbench::make_cuda_stream_view(cudf::get_default_stream().get()));
+  state.add_global_memory_reads<nvbench::int8_t>(input_char_bytes(json_strings->view()));
+  state.exec(nvbench::exec_tag::sync, [&](nvbench::launch&) {
+    [[maybe_unused]] auto const output = spark_rapids_jni::from_json_to_raw_map(
+      cudf::strings_column_view{json_strings->view()}, benchmark_parse_options());
+  });
+}
+
+// Map engine: parses MapType[String, String] JSON whose values are nested objects/arrays
+// exercising the compact nested re-serialization into the LIST<STRUCT<STRING,STRING>> raw-map
+// output.
+
+// HEADLINE: raw_map nested re-serialization vs depth and inner escape density.
+// `nested_depth` is the value shape: 0 is a plain string value, always verbatim -- the control
+// cell where `render_nested` never runs -- and 1-3 nest that many bracket layers, growing the
+// re-serialized token walk. Inner strings carry a `\"` escape at the `inner_escape_pct` cadence,
+// routing the nested walk's re-escape path on; 0 keeps every inner string escape-free. Inner
+// `null` (10%) and inner numbers (10%, `007`/`-0`/`1.5e1`) run at fixed cadences so every nested
+// walk also carries its scalar sub-renderers. 5 keys per row mirrors the other headline shapes.
+void BM_from_json_to_raw_map_nested_values(nvbench::state& state)
+{
+  auto const nested_depth     = static_cast<int>(state.get_int64("nested_depth"));
+  auto const inner_escape_pct = static_cast<double>(state.get_int64("inner_escape_pct")) / 100.0;
+  auto const num_rows         = static_cast<std::size_t>(state.get_int64("num_rows"));
+  constexpr int keys_per_row  = 5;
+
+  auto const json_strings = generate_nested_map_input(
+    num_rows, keys_per_row, nested_depth, {.escape_pct = inner_escape_pct});
+
+  state.set_cuda_stream(nvbench::make_cuda_stream_view(cudf::get_default_stream().get()));
+  state.add_global_memory_reads<nvbench::int8_t>(input_char_bytes(json_strings->view()));
+  state.exec(nvbench::exec_tag::sync, [&](nvbench::launch&) {
+    [[maybe_unused]] auto const output = spark_rapids_jni::from_json_to_raw_map(
+      cudf::strings_column_view{json_strings->view()}, benchmark_parse_options());
+  });
+}
+
+// Scenario: raw_map nested re-serialization vs keys per row. Fixed at depth 2 with escape-free
+// inner strings (the steady-state nested shape); keys per row scales how many nested walks each
+// row carries. Not a tuning target; characterization only.
+void BM_from_json_to_raw_map_nested_values_keys_per_row(nvbench::state& state)
+{
+  auto const keys_per_row        = static_cast<int>(state.get_int64("keys_per_row"));
+  constexpr std::size_t num_rows = 1'000'000;
+  constexpr int nested_depth     = 2;
+
+  auto const json_strings = generate_nested_map_input(num_rows, keys_per_row, nested_depth);
+
+  state.set_cuda_stream(nvbench::make_cuda_stream_view(cudf::get_default_stream().get()));
+  state.add_global_memory_reads<nvbench::int8_t>(input_char_bytes(json_strings->view()));
+  state.exec(nvbench::exec_tag::sync, [&](nvbench::launch&) {
+    [[maybe_unused]] auto const output = spark_rapids_jni::from_json_to_raw_map(
+      cudf::strings_column_view{json_strings->view()}, benchmark_parse_options());
+  });
+}
+
 // ============================================================================================
 // Benchmark roles.
-//   PERF-OPTIMIZATION TARGETS -- profile/tune the array-path kernel against these three:
-//     from_json_to_raw_map_array_values (all-valid throughput),
-//     from_json_to_raw_map_array_values_null_density (null-mask construction),
-//     from_json_to_raw_map_array_values_type_mismatch (row nullification + purge_nonempty_nulls).
-//   Every other benchmark is VERIFICATION ONLY -- run to catch regressions / characterize
-//   behavior, never as a tuning target.
+//   PERF-OPTIMIZATION TARGETS -- profile/tune the labeled benchmarks against the engine paths
+//   they isolate: the MAP<STRING,STRING> render paths (number canonicalization, digit-cap
+//   reject, nested re-serialization) and the array-path kernel (throughput, null-mask
+//   construction, row nullification + purge_nonempty_nulls).
+//   Every benchmark WITHOUT a [PERF-OPTIMIZATION TARGET] tag is VERIFICATION ONLY -- run to
+//   catch regressions / characterize behavior, never as a tuning target.
 //
 // Verification -- MAP<STRING,STRING> path: regression-guards the shared token-tree prelude so the
 // existing from_json_to_raw_map kernel is not slowed by the code now shared with the array path.
@@ -698,3 +1184,34 @@ NVBENCH_BENCH(BM_from_json_to_raw_map_array_values_key_name_len)
 NVBENCH_BENCH(BM_from_json_to_raw_map_array_values_type_mismatch)
   .set_name("from_json_to_raw_map_array_values_type_mismatch")
   .add_int64_axis("mismatch_pct", {0, 10, 50});
+
+// [PERF-OPTIMIZATION TARGET] Number canonicalization renderers (int strip, float re-render,
+// non-numeric quoting) -- tune against the `value_mix` cell where the target renderer dominates.
+// `full` keeps a verbatim control kind (plain integers, kind 0) alongside the re-render kinds;
+// the reject kind never fires in any cell here (its id 10 sits outside every rotation).
+NVBENCH_BENCH(BM_from_json_to_raw_map_number_types)
+  .set_name("from_json_to_raw_map_number_types")
+  .add_string_axis("value_mix", {"int_strip", "float_norm", "nonnumeric", "full"})
+  .add_int64_axis("leading_zero_pct", {0, 90})
+  .add_int64_axis("num_rows", {100'000, 1'000'000});
+
+// [PERF-OPTIMIZATION TARGET] Digit-cap reject (bad-record nullification) density on the numeric
+// path -- keys per row scales the per-row reject share (1/11 of values reject per key).
+NVBENCH_BENCH(BM_from_json_to_raw_map_number_types_reject_density)
+  .set_name("from_json_to_raw_map_number_types_reject_density")
+  .add_int64_axis("keys_per_row", {2, 5, 10});
+
+// [PERF-OPTIMIZATION TARGET] Nested re-serialization (render_nested token walk, inner
+// re-escape, inner scalar re-render) -- tune against the depth cells; `nested_depth` 0 is the
+// always-verbatim control where the walker never runs.
+NVBENCH_BENCH(BM_from_json_to_raw_map_nested_values)
+  .set_name("from_json_to_raw_map_nested_values")
+  .add_int64_axis("nested_depth", {0, 1, 2, 3})
+  .add_int64_axis("inner_escape_pct", {0, 50})
+  .add_int64_axis("num_rows", {100'000, 1'000'000});
+
+// Verification -- map-path nested characterization (key count sensitivity; no key-length axis
+// here). Not a tuning target; run to confirm no behavioral regression across these axes.
+NVBENCH_BENCH(BM_from_json_to_raw_map_nested_values_keys_per_row)
+  .set_name("from_json_to_raw_map_nested_values_keys_per_row")
+  .add_int64_axis("keys_per_row", {2, 5, 10});
