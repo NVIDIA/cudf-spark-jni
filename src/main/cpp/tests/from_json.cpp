@@ -970,12 +970,10 @@ TEST_F(FromJsonTest, RawMapOpt_Render_Nested)
 }
 
 // Re-escape round-trip inside a nested value: the inner strings are unescaped and RE-escaped, so
-// `\uXXXX` and a surrogate pair become raw UTF-8 and `\/` collapses to `/`, while `\"`, `\\` and
-// `\t` come back byte-identical. The escaped KEY takes the same path as the inner string values.
-// NOTE: the `"\U0001F600"` expectation pins the CURRENT `json_parser.cuh` `ESCAPED` output (the
-// decoded surrogate pair emitted as raw 4-byte UTF-8). Spark 3.5.4 CPU re-escodes astral code
-// points as the surrogate escape pair `\uD83D\uDE00`; this expectation MUST flip to that form
-// when the shared `json_parser.cuh` `ESCAPED` path is fixed.
+// `\"`, `\\` and `\t` come back byte-identical, `\/` collapses to `/`, and BMP `\uXXXX` becomes
+// raw UTF-8. The escaped KEY takes the same path as the inner string values. Astral code points --
+// raw UTF-8 or a surrogate escape pair in the input -- render as the Jackson-writer surrogate
+// escape pair, never raw 4-byte UTF-8, so the output is JSON-escaping-correct by construction.
 TEST_F(FromJsonTest, RawMapOpt_Render_NestedStringEscapes)
 {
   auto const input_col =
@@ -987,8 +985,42 @@ TEST_F(FromJsonTest, RawMapOpt_Render_NestedStringEscapes)
   auto const expected =
     make_expected_raw_map({{{"k",
                              "{\"q\\\"k\":\"a\\\"b\",\"bs\":\"p\\\\q\",\"u\":\"中国\","
-                             "\"e\":\"\U0001F600\",\"sl\":\"x/y\",\"t\":\"a\\tb\"}"}}},
+                             "\"e\":\"\\uD83D\\uDE00\",\"sl\":\"x/y\",\"t\":\"a\\tb\"}"}}},
                           all_valid(1));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
+}
+
+// V1 escape-validity set: every emitted byte inside a nested value is valid JSON and valid UTF-8.
+// Covers an escaped quote (Jackson renders a plain ASCII quote in the text, not a swallowed
+// delimiter), backslash, each short escape, the other C0 controls, a raw astral scalar, an
+// escaped astral scalar, and an escaped field name. The expected strings are exactly what
+// Jackson's writer emits for the same decoded text.
+TEST_F(FromJsonTest, RawMapOpt_Render_NestedEscapeValidity)
+{
+  auto const input_col = cudf::test::strings_column_wrapper{
+    R"({"k":{"s":"\u0022","bs":"\u005c","c":"\u0000","d":"\u0001","e":"\u001f",)"
+    R"("raw":"\U0001F600","esc":"\uD83D\uDE00","q\"n":"v"}})"};
+  auto const input = cudf::strings_column_view{input_col};
+
+  auto const expected =
+    make_expected_raw_map({{{"k",
+                             R"({"s":"\"","bs":"\\","c":"\u0000","d":"\u0001","e":"\u001f",)"
+                             R"("raw":"\uD83D\uDE00","esc":"\uD83D\uDE00","q\"n":"v"})"}}},
+                          all_valid(1));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
+}
+
+// An escaped backslash before a quote must not swallow the closing delimiter, and a lone
+// (unpaired) surrogate unit inside a nested string stays its own escape -- never invalid UTF-8.
+TEST_F(FromJsonTest, RawMapOpt_Render_NestedEscapeSwallowAndLoneSurrogate)
+{
+  auto const input_col =
+    cudf::test::strings_column_wrapper{R"({"k":{"a":"\u005c","b":"\uD800","c":"\uDC00",)"
+                                       R"("d":"\uD800x","e":"\uD800\u0041"}})"};
+  auto const input = cudf::strings_column_view{input_col};
+
+  auto const expected = make_expected_raw_map(
+    {{{"k", R"({"a":"\\","b":"\uD800","c":"\uDC00","d":"\uD800x","e":"\uD800A"})"}}}, all_valid(1));
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
 }
 
@@ -1979,12 +2011,9 @@ TEST_F(FromJsonTest, RawMapArray_Render_NestedElements)
 }
 
 // Array mirror of RawMapOpt_Render_NestedStringEscapes: the inner strings and the escaped KEY of
-// a nested ELEMENT take the same unescape-then-RE-escape walk, so `\uXXXX` and a surrogate pair
-// become raw UTF-8 and `\/` collapses to `/`, while `\"`, `\\` and `\t` come back byte-identical.
-// NOTE: the `"\U0001F600"` expectation pins the CURRENT `json_parser.cuh` `ESCAPED` output (the
-// decoded surrogate pair emitted as raw 4-byte UTF-8). Spark 3.5.4 CPU re-escodes astral code
-// points as the surrogate escape pair `\uD83D\uDE00`; this expectation MUST flip to that form
-// when the shared `json_parser.cuh` `ESCAPED` path is fixed.
+// a nested ELEMENT take the same unescape-then-RE-escape walk, so `\"`, `\\` and `\t` come back
+// byte-identical, `\/` collapses to `/`, and BMP `\uXXXX` becomes raw UTF-8. Astral code points
+// render as the Jackson-writer surrogate escape pair, never raw 4-byte UTF-8.
 TEST_F(FromJsonTest, RawMapArray_Render_NestedElementStringEscapes)
 {
   auto const input_col =
@@ -1993,11 +2022,42 @@ TEST_F(FromJsonTest, RawMapArray_Render_NestedElementStringEscapes)
                                        R"("sl":"x\/y","t":"a\tb"}]})"};
   auto const input = cudf::strings_column_view{input_col};
 
-  auto const expected =
-    make_expected_raw_map_array({{{"k",
-                                   arr({"{\"q\\\"k\":\"a\\\"b\",\"bs\":\"p\\\\q\",\"u\":\"中国\","
-                                        "\"e\":\"\U0001F600\",\"sl\":\"x/y\",\"t\":\"a\\tb\"}"})}}},
-                                all_valid(1));
+  auto const expected = make_expected_raw_map_array(
+    {{{"k",
+       arr({"{\"q\\\"k\":\"a\\\"b\",\"bs\":\"p\\\\q\",\"u\":\"中国\","
+            "\"e\":\"\\uD83D\\uDE00\",\"sl\":\"x/y\",\"t\":\"a\\tb\"}"})}}},
+    all_valid(1));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map_array(input), *expected);
+}
+
+// V1 escape-validity set on the array path: the same byte-validity guarantees for an escaped
+// nested OBJECT element -- an escaped quote, backslash, C0 controls, raw and escaped astral, and
+// an escaped field name, all inside `Map[String, Array[String]]`.
+TEST_F(FromJsonTest, RawMapArray_Render_NestedEscapeValidity)
+{
+  auto const input_col = cudf::test::strings_column_wrapper{
+    R"({"k":[{"s":"\u0022","bs":"\u005c","c":"\u0000","d":"\u0001",)"
+    R"("raw":"\U0001F600","esc":"\uD83D\uDE00","q\"n":"v"}]})"};
+  auto const input = cudf::strings_column_view{input_col};
+
+  auto const expected = make_expected_raw_map_array(
+    {{{"k",
+       arr({R"({"s":"\"","bs":"\\","c":"\u0000","d":"\u0001",)"
+            R"("raw":"\uD83D\uDE00","esc":"\uD83D\uDE00","q\"n":"v"})"})}}},
+    all_valid(1));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map_array(input), *expected);
+}
+
+// Lone surrogate units inside a nested array-element string stay their own `\uXXXX` escapes --
+// never the invalid CESU-8 bytes the shared decoder emits.
+TEST_F(FromJsonTest, RawMapArray_Render_NestedElementLoneSurrogates)
+{
+  auto const input_col =
+    cudf::test::strings_column_wrapper{R"({"k":["\uD800","\uDC00","\uD800x","\uD83D\uDE00"]})"};
+  auto const input = cudf::strings_column_view{input_col};
+
+  auto const expected = make_expected_raw_map_array(
+    {{{"k", arr({R"(["\uD800","\uDC00","\uD800x","\uD83D\uDE00"])"})}}}, all_valid(1));
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map_array(input), *expected);
 }
 
