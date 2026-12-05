@@ -683,16 +683,18 @@ JAVA_DTO_DEVICE int dtoa_estimate_dec_exp(int64_t fract_bits, int bin_exp)
   return static_cast<int>(d);
 }
 
+// insignificantDigits(1 << p2), tabulated in FloatingDecimal.
+// File-scope `__constant__` table: `JAVA_DTO_TABLE` is not legal on a
+// function-local automatic array, and a plain local array would be
+// dynamically indexed out of local memory.
+JAVA_DTO_TABLE int const DEV_INSIG_POW2[64] = {
+  0,  0,  0,  0,  1,  1,  1,  2,  2,  2,  3,  3,  3,  3,  4,  4,  4,  5,  5,  5,  6,  6,
+  6,  6,  7,  7,  7,  8,  8,  8,  9,  9,  9,  9,  10, 10, 10, 11, 11, 11, 12, 12, 12, 12,
+  13, 13, 13, 14, 14, 14, 15, 15, 15, 15, 16, 16, 16, 17, 17, 17, 18, 18, 18, 19};
+
 JAVA_DTO_DEVICE int dtoa_insignificant_digits_for_pow2(int p2)
 {
-  // insignificantDigits(1 << p2), tabulated in FloatingDecimal.
-  // A plain local const array: on device, `JAVA_DTO_TABLE` expands to
-  // `__device__ __constant__`, which is not legal for an automatic variable.
-  int const INSIG[64] = {0,  0,  0,  0,  1,  1,  1,  2,  2,  2,  3,  3,  3,  3,  4,  4,
-                         4,  5,  5,  5,  6,  6,  6,  6,  7,  7,  7,  8,  8,  8,  9,  9,
-                         9,  9,  10, 10, 10, 11, 11, 11, 12, 12, 12, 12, 13, 13, 13, 14,
-                         14, 14, 15, 15, 15, 15, 16, 16, 16, 17, 17, 17, 18, 18, 18, 19};
-  return (p2 > 1 && p2 < 64) ? INSIG[p2] : 0;
+  return (p2 > 1 && p2 < 64) ? DEV_INSIG_POW2[p2] : 0;
 }
 
 // 5^n as a 128-bit value (n <= 34 keeps the long-path gate's operands
