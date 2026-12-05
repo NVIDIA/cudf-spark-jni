@@ -112,6 +112,18 @@ JAVA_DTO_DEVICE uint64_t umul128(uint64_t const a, uint64_t const b, uint64_t* c
   return static_cast<uint64_t>(p);
 }
 
+// Count trailing zero bits. `__builtin_ctzll` is host-only under nvcc; the
+// device path uses CUDA's `__ffsll` (1-based LSB position) instead. Callers
+// guarantee a nonzero operand.
+JAVA_DTO_DEVICE int dto_ctz64(uint64_t v)
+{
+#if defined(__CUDA_ARCH__)
+  return __ffsll(static_cast<long long>(v)) - 1;
+#else
+  return __builtin_ctzll(v);
+#endif
+}
+
 //===== uint64-limb big integer (FDBigInteger semantics, fixed capacity) =====
 
 constexpr int BI_CAP = 56;  // limbs; see the header comment for the bound derivation
@@ -761,7 +773,7 @@ JAVA_DTO_NOINLINE void dtoa_general(int bin_exp,
   // The JDK estimates decExp from the mantissa BEFORE the trailing-zero shift;
   // the shift changes the mantissa's double value and would bias the estimate
   // by up to one digit.
-  int const tail_zeros = static_cast<int>(__builtin_ctzll(static_cast<uint64_t>(fract_unshifted)));
+  int const tail_zeros = dto_ctz64(static_cast<uint64_t>(fract_unshifted));
   int64_t const fract  = fract_unshifted >> tail_zeros;
   int dec_exp          = dtoa_estimate_dec_exp(fract_unshifted, bin_exp);
   int B5               = dec_exp < 0 ? -dec_exp : 0;
@@ -902,7 +914,7 @@ JAVA_DTO_DEVICE void dtoa_legacy(int bin_exp,
                                  dtoa_digits& out)
 {
   assert(fract_bits > 0 && (fract_bits & FRACT_HOB) != 0 && "normalized mantissa expected");
-  int const tail_zeros   = static_cast<int>(__builtin_ctzll(static_cast<uint64_t>(fract_bits)));
+  int const tail_zeros   = dto_ctz64(static_cast<uint64_t>(fract_bits));
   int const n_fract_bits = EXP_SHIFT + 1 - tail_zeros;
 
   int n_tiny_bits = n_fract_bits - bin_exp - 1;
