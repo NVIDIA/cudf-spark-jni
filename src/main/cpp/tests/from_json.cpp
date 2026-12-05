@@ -693,9 +693,9 @@ TEST_F(FromJsonTest, RawMapOpt_Render_FloatExtremeExponents)
     R"({"k":1e1543,"l":1e-1518})"};
   auto const input = cudf::strings_column_view{input_col};
 
-  // Row 2: each lexeme carries 1000 counted digits and Java under/overflows to a special (JDK 11
-  // legacy correction renders `9.7777777777777778E+115` for `h`; the Schubfach rewrite since JDK
-  // 19 renders `9.777777777777777E115`).
+  // Row 2: each lexeme carries 1000 counted digits and Java under/overflows to a special. JDK 11's
+  // legacy correction and JDK 19+'s Schubfach both render `9.777777777777778E115` for `h`
+  // (same double bits, `5803DA3348D183AB`).
   auto const expected =
     make_expected_raw_map({{{"a", R"("Infinity")"},
                             {"b", R"("Infinity")"},
@@ -704,7 +704,7 @@ TEST_F(FromJsonTest, RawMapOpt_Render_FloatExtremeExponents)
                             {"e", "0.0"},
                             {"f", "0.0"},
                             {"g", "-0.0"}},
-                           {{"h", "9.7777777777777778E+115"}, {"i", R"("Infinity")"}, {"j", "0.0"}},
+                           {{"h", "9.777777777777778E115"}, {"i", R"("Infinity")"}, {"j", "0.0"}},
                            {{"k", R"("Infinity")"}, {"l", "0.0"}}},
                           all_valid(3));
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
