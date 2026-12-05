@@ -692,8 +692,39 @@ TEST_F(FromJsonTest, RawMapOpt_Render_FloatJavaParity)
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
 }
 
-// Integer leading zeros (`allow_leading_zeros`) and `-0` are stripped textually, so digit runs far
-// beyond int64 range keep every significant digit (matching Jackson's BigInteger re-render).
+// Extreme decimal exponents: lexemes far outside double range (|dec exp| beyond ~1544 for a
+// 1-digit mantissa, or a near-cap mantissa paired with a large exponent) previously ran a
+// doomed multi-thousand-iteration bignum loop that overran the 56-limb buffer (device abort /
+// OOB write). They must now short-circuit to the same result Java produces: +/-Infinity
+// (QUOTED, with the closing quote -- the V3 engine's specials path dropped it) or +/-0.0.
+// The e1543/e-1518 rows sit just INSIDE the gate, on the exact bignum path, pinning that the
+// pre-gate does not swallow reachable values.
+TEST_F(FromJsonTest, RawMapOpt_Render_FloatExtremeExponents)
+{
+  auto const deep_mantissa = std::string{"9."} + std::string(1000, '7');  // 1002 counted digits
+  auto const input_col     = cudf::test::strings_column_wrapper{
+    R"({"a":1e1544,"b":1e9999,"c":1e99999,"d":-1e9999,"e":1e-1519,"f":1e-9999,"g":-1e-99999})",
+    "{\"h\":" + deep_mantissa + "e115,\"i\":" + deep_mantissa + "e9999,\"j\":" + deep_mantissa +
+      "e-9999}",
+    R"({"k":1e1543,"l":1e-1518})"};
+  auto const input = cudf::strings_column_view{input_col};
+
+  auto const expected =
+    make_expected_raw_map({{{"a", R"("Infinity")"},
+                            {"b", R"("Infinity")"},
+                            {"c", R"("Infinity")"},
+                            {"d", R"("-Infinity")"},
+                            {"e", "0.0"},
+                            {"f", "0.0"},
+                            {"g", "-0.0"}},
+                           {{"h", R"("Infinity")"}, {"i", R"("Infinity")"}, {"j", "0.0"}},
+                           {{"k", R"("Infinity")"}, {"l", "0.0"}}},
+                          all_valid(3));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
+}
+
+// Integer leading zeros (`allow_leading_zeros`) and `-0` are stripped textually, so digit runs
+// far beyond int64 range keep every significant digit (matching Jackson's BigInteger re-render).
 TEST_F(FromJsonTest, RawMapOpt_Render_IntLeadingZeros)
 {
   auto const huge_digits = std::string(26, '9');
@@ -709,8 +740,8 @@ TEST_F(FromJsonTest, RawMapOpt_Render_IntLeadingZeros)
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
 }
 
-// Floats carrying leading zeros (`allow_leading_zeros`) re-render from the parsed value, including
-// a negative overflow whose sign must land INSIDE the quoted special form.
+// Floats carrying leading zeros (`allow_leading_zeros`) re-render from the parsed value,
+// including a negative overflow whose sign must land INSIDE the quoted special form.
 TEST_F(FromJsonTest, RawMapOpt_Render_FloatLeadingZeros)
 {
   auto const input_col = cudf::test::strings_column_wrapper{
@@ -786,10 +817,10 @@ TEST_F(FromJsonTest, RawMapOpt_Render_NestedFloatJavaParity)
 namespace {
 
 // The JSON parser's number digit cap (`max_num_len` in `json_parser.cuh`, which also matches
-// Jackson's `StreamReadConstraints.DEFAULT_MAX_NUM_LEN`). A number is refused once its digit count
-// EXCEEDS this, so exactly this many digits is still accepted. Spelled out here rather than
-// included: `json_parser.cuh` is device-only, and an independent literal is what makes these tests
-// catch the classifier drifting away from the parser.
+// Jackson's `StreamReadConstraints.DEFAULT_MAX_NUM_LEN`). A number is refused once its digit
+// count EXCEEDS this, so exactly this many digits is still accepted. Spelled out here rather than
+// included: `json_parser.cuh` is device-only, and an independent literal is what makes these
+// tests catch the classifier drifting away from the parser.
 constexpr int max_num_digits = 1000;
 
 // `n` copies of one digit -- the building block for a number with an exact digit count.
@@ -809,11 +840,11 @@ bool row_is_null(cudf::column_view const& result, cudf::size_type row)
 
 }  // namespace
 
-// Digit-cap boundary for INTEGERS, on both classification arms: a canonical integer (verbatim, the
-// raw fast path) and one carrying leading zeros or a sign (textually stripped). Exactly
-// `max_num_digits` digits renders; one more makes the record a Spark bad record and nulls the whole
-// row. This boundary is what pins the classifier's digit count to the parser's own, so it must
-// break loudly if either side moves.
+// Digit-cap boundary for INTEGERS, on both classification arms: a canonical integer (verbatim,
+// the raw fast path) and one carrying leading zeros or a sign (textually stripped). Exactly
+// `max_num_digits` digits renders; one more makes the record a Spark bad record and nulls the
+// whole row. This boundary is what pins the classifier's digit count to the parser's own, so it
+// must break loudly if either side moves.
 TEST_F(FromJsonTest, RawMapOpt_Reject_IntDigitCapBoundary)
 {
   auto const at_cap    = digits(max_num_digits);
@@ -839,11 +870,11 @@ TEST_F(FromJsonTest, RawMapOpt_Reject_IntDigitCapBoundary)
   EXPECT_TRUE(row_is_null(result->view(), 3));
 }
 
-// Digit-cap boundary for FLOATS, on both rendering arms of `render_normalized_float`: the plain arm
-// (no leading zeros, parsed whole) and the negative-with-stripped-zeros arm that renders the
+// Digit-cap boundary for FLOATS, on both rendering arms of `render_normalized_float`: the plain
+// arm (no leading zeros, parsed whole) and the negative-with-stripped-zeros arm that renders the
 // positive value one byte in and re-applies the sign INSIDE the quoted special. The over-cap
-// negative case is the crash repro: the parser refuses it and writes nothing, which used to be read
-// back as a rendered byte and turned into a `memcpy` of length `0 - 1`.
+// negative case is the crash repro: the parser refuses it and writes nothing, which used to be
+// read back as a rendered byte and turned into a `memcpy` of length `0 - 1`.
 TEST_F(FromJsonTest, RawMapOpt_Reject_FloatDigitCapBoundary)
 {
   auto const at_cap    = huge_float(max_num_digits);
@@ -886,8 +917,8 @@ TEST_F(FromJsonTest, RawMapOpt_Reject_LeadingZerosNotCounted)
 }
 
 // A refused number nullifies its ENTIRE row, not merely its own value slot, and touches no other
-// row: the neighbours keep every pair. Also pins that a rejected value nulls the row even when the
-// object is otherwise well formed and its other pairs already rendered.
+// row: the neighbours keep every pair. Also pins that a rejected value nulls the row even when
+// the object is otherwise well formed and its other pairs already rendered.
 TEST_F(FromJsonTest, RawMapOpt_Reject_NullsWholeRowNotJustValue)
 {
   auto const over = digits(max_num_digits + 1);
@@ -909,9 +940,10 @@ TEST_F(FromJsonTest, RawMapOpt_Reject_NullsWholeRowNotJustValue)
 }
 
 // Every value in the column renders zero bytes -- one refused number and one SQL NULL -- so the
-// VALUES extraction's total size is zero and `make_strings_children` skips its write pass entirely.
-// The reject must therefore already be settled at classification time: a signal raised only while
-// writing chars would never run here. The surviving `null` row keeps the case non-degenerate.
+// VALUES extraction's total size is zero and `make_strings_children` skips its write pass
+// entirely. The reject must therefore already be settled at classification time: a signal raised
+// only while writing chars would never run here. The surviving `null` row keeps the case
+// non-degenerate.
 TEST_F(FromJsonTest, RawMapOpt_Reject_ZeroTotalValueBytesSkipsWritePass)
 {
   auto const input_col = cudf::test::strings_column_wrapper{
@@ -965,10 +997,10 @@ TEST_F(FromJsonTest, RawMapOpt_Reject_RadixWithoutDigit)
   EXPECT_FALSE(row_is_null(result->view(), 4));
 }
 
-// Two rejected nodes in ONE row fold into the same `should_be_nullified` bool (the fold starts one
-// work item per node), so concurrent same-value stores race on a plain write. Aliases both sink
-// shapes the fold can reach: two `1.e2`-style radix rejects as scalar values, and a rejected value
-// alongside a distinct rejected spelling.
+// Two rejected nodes in ONE row fold into the same `should_be_nullified` bool (the fold starts
+// one work item per node), so concurrent same-value stores race on a plain write. Aliases both
+// sink shapes the fold can reach: two `1.e2`-style radix rejects as scalar values, and a rejected
+// value alongside a distinct rejected spelling.
 TEST_F(FromJsonTest, RawMapOpt_Reject_AliasedRowFlagWrites)
 {
   auto const input_col = cudf::test::strings_column_wrapper{
@@ -1003,9 +1035,9 @@ TEST_F(FromJsonTest, RawMapOpt_Render_NonNumeric)
 }
 
 // Nested object/array values re-serialize compactly: whitespace dropped, inner strings re-escaped
-// (`\t` stays escaped, `\uXXXX` decodes to UTF-8), inner lenient numbers re-rendered, and a nested
-// `null` stays the literal `null`. The last row covers empty containers nested INSIDE a value,
-// which close on the token immediately after their open.
+// (`\t` stays escaped, `\uXXXX` decodes to UTF-8), inner lenient numbers re-rendered, and a
+// nested `null` stays the literal `null`. The last row covers empty containers nested INSIDE a
+// value, which close on the token immediately after their open.
 TEST_F(FromJsonTest, RawMapOpt_Render_Nested)
 {
   auto const input_col =
@@ -1031,8 +1063,8 @@ TEST_F(FromJsonTest, RawMapOpt_Render_Nested)
 
 // Re-escape round-trip inside a nested value: the inner strings are unescaped and RE-escaped, so
 // `\"`, `\\` and `\t` come back byte-identical, `\/` collapses to `/`, and BMP `\uXXXX` becomes
-// raw UTF-8. The escaped KEY takes the same path as the inner string values. Astral code points --
-// raw UTF-8 or a surrogate escape pair in the input -- render as the Jackson-writer surrogate
+// raw UTF-8. The escaped KEY takes the same path as the inner string values. Astral code points
+// -- raw UTF-8 or a surrogate escape pair in the input -- render as the Jackson-writer surrogate
 // escape pair, never raw 4-byte UTF-8, so the output is JSON-escaping-correct by construction.
 TEST_F(FromJsonTest, RawMapOpt_Render_NestedStringEscapes)
 {
@@ -1086,7 +1118,8 @@ TEST_F(FromJsonTest, RawMapOpt_Render_NestedEscapeSwallowAndLoneSurrogate)
 }
 
 // V2 lone-surrogate replacement set for top-level leaf strings and keys: every unpaired surrogate
-// escape (high alone, low alone, high not followed by a low, low without a high) becomes one ASCII
+// escape (high alone, low alone, high not followed by a low, low without a high) becomes one
+// ASCII
 // `?` instead of the parser's invalid CESU-8 bytes, so the output stays valid UTF-8; valid pairs
 // still decode to one 4-byte character; a real escape sequence and an escaped backslash are
 // untouched; and escaped keys take the same path as values.
@@ -1129,8 +1162,8 @@ TEST_F(FromJsonTest, RawMapArray_StringUnescape_LoneSurrogateReplacement)
 }
 
 // Nested value deeper than 64 levels (the in-tree `json_parser` depth cap): the token-walk
-// renderer has no depth limit, so a 70-deep value must re-render, not error. The innermost lenient
-// scalar proves the walker composes with the number re-render at depth.
+// renderer has no depth limit, so a 70-deep value must re-render, not error. The innermost
+// lenient scalar proves the walker composes with the number re-render at depth.
 TEST_F(FromJsonTest, RawMapOpt_Render_DeepNestedValue)
 {
   constexpr int depth  = 70;
@@ -1173,8 +1206,9 @@ TEST_F(FromJsonTest, RawMapOpt_Render_WideNestedValue)
 // Multi-block companion to the nested render tests above: enough rows that the nested arm of
 // `transform_fn` and the compaction that carries each node's token id both run across many thread
 // blocks. The rendered length varies per row (the digit count of the lenient inner integer), so a
-// two-pass sizing mismatch cannot cancel out. `RawMapOpt_StressInvariantsWithBadRows` below is the
-// other large map input, but every node there is verbatim, so it takes the raw fast path instead.
+// two-pass sizing mismatch cannot cancel out. `RawMapOpt_StressInvariantsWithBadRows` below is
+// the other large map input, but every node there is verbatim, so it takes the raw fast path
+// instead.
 TEST_F(FromJsonTest, RawMapOpt_Render_NestedManyRows)
 {
   constexpr int num_rows = 50000;
@@ -1192,9 +1226,9 @@ TEST_F(FromJsonTest, RawMapOpt_Render_NestedManyRows)
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(cudf::strings_column_view{input_col}), *expected);
 }
 
-// The digit cap reaches INSIDE a nested value: a number the parser refuses makes the record a Spark
-// bad record wherever it sits, so a nested value holding one nulls its whole row exactly as a
-// top-level value does. Row 0 keeps every arm at the cap to pin that the boundary did not move.
+// The digit cap reaches INSIDE a nested value: a number the parser refuses makes the record a
+// Spark bad record wherever it sits, so a nested value holding one nulls its whole row exactly as
+// a top-level value does. Row 0 keeps every arm at the cap to pin that the boundary did not move.
 TEST_F(FromJsonTest, RawMapOpt_Reject_NestedInnerDigitCapBoundary)
 {
   auto const at_cap = digits(max_num_digits);
@@ -1294,10 +1328,10 @@ TEST_F(FromJsonTest, RawMapOpt_Render_FastPathAllCanonical)
 }
 
 // Escaped and canonical values in the SAME extraction: one escaped value opens the transform gate
-// for the whole values column, so the canonical values beside it must still come out byte-identical
-// to their raw ranges. This is the only shape that runs the verbatim arm of the render dispatch --
-// an all-canonical column takes the raw-copy fast path instead and never enters it. The keys are
-// escape-free, so the keys extraction stays on the fast path.
+// for the whole values column, so the canonical values beside it must still come out
+// byte-identical to their raw ranges. This is the only shape that runs the verbatim arm of the
+// render dispatch -- an all-canonical column takes the raw-copy fast path instead and never
+// enters it. The keys are escape-free, so the keys extraction stays on the fast path.
 TEST_F(FromJsonTest, RawMapOpt_Render_MixedEscapedAndVerbatim)
 {
   auto const input_col =
@@ -1312,10 +1346,10 @@ TEST_F(FromJsonTest, RawMapOpt_Render_MixedEscapedAndVerbatim)
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
 }
 
-// The transform path across many thread blocks: 5,000 rows x 4 keys puts 20,000 values through the
-// two-pass materializer, far past the single block every other gate-opening test fits in. Every row
-// carries an escaped value beside canonical ones, so both arms of the render dispatch run at scale
-// and the per-string offsets stay aligned across block boundaries.
+// The transform path across many thread blocks: 5,000 rows x 4 keys puts 20,000 values through
+// the two-pass materializer, far past the single block every other gate-opening test fits in.
+// Every row carries an escaped value beside canonical ones, so both arms of the render dispatch
+// run at scale and the per-string offsets stay aligned across block boundaries.
 TEST_F(FromJsonTest, RawMapOpt_Render_MultiBlockEscaped)
 {
   constexpr int num_rows = 5000;
@@ -1356,9 +1390,9 @@ TEST_F(FromJsonTest, RawMapOpt_Render_MultiBlockEscaped)
 
 // Lone-surrogate replacement set for map keys and string values: every unpaired surrogate escape
 // (high alone, low alone, high not followed by a low, low without a high) becomes one ASCII `?`
-// instead of the parser's invalid CESU-8 bytes, so the output stays valid UTF-8; valid pairs still
-// decode to one 4-byte character; a real escape sequence and an escaped backslash are untouched;
-// and escaped keys take the same path as values.
+// instead of the parser's invalid CESU-8 bytes, so the output stays valid UTF-8; valid pairs
+// still decode to one 4-byte character; a real escape sequence and an escaped backslash are
+// untouched; and escaped keys take the same path as values.
 TEST_F(FromJsonTest, RawMapOpt_StringUnescape_LoneSurrogateReplacement)
 {
   auto const input_col = cudf::test::strings_column_wrapper{
@@ -1396,8 +1430,8 @@ TEST_F(FromJsonTest, RawMapOpt_Render_VerbatimScalarValues)
 }
 
 // Long ESCAPED value: `RawMapOpt_LongValues` covers the long escape-free (verbatim memcpy) path;
-// this covers the long unescape path, where `make_strings_children` re-parses the whole token once
-// per pass and the rendered length shrinks across hundreds of escapes.
+// this covers the long unescape path, where `make_strings_children` re-parses the whole token
+// once per pass and the rendered length shrinks across hundreds of escapes.
 TEST_F(FromJsonTest, RawMapOpt_Render_LongEscapedValue)
 {
   constexpr int num_repeats = 512;
@@ -1415,9 +1449,10 @@ TEST_F(FromJsonTest, RawMapOpt_Render_LongEscapedValue)
 }
 
 // A nested object/array VALUE keeps its VERBATIM raw JSON bytes -- its inner escapes and spacing
-// are NOT re-rendered -- which is the one contract line above that no other test pins. The escaped
-// sibling value forces the values gate TRUE, so the nested bytes are materialized by the render
-// dispatch rather than the raw fast path, and over a range spanning many tokens rather than one.
+// are NOT re-rendered -- which is the one contract line above that no other test pins. The
+// escaped sibling value forces the values gate TRUE, so the nested bytes are materialized by the
+// render dispatch rather than the raw fast path, and over a range spanning many tokens rather
+// than one.
 TEST_F(FromJsonTest, RawMapOpt_Render_NestedValuesVerbatim)
 {
   auto const input_col =
@@ -1462,7 +1497,8 @@ TEST_F(FromJsonTest, RawMapOpt_Char_MalformedRows)
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
 }
 
-// Duplicate keys `{"a":"1","a":"2"}` emit one pair per occurrence in textual order (no collapsing).
+// Duplicate keys `{"a":"1","a":"2"}` emit one pair per occurrence in textual order (no
+// collapsing).
 TEST_F(FromJsonTest, RawMapOpt_Char_DuplicateKeys)
 {
   auto const input_col = cudf::test::strings_column_wrapper{R"({"a":"1","a":"2"})"};
@@ -1615,8 +1651,8 @@ TEST_F(FromJsonTest, RawMapOpt_WarpBoundaryNullMask)
 
 // The VALUES-child null mask around 32-bit bitmask word boundaries. That mask is indexed by PAIR,
 // not by row, so a one-row column still drives it arbitrarily wide; every other null-value test
-// stays under a single word. The first and last pair of each size is a JSON `null`, so the boundary
-// word is written from both ends.
+// stays under a single word. The first and last pair of each size is a JSON `null`, so the
+// boundary word is written from both ends.
 TEST_F(FromJsonTest, RawMapOpt_WarpBoundaryValueNullMask)
 {
   for (int const num_pairs : {31, 32, 33, 65}) {
@@ -1655,7 +1691,8 @@ TEST_F(FromJsonTest, RawMapOpt_WarpBoundaryValueNullMask)
 //   * value = `[]` -> empty (non-null) inner list.
 //   * value = JSON `null` literal -> row KEPT, NULL inner list (mask #1).
 //   * value = scalar / object (present, non-null, NOT an array) -> HARD TYPE MISMATCH: the WHOLE
-//     row is nullified (Spark row-level bad-record semantics), even if other keys are valid arrays.
+//     row is nullified (Spark row-level bad-record semantics), even if other keys are valid
+//     arrays.
 //   * element = Spark-rendered like the string-map values: strings de-quoted and JSON-unescaped;
 //     numbers re-rendered (float canonical, leading-zero strip, quoted NaN/Infinity); nested
 //     object/array elements re-serialized compactly; bools byte-identical.
@@ -1668,21 +1705,21 @@ TEST_F(FromJsonTest, RawMapOpt_WarpBoundaryValueNullMask)
 namespace {
 
 // One (key, value) entry of a map-of-array row. The inner optional models inner-list nullability
-// (std::nullopt = null inner list, mask #1); the innermost optional models per-element nullability
-// (std::nullopt = null element, mask #2). An empty (present) vector is an empty non-null inner
-// list.
+// (std::nullopt = null inner list, mask #1); the innermost optional models per-element
+// nullability (std::nullopt = null element, mask #2). An empty (present) vector is an empty
+// non-null inner list.
 using array_value = std::optional<std::vector<std::optional<std::string>>>;
 using kva         = std::pair<std::string, array_value>;
 
-// Build the expected `LIST<STRUCT<STRING, LIST<STRING>>>` column directly from host data, mirroring
-// `make_expected_raw_map` but for both list levels.
+// Build the expected `LIST<STRUCT<STRING, LIST<STRING>>>` column directly from host data,
+// mirroring `make_expected_raw_map` but for both list levels.
 //
 // Flattening: all elements across all pairs in all valid rows are concatenated into one STRING
-// child built with the null-AWARE `strings_column_wrapper(begin, end, validity)`. The inner offsets
-// (length num_pairs+1) give each pair's element span; a null inner list AND an empty inner list
-// both produce a 0-length span, distinguished only by the inner null mask (from each pair's
-// `array_value.has_value()`). The keys child has no nulls. The outer offsets give per-row pair
-// counts; the outer null mask comes from `row_valid`.
+// child built with the null-AWARE `strings_column_wrapper(begin, end, validity)`. The inner
+// offsets (length num_pairs+1) give each pair's element span; a null inner list AND an empty
+// inner list both produce a 0-length span, distinguished only by the inner null mask (from each
+// pair's `array_value.has_value()`). The keys child has no nulls. The outer offsets give per-row
+// pair counts; the outer null mask comes from `row_valid`.
 std::unique_ptr<cudf::column> make_expected_raw_map_array(std::vector<std::vector<kva>> const& rows,
                                                           std::vector<bool> const& row_valid)
 {
@@ -1855,8 +1892,8 @@ TEST_F(FromJsonTest, RawMapArray_NonArrayValuesNullInnerList)
                                                             R"({"a":)" + over_int + "}"};
   auto const input     = cudf::strings_column_view{input_col};
 
-  // Row 0 kept (null inner list); rows 1-6 are hard type mismatches -> whole row null. The pairs of
-  // the nullified rows are ignored by `make_expected_raw_map_array`, so their content is
+  // Row 0 kept (null inner list); rows 1-6 are hard type mismatches -> whole row null. The pairs
+  // of the nullified rows are ignored by `make_expected_raw_map_array`, so their content is
   // irrelevant.
   auto const expected =
     make_expected_raw_map_array({{{"a", null_arr()}},
@@ -1870,8 +1907,8 @@ TEST_F(FromJsonTest, RawMapArray_NonArrayValuesNullInnerList)
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map_array(input), *expected);
 }
 
-// Row-level bad-record semantics across MULTI-KEY rows: a hard type mismatch in ANY value nulls the
-// entire row even when other keys hold valid arrays; a JSON `null` value keeps the row.
+// Row-level bad-record semantics across MULTI-KEY rows: a hard type mismatch in ANY value nulls
+// the entire row even when other keys hold valid arrays; a JSON `null` value keeps the row.
 //   * `{"a":["x"],"b":"s"}` -> WHOLE ROW null (even though `a` is a valid array).
 //   * `{"a":["x"],"b":null}` -> row KEPT: `{a:[x], b:null}`.
 TEST_F(FromJsonTest, RawMapArray_TypeMismatchValueNullsRow)
@@ -1888,7 +1925,8 @@ TEST_F(FromJsonTest, RawMapArray_TypeMismatchValueNullsRow)
 
 // One array mixing literal `null`, the STRING "null", a number, both bools, and nested obj/array
 // elements. Pins mask #2 (literal null -> null element) + rendering + de-quote together. The
-// nested `{"x":1}` and `[2,3]` elements are already compact, so their re-render is byte-identical.
+// nested `{"x":1}` and `[2,3]` elements are already compact, so their re-render is
+// byte-identical.
 TEST_F(FromJsonTest, RawMapArray_MixedElementKinds)
 {
   auto const input_col =
@@ -1953,7 +1991,8 @@ TEST_F(FromJsonTest, RawMapArray_EscapedElements)
 // Escaped and canonical elements in the SAME extraction: one escaped element opens the transform
 // gate for the whole elements column, so the canonical ones beside it must still come out
 // byte-identical. The literal `null` element is the sharpest case -- it stays `verbatim` with an
-// EMPTY byte range, so it runs the verbatim arm on a zero-length span while mask #2 nulls the slot.
+// EMPTY byte range, so it runs the verbatim arm on a zero-length span while mask #2 nulls the
+// slot.
 TEST_F(FromJsonTest, RawMapArray_Render_MixedEscapedAndVerbatim)
 {
   auto const input_col =
@@ -2014,7 +2053,8 @@ TEST_F(FromJsonTest, RawMapArray_Utf8)
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map_array(input), *expected);
 }
 
-// Single-quote normalization: with normalize_single_quotes on, `'...'` strings parse like `"..."`.
+// Single-quote normalization: with normalize_single_quotes on, `'...'` strings parse like
+// `"..."`.
 TEST_F(FromJsonTest, RawMapArray_SingleQuoteNormalization)
 {
   auto const input_col = cudf::test::strings_column_wrapper{R"({'k':['a','b']})"};
@@ -2085,9 +2125,9 @@ TEST_F(FromJsonTest, RawMapArray_NumericLeniency)
 }
 
 // Float elements re-render via Java `Double.toString` semantics; an overflow renders quoted. The
-// last three carry leading zeros (`allow_leading_zeros`), which the strict parser refuses, so they
-// are stripped and re-rendered from the parsed value -- and a NEGATIVE one has its sign re-applied
-// to that render, landing INSIDE the quote of a quoted special.
+// last three carry leading zeros (`allow_leading_zeros`), which the strict parser refuses, so
+// they are stripped and re-rendered from the parsed value -- and a NEGATIVE one has its sign
+// re-applied to that render, landing INSIDE the quote of a quoted special.
 TEST_F(FromJsonTest, RawMapArray_Render_FloatElements)
 {
   auto const input_col =
@@ -2219,9 +2259,9 @@ TEST_F(FromJsonTest, RawMapArray_Render_FastPathAllCanonical)
 
 // The transform path across many thread blocks on the array engine: 5,000 rows x 5 elements puts
 // 25,000 elements through the two-pass materializer, far past the single block every other
-// gate-opening test fits in. Every row mixes escaped, canonical, and null elements, so both arms of
-// the render dispatch and the zero-length null span run at scale. The keys carry no escape, so the
-// keys extraction stays on the raw-copy fast path.
+// gate-opening test fits in. Every row mixes escaped, canonical, and null elements, so both arms
+// of the render dispatch and the zero-length null span run at scale. The keys carry no escape, so
+// the keys extraction stays on the raw-copy fast path.
 TEST_F(FromJsonTest, RawMapArray_Render_MultiBlockEscaped)
 {
   constexpr int num_rows = 5000;
@@ -2278,11 +2318,12 @@ TEST_F(FromJsonTest, RawMapArray_Reject_ElementDigitCapBoundary)
   }
 }
 
-// A refused ELEMENT nullifies the whole row even when it sits among valid elements and valid keys,
-// and leaves neighbouring rows untouched. The nulled row has materialized pairs, so the outer list
-// would carry a non-empty null without the sanitation step -- `CUDF_TEST_EXPECT_COLUMNS_EQUAL`
-// compares offsets and would fail. A refused number sitting DIRECTLY as a value needs no case
-// here: it is already a hard type mismatch, pinned by `RawMapArray_NonArrayValuesNullInnerList`.
+// A refused ELEMENT nullifies the whole row even when it sits among valid elements and valid
+// keys, and leaves neighbouring rows untouched. The nulled row has materialized pairs, so the
+// outer list would carry a non-empty null without the sanitation step --
+// `CUDF_TEST_EXPECT_COLUMNS_EQUAL` compares offsets and would fail. A refused number sitting
+// DIRECTLY as a value needs no case here: it is already a hard type mismatch, pinned by
+// `RawMapArray_NonArrayValuesNullInnerList`.
 TEST_F(FromJsonTest, RawMapArray_Reject_ElementNullsWholeRow)
 {
   auto const over      = digits(max_num_digits + 1);
@@ -2321,9 +2362,9 @@ TEST_F(FromJsonTest, RawMapArray_Reject_ElementRadixWithoutDigit)
 }
 
 // Two nodes of one row can reach the SAME array-path sink bool: two refused (`1.e2`-style)
-// elements aliasing the element-reject store, and a rejected element aliasing a hard type-mismatch
-// value's store. Both stores fold into one `should_be_nullified` bool per row, so the concurrent
-// same-value writes race unless they are atomic.
+// elements aliasing the element-reject store, and a rejected element aliasing a hard
+// type-mismatch value's store. Both stores fold into one `should_be_nullified` bool per row, so
+// the concurrent same-value writes race unless they are atomic.
 TEST_F(FromJsonTest, RawMapArray_Reject_AliasedRowFlagWrites)
 {
   auto const input_col = cudf::test::strings_column_wrapper{

@@ -49,11 +49,13 @@
 // bignum capacity bounds the worst reachable operand: 1000 significant digits
 // (~52 limbs) plus 5^1325 (~49 limbs) in the tiny-value correction path, with
 // the two peaks never coinciding (a 1000-digit mantissa forces the 5^k factor
-// to 1); the dtoa side needs at most ~16 limbs. Bignum work lives in noinline
-// functions so their stack frames stay off the verbatim fast paths.
-// Floating-point steps Java performs as separate operations use explicit
-// round-to-nearest intrinsics on device so nvcc cannot contract them into FMAs
-// and shift an estimate by an ulp.
+// to 1); the dtoa side needs at most ~16 limbs. Lexemes whose decimal
+// exponent leaves the double range are pre-gated to +/-Infinity/+/-0.0 in
+// `parse_decimal_java` before any bignum work, keeping that bound total.
+// Bignum work lives in noinline functions so their stack frames stay off the
+// verbatim fast paths. Floating-point steps Java performs as separate
+// operations use explicit round-to-nearest intrinsics on device so nvcc
+// cannot contract them into FMAs and shift an estimate by an ulp.
 
 #if defined(__CUDACC__)
 #include <cuda/std/cassert>
@@ -63,7 +65,6 @@
 #include <cstdint>
 #endif
 
-#include <cstdio>
 #include <cstring>
 
 #if defined(__CUDACC__) || defined(__CUDA_ARCH__)
@@ -319,11 +320,13 @@ JAVA_DTO_DEVICE int bi_add_cmp(bigval const& t, bigval const& x, bigval const& y
     sum[i]              = static_cast<uint64_t>(s);
     carry               = static_cast<uint64_t>(s >> 64);
   }
-  int const sum_lim = carry != 0ull ? lim + 1 : lim;
+  int sum_lim = carry != 0ull ? lim + 1 : lim;
   if (carry != 0ull) { sum[lim] = carry; }
   // Compare t against sum * 2^(64*lo): trim the sum's top zeros first (carry
   // limb may be the only content there).
-  while (sum_lim > 0 && sum[sum_lim - 1] == 0ull) {}
+  while (sum_lim > 0 && sum[sum_lim - 1] == 0ull) {
+    --sum_lim;
+  }
   int const t_hi = bi_size(t);
   int const s_hi = sum_lim + lo;
   if (t_hi > s_hi) { return 1; }
@@ -1317,6 +1320,26 @@ JAVA_DTO_NOINLINE bool parse_decimal_java(char const* const begin,
     return true;
   }
 
+  // Capacity pre-gate: the 56-limb bignum below cannot represent
+  // `num * 5^|e10|` when |e10| is far past double range, so gate on the
+  // well-known decimal range before any bignum work. Every lexeme outside
+  // [MIN_DECIMAL_EXPONENT, MAX_DECIMAL_EXPONENT] sits strictly beyond
+  // double range in the direction of its sign (e10 can exceed the bound by at
+  // most the digit count, and the exact boundary band inside double range
+  // needs only ~2e10 of headroom), so it resolves to +/-Infinity or +/-0.0 --
+  // the same result Java produces -- without ever touching the bignum.
+  if (dec_exp > MAX_DECIMAL_EXPONENT + n_digits) {
+    // Positive infinity's bits: the same pattern the rounding helpers emit.
+    uint64_t const inf_bits = 0x7ff0000000000000ull | (neg ? 0x8000000000000000ull : 0ull);
+    std::memcpy(out, &inf_bits, sizeof(double));
+    return true;
+  }
+  if (dec_exp < MIN_DECIMAL_EXPONENT) {
+    double const z = neg ? -0.0 : 0.0;
+    std::memcpy(out, &z, sizeof(double));
+    return true;
+  }
+
   // Exact mantissa as a bignum, ingested 19 digits at a time.
   bigval num{};
   {
@@ -1381,11 +1404,11 @@ JAVA_DTO_DEVICE int dtoa_java_json(double value, char* const out)
       return 5;
     }
     if (neg) {
-      if (out != nullptr) { std::memcpy(out, "\"-Infinity\"", 10); }
-      return 10;
+      if (out != nullptr) { std::memcpy(out, "\"-Infinity\"", 11); }
+      return 11;
     }
-    if (out != nullptr) { std::memcpy(out, "\"Infinity\"", 9); }
-    return 9;
+    if (out != nullptr) { std::memcpy(out, "\"Infinity\"", 10); }
+    return 10;
   }
   if (out != nullptr) { return dtoa_java(value, out); }
   char scratch[26];
