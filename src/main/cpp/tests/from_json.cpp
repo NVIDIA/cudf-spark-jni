@@ -998,13 +998,14 @@ TEST_F(FromJsonTest, RawMapOpt_Render_NestedStringEscapes)
 TEST_F(FromJsonTest, RawMapOpt_Render_NestedEscapeValidity)
 {
   auto const input_col = cudf::test::strings_column_wrapper{
-    R"({"k":{"s":"\u0022","bs":"\u005c","c":"\u0000","d":"\u0001","e":"\u001f",)"
-    R"("raw":"\U0001F600","esc":"\uD83D\uDE00","q\"n":"v"}})"};
+    R"({"k":{"s":"\u0022","bs":"\u005c","c":"\u0000","d":"\u0001","e":"\u001F",)"
+    "\"raw\":\"\U0001F600\","
+    R"("esc":"\uD83D\uDE00","q\"n":"v"}})"};
   auto const input = cudf::strings_column_view{input_col};
 
   auto const expected =
     make_expected_raw_map({{{"k",
-                             R"({"s":"\"","bs":"\\","c":"\u0000","d":"\u0001","e":"\u001f",)"
+                             R"({"s":"\"","bs":"\\","c":"\u0000","d":"\u0001","e":"\u001F",)"
                              R"("raw":"\uD83D\uDE00","esc":"\uD83D\uDE00","q\"n":"v"})"}}},
                           all_valid(1));
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
@@ -2080,7 +2081,8 @@ TEST_F(FromJsonTest, RawMapArray_Render_NestedEscapeValidity)
 {
   auto const input_col = cudf::test::strings_column_wrapper{
     R"({"k":[{"s":"\u0022","bs":"\u005c","c":"\u0000","d":"\u0001",)"
-    R"("raw":"\U0001F600","esc":"\uD83D\uDE00","q\"n":"v"}]})"};
+    "\"raw\":\"\U0001F600\","
+    R"("esc":"\uD83D\uDE00","q\"n":"v"}]})"};
   auto const input = cudf::strings_column_view{input_col};
 
   auto const expected = make_expected_raw_map_array(
