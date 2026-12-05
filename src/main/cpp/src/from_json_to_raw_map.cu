@@ -842,7 +842,14 @@ __device__ cudf::size_type render_unescaped_json_string(char const* json,
     ++size;
   };
   auto const put_utf8 = [&](uint32_t const unit) {
-    if (unit < 0x800) {
+    // A valid surrogate escape pair decodes to an astral code point (>= 0x10000) and needs the
+    // 4-byte form; unpaired units never reach here (they take the '?' path).
+    if (unit >= 0x10000) {
+      put(static_cast<char>(0xF0 | (unit >> 18)));
+      put(static_cast<char>(0x80 | ((unit >> 12) & 0x3F)));
+      put(static_cast<char>(0x80 | ((unit >> 6) & 0x3F)));
+      put(static_cast<char>(0x80 | (unit & 0x3F)));
+    } else if (unit < 0x800) {
       put(static_cast<char>(0xC0 | (unit >> 6)));
       put(static_cast<char>(0x80 | (unit & 0x3F)));
     } else {
