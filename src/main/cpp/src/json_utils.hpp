@@ -47,7 +47,8 @@ struct json_parse_options {
  * `MapType[StringType, StringType]` (Jackson semantics): string keys/values are de-quoted and
  * JSON-unescaped; floats re-render via Java `Double.toString`; integer leading zeros and `-0` are
  * stripped; the `NaN`/`Infinity` spellings become their quoted canonical forms; a nested
- * object/array value keeps its verbatim raw JSON bytes. A value that is the JSON `null` literal
+ * object/array value is re-serialized to Spark's compact form (whitespace dropped, inner strings
+ * re-escaped, inner numbers re-rendered). A value that is the JSON `null` literal
  * keeps its pair but nulls the corresponding entry of the values child.
  *
  * A row is nullified when the input row is null, empty, whitespace only, or not a valid JSON
@@ -75,7 +76,7 @@ std::unique_ptr<cudf::column> from_json_to_raw_map(
  * entire outer map row is nullified, matching Spark `from_json`. An array element that is the
  * literal `null` produces a null element; every other element is rendered like the
  * `from_json_to_raw_map` values (strings de-quoted and unescaped, numbers re-rendered, nested
- * objects/arrays keep their verbatim raw JSON bytes). A number the JSON parser refuses nullifies
+ * objects/arrays re-serialized to Spark's compact form). A number the JSON parser refuses nullifies
  * the whole row as an array element just as it does as a direct value. Row-level
  * null/empty/invalid handling is otherwise identical to `from_json_to_raw_map`.
  */

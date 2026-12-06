@@ -40,9 +40,11 @@
 //    renders `1.7976931348623158e308` as infinity.
 //
 // JSON output contract (the only consumer): finite numbers render exactly as
-// `Double.toString`; the specials render QUOTED (`"NaN"`, `"Infinity"`,
-// `"-Infinity"`) the way the raw-map engine emits them; signed zero is an
-// unquoted number.
+// `Double.toString` in the JDK 11 legacy layout -- except short in-range floats, which the
+// `ftos_fast_path` gate routes to `ftos_converter`'s shortest-repr render instead (the
+// residual short-in-range render divergence is accepted and oracle-enumerated). The
+// specials render QUOTED (`"NaN"`, `"Infinity"`, `"-Infinity"`) the way the raw-map engine
+// emits them; signed zero is an unquoted number.
 //
 // Java `long` arithmetic is emulated with uint64 two's-complement words and
 // `__int128` intermediates, bit-identical to JLS long semantics. The 56-limb

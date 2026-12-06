@@ -638,8 +638,8 @@ TEST_F(FromJsonTest, RawMapOpt_Render_KeyEscapes)
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
 }
 
-// Float values re-render via Java `Double.toString` semantics (exactly-parseable literals only:
-// the device float parse is not correctly-rounded for adversarial long mantissas).
+// Float values re-render via Java `Double.toString` semantics (exact Java parse bits: the bignum
+// float parse is correctly rounded, so adversarial long mantissas render byte-identically too).
 TEST_F(FromJsonTest, RawMapOpt_Render_FloatCanonical)
 {
   auto const input_col = cudf::test::strings_column_wrapper{
