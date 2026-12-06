@@ -697,10 +697,10 @@ __device__ inline cudf::size_type render_unescaped_string(char const* json,
   cudf_assert(begin >= 1 && "unescaped string token must have a preceding open quote");
   json_parser parser(char_range(json + begin - 1, static_cast<cudf::size_type>(end - begin) + 2));
   // The tokenizer's `strict_validation` escape set is a subset of this parser's, so the re-parse
-  // cannot disagree; were it to, `write_unescaped_text` would silently render an empty string.
+  // cannot disagree; were it to, `write_token_text` would silently render an empty string.
   [[maybe_unused]] auto const token = parser.next_token();
   cudf_assert(token == json_token::VALUE_STRING && "escaped string/key must re-parse as a string");
-  return parser.write_unescaped_text(out);
+  return parser.write_token_text(out, escape_style::UNESCAPED);
 }
 
 // Range and category are fused into one pass because classifying re-reads the same token and the
