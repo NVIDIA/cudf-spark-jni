@@ -1425,6 +1425,90 @@ JAVA_DTO_NOINLINE bool parse_decimal_java(char const* const begin,
   return true;
 }
 
+// Fast-path shape gate for the raw-map float renderer: decides between the bignum engine and
+// the legacy `ftos_converter` render of a directly-constructed value, from lexeme shape alone,
+// with no bignum work. True only when the lexeme's exact value is `M * 10^E` with M exact in
+// double (significant mantissa digits <= 15: M < 2^53) and 10^E exact (|E| <= 22: 5^22 < 2^53;
+// E = +23 is the 1e23/Schubfach render class, E <= -24 the recorded 1e-24 parse-loss class).
+// The caller then computes round(M * 10^E) with one table multiply/divide of exact operands --
+// Java's correctly rounded parse bits by construction. Outside the zone (deep mantissas, the
+// 1e23-class, the 1e-24-and-below inexact-scale band, subnormal/overflow boundaries) the
+// bignum engine must run; everything ambiguous routes there. The render divergence left inside
+// the zone is the user-accepted legacy-vs-shortest-repr class (oracle-enumerated). *mant
+// returns the significant mantissa (0 for an all-zero lexeme, which both engines render +/-0.0
+// for any exponent), *dexp the scale exponent in [-22, 22]. The scan mirrors
+// `parse_decimal_java`'s bookkeeping exactly (leading-zero run, position-adjusted point,
+// explicit exponent with the same saturation).
+JAVA_DTO_DEVICE bool ftos_fast_path(char const* begin, char const* end, uint64_t* mant, int* dexp)
+{
+  char const* p = begin;
+  if (p != end && *p == '-') { ++p; }
+  int64_t pos         = 0;
+  int64_t n_lead_zero = 0;
+  bool saw_point      = false;
+  int64_t dec_pt      = 0;
+  for (; p != end; ++p, ++pos) {
+    char const c = *p;
+    if (c == '0') {
+      ++n_lead_zero;
+    } else if (c == '.') {
+      saw_point = true;
+      dec_pt    = pos;
+    } else {
+      break;
+    }
+  }
+  uint64_t m       = 0;
+  int n_digits     = 0;
+  int n_trail_zero = 0;
+  for (; p != end; ++p, ++pos) {
+    char const c = *p;
+    if (c >= '0' && c <= '9') {
+      if (n_digits < 16) { m = m * 10ull + static_cast<uint64_t>(c - '0'); }
+      ++n_digits;
+      n_trail_zero = (c == '0') ? n_trail_zero + 1 : 0;
+    } else if (c == '.') {
+      saw_point = true;
+      dec_pt    = pos;
+    } else {
+      break;
+    }
+  }
+  int const sig   = n_digits - n_trail_zero;
+  int64_t dec_exp = saw_point ? (dec_pt - n_lead_zero) : static_cast<int64_t>(n_digits);
+  if (p != end) {  // 'e'/'E'
+    ++p;
+    int64_t exp_sign = 1;
+    int64_t exp_val  = 0;
+    if (p != end && (*p == '+' || *p == '-')) {
+      exp_sign = (*p == '-') ? -1 : 1;
+      ++p;
+    }
+    for (; p != end; ++p) {
+      char const c = *p;
+      if (c < '0' || c > '9') { return false; }
+      exp_val = exp_val * 10 + (c - '0');
+      if (exp_val > 100000) { break; }  // saturated: far outside the zone, like the parse scan
+    }
+    if (p != end) { return false; }
+    dec_exp += exp_sign * exp_val;
+  }
+  if (m == 0) {  // all-zero mantissa: both engines produce +/-0.0 for any exponent
+    *mant = 0;
+    *dexp = 0;
+    return true;
+  }
+  int64_t const e10 = dec_exp - sig;
+  if (sig > 15 || e10 < -22 || e10 > 22) { return false; }
+  // Drop the trailing zeros the bignum parse also drops; with sig <= 15 and digits past the
+  // 16-digit accumulation window, at least one trailing zero sits inside the window.
+  int const tz_m = n_digits <= 16 ? n_trail_zero : n_trail_zero - (n_digits - 16);
+  if (tz_m > 0) { m /= POW10_U64[tz_m]; }
+  *mant = m;
+  *dexp = static_cast<int>(e10);
+  return true;
+}
+
 // Render `value` the way the raw-map float path must: finite values exactly as
 // Java `Double.toString` (unquoted), NaN/Infinity as the QUOTED JSON forms
 // "NaN", "Infinity",

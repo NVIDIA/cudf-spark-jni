@@ -1011,24 +1011,58 @@ __device__ cudf::size_type render_stripped_int(char const* json,
   return num_digits + (negative ? 1 : 0);
 }
 
-// Re-render a float to Java `Double.toString` parity via the `dto_java` engine: the decimal
-// lexeme parses exactly (bignum single-rounding, matching `Double.parseDouble`) and renders
-// through the legacy JDK `FloatingDecimal.dtoa` port, so map values match the JVM byte for
-// byte (the previous `stod` + Ryu path could differ: `5e-324`, long mantissas like `1e-24`,
-// subnormal/overflow boundaries). Overflow renders `"Infinity"`/`"-Infinity"` and NaN inputs
-// render `"NaN"`, all quoted like the non-numeric specials. Leading zeros (`allow_leading_zeros`)
-// need no stripping: the parser-side scanner mirrors Java's own zero bookkeeping.
-// `out == nullptr` sizes; specials include their quotes in the returned length.
+// Exact powers of ten for the gated fast float path: 10^k is exactly representable in double
+// up to k = 22, so scaling an exact <= 15-digit mantissa with a table multiply (or an
+// exact-operand divide for negative exponents) rounds once -- Java's correctly rounded parse
+// bits by construction. (The legacy `stod` path is NOT used here: its `exp10` scaling and
+// > 2^53 accumulator are not provably single-rounding.)
+__constant__ double const fast_pow10[23] = {1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,
+                                            1e8,  1e9,  1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+                                            1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+
+// Re-render a float to Java `Double.toString` parity. The shape gate
+// (`dto_java::ftos_fast_path`) routes plain short decimals -- significant mantissa digits
+// <= 15 and scale exponent within [-22, 22] -- to the legacy `ftos_converter` render of a
+// directly-constructed value: `round(M * 10^E)` via one exact table multiply/divide, which is
+// Java's correctly rounded parse bits by construction (the user-ruled fast path; the render
+// divergence left inside the zone, shortest-repr vs legacy dtoa on that class, is accepted and
+// oracle-enumerated). Every other lexeme (deep mantissas, the 1e23-class, the 1e-24-and-below
+// inexact-scale band, subnormal/overflow boundaries) renders via the `dto_java` engine: the
+// decimal lexeme parses exactly (bignum single-rounding, matching `Double.parseDouble`) and
+// renders through the legacy JDK `FloatingDecimal.dtoa` port, so map values match the JVM
+// byte for byte. Overflow renders `"Infinity"`/`"-Infinity"` and NaN inputs render `"NaN"`,
+// all quoted like the non-numeric specials. Leading zeros (`allow_leading_zeros`) need no
+// stripping: the scanner mirrors Java's own zero bookkeeping. `out == nullptr` sizes;
+// specials include their quotes in the returned length.
 __device__ cudf::size_type render_normalized_float(char const* json,
                                                    SymbolOffsetT const begin,
                                                    SymbolOffsetT const end,
                                                    char* out)
 {
+  uint64_t mant = 0;
+  int scale     = 0;
+  if (dto_java::ftos_fast_path(json + begin, json + end, &mant, &scale)) {
+    assert(mant < (1ull << 53) && "zone gate keeps the mantissa exactly representable");
+    bool const negative    = json[begin] == '-';
+    double const magnitude = scale >= 0 ? static_cast<double>(mant) * fast_pow10[scale]
+                                        : static_cast<double>(mant) / fast_pow10[-scale];
+    return ftos_converter::double_normalization(negative ? -magnitude : magnitude, out);
+  }
   double value      = 0.0;
   bool const parsed = dto_java::parse_decimal_java(json + begin, json + end, &value);
   assert(parsed && "tokenizer-validated float lexeme must parse");
   (void)parsed;
   return dto_java::dtoa_java_json(value, out);
+}
+
+// Float arm shared by the map-value and nested-element renderers: both go through
+// `render_normalized_float`, so the shape gate routes identically at every depth.
+__device__ cudf::size_type render_float(char const* json,
+                                        SymbolOffsetT const begin,
+                                        SymbolOffsetT const end,
+                                        char* out)
+{
+  return render_normalized_float(json, begin, end, out);
 }
 
 // Render a non-numeric spelling as its fixed quoted canonical form, selected by the first byte:
@@ -1053,7 +1087,7 @@ __device__ cudf::size_type render_scalar(char const* json,
 {
   switch (classify_value_bytes(json, begin, end)) {
     case token_category::int_strip: return render_stripped_int(json, begin, end, out);
-    case token_category::float_norm: return render_normalized_float(json, begin, end, out);
+    case token_category::float_norm: return render_float(json, begin, end, out);
     case token_category::nonnumeric: return render_nonnumeric(json, begin, out);
     default: {
       auto const size = static_cast<cudf::size_type>(end - begin);
@@ -1563,7 +1597,7 @@ struct transform_fn {
         size = render_stripped_int(json, range.first, range.second, out);
         break;
       case token_category::float_norm:
-        size = render_normalized_float(json, range.first, range.second, out);
+        size = render_float(json, range.first, range.second, out);
         break;
       case token_category::nonnumeric: size = render_nonnumeric(json, range.first, out); break;
       // The parser refuses this number, so the whole row is nullified: write nothing, in BOTH
