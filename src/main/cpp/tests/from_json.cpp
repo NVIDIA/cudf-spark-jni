@@ -2309,12 +2309,14 @@ TEST_F(FromJsonTest, RawMapArray_Render_NestedEscapeValidity)
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map_array(input), *expected);
 }
 
-// Lone surrogate units inside a nested array-element string stay their own `\uXXXX` escapes --
-// never the invalid CESU-8 bytes the shared decoder emits.
+// Lone surrogate units inside a nested array element stay their own `\uXXXX` escapes -- never the
+// invalid CESU-8 bytes the shared decoder emits. A nested element re-renders through
+// `render_nested`; direct string elements unescape per-element with lone units replaced by `?`
+// (RawMapArray_StringUnescape_LoneSurrogateReplacement).
 TEST_F(FromJsonTest, RawMapArray_Render_NestedElementLoneSurrogates)
 {
   auto const input_col =
-    cudf::test::strings_column_wrapper{R"({"k":["\uD800","\uDC00","\uD800x","\uD83D\uDE00"]})"};
+    cudf::test::strings_column_wrapper{R"({"k":[["\uD800","\uDC00","\uD800x","\uD83D\uDE00"]]})"};
   auto const input = cudf::strings_column_view{input_col};
 
   auto const expected = make_expected_raw_map_array(
