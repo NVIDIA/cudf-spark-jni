@@ -1027,15 +1027,16 @@ struct gated_extraction {
 
 // Both gates are fused into one pass and one device-to-host copy, replacing a blocking round trip
 // per extraction.
-cuda::std::pair<gated_extraction, gated_extraction> compute_transform_gates(
-  extraction_spec first, extraction_spec second, rmm::cuda_stream_view stream)
+cuda::std::pair<gated_extraction, gated_extraction> compute_transform_gates(extraction_spec first,
+                                                                            extraction_spec second,
+                                                                            cuda::stream_ref stream)
 {
   auto const num_nodes = first.selector.size();
   CUDF_EXPECTS(first.categories.size() == num_nodes && second.selector.size() == num_nodes &&
                  second.categories.size() == num_nodes,
                "Transform gates require equally sized node metadata.");
   auto gates = rmm::device_uvector<int32_t>(2, stream);
-  CUDF_CUDA_TRY(cudaMemsetAsync(gates.data(), 0, 2 * sizeof(int32_t), stream));
+  CUDF_CUDA_TRY(cudaMemsetAsync(gates.data(), 0, 2 * sizeof(int32_t), stream.get()));
   auto const node_id_it = thrust::make_counting_iterator<cudf::size_type>(0);
   thrust::for_each(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
                    node_id_it,
@@ -1056,8 +1057,8 @@ cuda::std::pair<gated_extraction, gated_extraction> compute_transform_gates(
 
   int32_t gates_host[2];
   CUDF_CUDA_TRY(
-    cudaMemcpyAsync(gates_host, gates.data(), sizeof(gates_host), cudaMemcpyDefault, stream));
-  stream.synchronize();
+    cudaMemcpyAsync(gates_host, gates.data(), sizeof(gates_host), cudaMemcpyDefault, stream.get()));
+  stream.sync();
   return {{first, gates_host[0] != 0}, {second, gates_host[1] != 0}};
 }
 
@@ -1098,8 +1099,11 @@ std::unique_ptr<cudf::column> extract_keys_or_values(
 
     auto [offsets, chars] = cudf::strings::detail::make_strings_children(
       substring_fn{input_json, extracted_ranges}, num_extract, stream, mr);
-    return cudf::make_strings_column(
-      num_extract, std::move(offsets), chars.release(), 0, rmm::device_buffer{});
+    return cudf::make_strings_column(num_extract,
+                                     std::move(offsets),
+                                     chars.release(),
+                                     0,
+                                     cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
   }
 
   // Transform path: compact (range, category) with the same stencil in one pass, then materialize
