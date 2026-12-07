@@ -36,7 +36,6 @@
 #include <cudf/utilities/memory_resource.hpp>
 #include <cudf/utilities/traits.hpp>
 
-#include <rmm/aligned.hpp>
 #include <rmm/device_buffer.hpp>
 #include <rmm/device_uvector.hpp>
 #include <rmm/exec_policy.hpp>
@@ -1890,18 +1889,20 @@ std::vector<std::unique_ptr<column>> convert_to_rows(
   std::vector<int8_t*> output_data;
   output_data.reserve(batch_info.row_batches.size());
   output_buffers.reserve(batch_info.row_batches.size());
-  std::transform(
-    batch_info.row_batches.begin(),
-    batch_info.row_batches.end(),
-    std::back_inserter(output_buffers),
-    [&](auto const& batch) {
-      return cuda::device_buffer<int8_t>(
-        stream,
-        mr,
-        batch.num_bytes,
-        cuda::no_init,
-        cuda::std::execution::prop{cuda::allocation_alignment, rmm::CUDA_ALLOCATION_ALIGNMENT});
-    });
+  // Row and field offsets assume an aligned buffer base: string offset/length pairs use
+  // uint32_t stores in copy_strings_to_rows, and fixed-width row readers use int64_t loads.
+  // Match the 8-byte row layout alignment; an int8_t buffer only guarantees byte alignment.
+  std::transform(batch_info.row_batches.begin(),
+                 batch_info.row_batches.end(),
+                 std::back_inserter(output_buffers),
+                 [&](auto const& batch) {
+                   return cuda::device_buffer<int8_t>(
+                     stream,
+                     mr,
+                     batch.num_bytes,
+                     cuda::no_init,
+                     cuda::std::execution::prop{cuda::allocation_alignment, JCUDF_ROW_ALIGNMENT});
+                 });
   std::transform(
     output_buffers.begin(), output_buffers.end(), std::back_inserter(output_data), [](auto& buf) {
       return static_cast<int8_t*>(buf.data());

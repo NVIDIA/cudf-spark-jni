@@ -31,7 +31,6 @@
 #include <cudf/utilities/memory_resource.hpp>
 #include <cudf/utilities/span.hpp>
 
-#include <rmm/aligned.hpp>
 #include <rmm/exec_policy.hpp>
 
 #include <cuda/atomic>
@@ -315,12 +314,15 @@ std::unique_ptr<cudf::list_scalar> bloom_filter_create(int version,
   auto [bloom_filter_size, buf_size] = get_bloom_filter_stride(version, bloom_filter_longs);
   auto const hdr_size                = bloom_filter_header_size_for_version(version);
 
+  // The header is read as int32_t words and the payload as 32-bit bitmask words, including
+  // atomic updates in gpu_bloom_filter_put. The 12/16-byte headers preserve word alignment;
+  // a uint8_t buffer's default byte alignment would not suffice.
   cuda::device_buffer<uint8_t> buf{
     stream,
     mr,
     static_cast<size_t>(buf_size),
     cuda::no_init,
-    cuda::std::execution::prop{cuda::allocation_alignment, rmm::CUDA_ALLOCATION_ALIGNMENT}};
+    cuda::std::execution::prop{cuda::allocation_alignment, alignof(int32_t)}};
 
   bloom_filter_header header{version, num_hashes, bloom_filter_longs};
   pack_bloom_filter_header({static_cast<uint8_t*>(buf.data()), static_cast<size_t>(buf_size)},
@@ -431,12 +433,14 @@ std::unique_ptr<cudf::list_scalar> bloom_filter_merge(cudf::column_view const& b
         {raw_hdr[0], raw_hdr[1], raw_hdr[2], raw_hdr[3]}, header_field_count, *dv, buf_size}),
     "Mismatch of bloom filter parameters");
 
+  // Header comparisons and payload stores use 32-bit words. Both header sizes (12/16 bytes)
+  // preserve word alignment, so align the byte buffer for those accesses.
   cuda::device_buffer<uint8_t> buf{
     stream,
     mr,
     static_cast<size_t>(buf_size),
     cuda::no_init,
-    cuda::std::execution::prop{cuda::allocation_alignment, rmm::CUDA_ALLOCATION_ALIGNMENT}};
+    cuda::std::execution::prop{cuda::allocation_alignment, alignof(int32_t)}};
   pack_bloom_filter_header(
     {static_cast<uint8_t*>(buf.data()), static_cast<size_t>(buf_size)}, header, stream, seed);
 
