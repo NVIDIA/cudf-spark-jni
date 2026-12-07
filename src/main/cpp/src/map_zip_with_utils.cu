@@ -29,6 +29,7 @@
 #include <cudf/unary.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 #include <cudf/utilities/span.hpp>
+#include <cudf/utilities/type_checks.hpp>
 
 #include <cuda/functional>
 #include <cuda/stream>
@@ -134,7 +135,9 @@ void find_key_matches(cuda::stream_ref stream,
  * 1. a `search_keys` column (keys being searched *for*)
  * 2. a `search_space` column (the space being searched)
  *
- * Neither list should have repeated keys within each list row.
+ * `search_keys` is expected to contain unique keys within each list row, while
+ * `search_space` may contain repeated keys; when it does, the index of the last
+ * matching element is returned (via atomicMax).
  *
  * The function's output is a LISTS column, where each row[i] contains the list
  * indices of all matches between `search_keys[i]` and `search_space[i]`.
@@ -158,14 +161,15 @@ void find_key_matches(cuda::stream_ref stream,
  *
  * The results column has as many (list) rows as search_keys or search_space.
  * Note that each result (list) row has as many indices as values in the search_keys row.
- * Also note that this function assumes that neither search_keys nor search_space
- * has repetitions in the keys.
  *
  * @param search_keys Column containing lists of keys to search for
  * @param search_values Column containing lists of values to search through (i.e. search space)
  * @param stream CUDA stream used for device memory operations and kernel launches
  * @param mr Device memory resource used to allocate the returned object
- * @return A column containing the indices of matching values for each key, or -1 if no match found
+ * @return A flat column containing the matching value index for each key in
+ *         `search_keys`, or -std::numeric_limits<size_type>::max() if no match
+ *         is found (guaranteed out-of-bounds for cudf::lists::segmented_gather,
+ *         unlike -1 which references the last element)
  *
  * @note Both input list columns must have the same number of rows
  */
@@ -361,6 +365,8 @@ std::unique_ptr<cudf::column> map_zip(
   CUDF_EXPECTS(col2.child().num_children() == 2,
                "col2 key-value struct must have exactly 2 children.");
   CUDF_EXPECTS(col1.size() == col2.size(), "Input columns must have the same number of rows.");
+  CUDF_EXPECTS(cudf::have_same_types(col1.child().child(0), col2.child().child(0)),
+               "Input map columns must have the same key type.");
 
   if (col1.is_empty()) {
     std::vector<std::unique_ptr<column>> value_pair_children;
@@ -430,6 +436,10 @@ std::unique_ptr<cudf::column> map_zip(
 
   // Find the union of all unique keys from both maps, keeping the first
   // occurrence so the output preserves map1 keys followed by map2-only keys.
+  // Although <cudf/lists/stream_compaction.hpp> does not guarantee intra-list
+  // element order in its public contract, cudf::lists::distinct currently
+  // delegates to cudf::detail::stable_distinct, preserving KEEP_FIRST order
+  // (guarded by DeterministicOrderRepeatedCallsTest).
   auto const concat_keys =
     cudf::lists::concatenate_rows(cudf::table_view{{map1_keys, map2_keys}},
                                   cudf::lists::concatenate_null_policy::NULLIFY_OUTPUT_ROW,
@@ -481,8 +491,9 @@ std::unique_ptr<cudf::column> map_zip(
                                   stream,
                                   mr);
 
-  auto const search_keys_size    = search_keys_list.size();
-  auto const num_zipped_elements = search_keys_list.child().size();
+  auto const search_keys_size       = search_keys_list.size();
+  auto const num_zipped_elements    = search_keys_list.child().size();
+  auto const search_keys_null_count = search_keys->null_count();
 
   // Move the gathered value children and the search_keys offsets/child out of their
   // parent columns to assemble the result without deep copies. The gathered lists
@@ -516,13 +527,16 @@ std::unique_ptr<cudf::column> map_zip(
                         cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED, stream, mr),
                         stream,
                         mr);
-  auto [result_mask, null_count] =
-    cudf::bitmask_and(cudf::table_view({col1.parent(), col2.parent()}), stream, mr);
+  // concat_keys used NULLIFY_OUTPUT_ROW and lists::distinct copied that exact
+  // bitmask, so the result row validity is exactly the search_keys null mask.
+  auto result_mask = search_keys_contents.null_mask != nullptr
+                       ? std::move(*search_keys_contents.null_mask)
+                       : cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED, stream, mr);
   return make_lists_column(
     search_keys_size,
     std::move(search_keys_contents.children[cudf::lists_column_view::offsets_column_index]),
     std::move(map_structs),
-    null_count,
+    search_keys_null_count,
     std::move(result_mask));
 }
 
