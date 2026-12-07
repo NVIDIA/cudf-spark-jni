@@ -69,10 +69,9 @@ class iceberg_murmur_hash3_32 {
    */
   __device__ static inline int32_t hash_bytes(uint8_t const* data, int32_t len)
   {
-    return static_cast<int32_t>(
-      cuda::hash<cuda::std::byte const, cuda::hash_algorithm::murmurhash3_32>{0}(
-        cuda::std::span<cuda::std::byte const>{reinterpret_cast<cuda::std::byte const*>(data),
-                                               static_cast<cuda::std::size_t>(len)}));
+    return cuda::hash<cuda::std::byte const, cuda::hash_algorithm::murmurhash3_32>{0}(
+      cuda::std::span{reinterpret_cast<cuda::std::byte const*>(data),
+                      static_cast<cuda::std::size_t>(len)});
   }
 
   /**
