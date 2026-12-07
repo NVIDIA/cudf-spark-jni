@@ -186,6 +186,24 @@ jobs:
           restore-keys: |
             jni-maven-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pom.xml') }}-
             jni-maven-${{ runner.os }}-${{ runner.arch }}-
+      - name: Select native cache keys
+        id: native-keys
+        env:
+          FAMILY: ${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.release-line }}-${{ env.CLASSIFIER }}-${{ steps.image.outputs.recipe }}
+        run: |
+          cudf=$(git rev-parse HEAD:thirdparty/cudf)
+          baseline="jni-native-v3-$FAMILY-baseline"
+          {
+            if [[ "$JNI_MODE" == cache ]]; then
+              echo "primary=$baseline-$cudf"
+              # Only the main-scoped warmer may seed from a pre-migration cache.
+              echo "legacy=jni-native-v2-$FAMILY-"
+            else
+              echo "primary=jni-native-v3-$FAMILY-pr-$cudf"
+              echo "baseline-pin=$baseline-$cudf-"
+            fi
+            echo "baseline=$baseline-"
+          } >> "$GITHUB_OUTPUT"
       - name: Restore native compilation and dependency sources
         id: native-cache
         uses: actions/cache/restore@v6.1.0
@@ -197,11 +215,12 @@ jobs:
           path: |
             ${{ runner.temp }}/jni-home/.ccache
             ${{ runner.temp }}/jni-home/.cache/cpm
-          # Main owns the trusted baseline; PRs only save their branch's caches.
-          # Main/release checkouts sharing a release line and recipe share this
-          # RAPIDS-target baseline. Ccache also checks source/compiler/flags.
-          key: jni-native-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.release-line }}-${{ env.CLASSIFIER }}-${{ steps.image.outputs.recipe }}-${{ inputs.source-sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: jni-native-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.release-line }}-${{ env.CLASSIFIER }}-${{ steps.image.outputs.recipe }}-
+          key: ${{ steps.native-keys.outputs.primary }}-${{ inputs.source-sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.native-keys.outputs.primary }}-
+            ${{ steps.native-keys.outputs.baseline-pin }}
+            ${{ steps.native-keys.outputs.baseline }}
+            ${{ steps.native-keys.outputs.legacy }}
       - name: Run JNI workload
         id: tests
         env:
