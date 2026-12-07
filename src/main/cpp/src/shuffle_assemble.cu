@@ -17,6 +17,7 @@
 #include "nvtx_ranges.hpp"
 #include "shuffle_split.hpp"
 #include "shuffle_split_detail.hpp"
+#include "utilities/integer_utils.hpp"
 #include "utilities/iterator.cuh"
 
 #include <cudf/column/column_factories.hpp>
@@ -24,7 +25,6 @@
 #include <cudf/detail/copy.hpp>
 #include <cudf/detail/utilities/batched_memset.hpp>
 #include <cudf/detail/utilities/cuda.cuh>
-#include <cudf/detail/utilities/integer_utils.hpp>
 #include <cudf/detail/utilities/vector_factories.hpp>
 #include <cudf/lists/lists_column_view.hpp>
 #include <cudf/structs/structs_column_view.hpp>
@@ -507,7 +507,7 @@ namespace {
 __host__ __device__ constexpr size_t bitmask_allocation_size_bytes(size_type number_of_bits,
                                                                    int pad)
 {
-  return cudf::util::round_up_safe((number_of_bits + 7) / 8, pad);
+  return spark_rapids_jni::util::round_up_safe((number_of_bits + 7) / 8, pad);
 }
 
 /**
@@ -527,7 +527,7 @@ __host__ __device__ constexpr size_t bitmask_allocation_size_bytes(size_type num
 struct assemble_src_buffer_size_functor {
   int const src_row_index;
 
-  template <typename T, typename OutputIter, CUDF_ENABLE_IF(cudf::is_fixed_width<T>())>
+  template <cudf::concepts::fixed_width T, typename OutputIter>
   __device__ void operator()(assemble_column_info const& col,
                              OutputIter validity_out,
                              OutputIter offsets_out,
@@ -543,9 +543,7 @@ struct assemble_src_buffer_size_functor {
     *data_out = cudf::type_dispatcher(data_type{col.type}, size_of_helper{}) * col.num_rows;
   }
 
-  template <typename T,
-            typename OutputIter,
-            CUDF_ENABLE_IF(cuda::std::is_same_v<T, cudf::list_view>)>
+  template <cudf::concepts::list_view T, typename OutputIter>
   __device__ void operator()(assemble_column_info const& col,
                              OutputIter validity_out,
                              OutputIter offsets_out,
@@ -561,9 +559,7 @@ struct assemble_src_buffer_size_functor {
     *data_out = 0;
   }
 
-  template <typename T,
-            typename OutputIter,
-            CUDF_ENABLE_IF(cuda::std::is_same_v<T, cudf::struct_view>)>
+  template <cudf::concepts::struct_view T, typename OutputIter>
   __device__ void operator()(assemble_column_info const& col,
                              OutputIter validity_out,
                              OutputIter offsets_out,
@@ -577,9 +573,7 @@ struct assemble_src_buffer_size_functor {
     *data_out    = 0;
   }
 
-  template <typename T,
-            typename OutputIter,
-            CUDF_ENABLE_IF(cuda::std::is_same_v<T, cudf::string_view>)>
+  template <cudf::concepts::string_view T, typename OutputIter>
   __device__ void operator()(assemble_column_info const& col,
                              OutputIter validity_out,
                              OutputIter offsets_out,
@@ -595,12 +589,9 @@ struct assemble_src_buffer_size_functor {
     *offsets_out = offsets_size(col);
   }
 
-  template <typename T,
-            typename OutputIter,
-            CUDF_ENABLE_IF(!cuda::std::is_same_v<T, cudf::struct_view> &&
-                           !cuda::std::is_same_v<T, cudf::list_view> &&
-                           !cuda::std::is_same_v<T, cudf::string_view> &&
-                           !cudf::is_fixed_width<T>())>
+  template <typename T, typename OutputIter>
+    requires(not cudf::concepts::struct_view<T> && not cudf::concepts::list_view<T> &&
+             not cudf::concepts::string_view<T> && not cudf::concepts::fixed_width<T>)
   __device__ void operator()(assemble_column_info const& col,
                              OutputIter validity_out,
                              OutputIter offsets_out,
@@ -696,7 +687,7 @@ rmm::device_uvector<std::invoke_result_t<GroupFunction>> transform_expand(
  * @brief Functor to calculate buffer sizes for the shared buffer approach.
  */
 struct shared_buffer_size_functor {
-  template <typename T, CUDF_ENABLE_IF(cudf::is_fixed_width<T>())>
+  template <cudf::concepts::fixed_width T>
   void operator()(assemble_column_info const& col,
                   size_t& validity_size,
                   size_t& offsets_size,
@@ -709,11 +700,11 @@ struct shared_buffer_size_functor {
     offsets_size = 0;
 
     // data
-    data_size = cudf::util::round_up_safe(
+    data_size = spark_rapids_jni::util::round_up_safe(
       cudf::type_dispatcher(data_type{col.type}, size_of_helper{}) * col.num_rows, split_align);
   }
 
-  template <typename T, CUDF_ENABLE_IF(std::is_same_v<T, cudf::list_view>)>
+  template <cudf::concepts::list_view T>
   void operator()(assemble_column_info const& col,
                   size_t& validity_size,
                   size_t& offsets_size,
@@ -729,7 +720,7 @@ struct shared_buffer_size_functor {
     data_size = 0;
   }
 
-  template <typename T, CUDF_ENABLE_IF(std::is_same_v<T, cudf::struct_view>)>
+  template <cudf::concepts::struct_view T>
   void operator()(assemble_column_info const& col,
                   size_t& validity_size,
                   size_t& offsets_size,
@@ -743,7 +734,7 @@ struct shared_buffer_size_functor {
     data_size    = 0;
   }
 
-  template <typename T, CUDF_ENABLE_IF(std::is_same_v<T, cudf::string_view>)>
+  template <cudf::concepts::string_view T>
   void operator()(assemble_column_info const& col,
                   size_t& validity_size,
                   size_t& offsets_size,
@@ -753,16 +744,16 @@ struct shared_buffer_size_functor {
     validity_size = get_output_validity_size(col);
 
     // chars
-    data_size = cudf::util::round_up_safe(static_cast<size_t>(col.num_chars), split_align);
+    data_size =
+      spark_rapids_jni::util::round_up_safe(static_cast<size_t>(col.num_chars), split_align);
 
     // offsets
     offsets_size = get_output_offsets_size(col);
   }
 
-  template <typename T,
-            CUDF_ENABLE_IF(!std::is_same_v<T, cudf::struct_view> &&
-                           !std::is_same_v<T, cudf::list_view> &&
-                           !std::is_same_v<T, cudf::string_view> && !cudf::is_fixed_width<T>())>
+  template <typename T>
+    requires(not cudf::concepts::struct_view<T> && not cudf::concepts::list_view<T> &&
+             not cudf::concepts::string_view<T> && not cudf::concepts::fixed_width<T>)
   void operator()(assemble_column_info const& col,
                   size_t& validity_size,
                   size_t& offsets_size,
@@ -778,8 +769,8 @@ struct shared_buffer_size_functor {
   size_t get_output_validity_size(assemble_column_info const& col) const
   {
     return col.has_validity
-             ? cudf::util::round_up_safe(bitmask_allocation_size_bytes(col.num_rows, split_align),
-                                         split_align)
+             ? spark_rapids_jni::util::round_up_safe(
+                 bitmask_allocation_size_bytes(col.num_rows, split_align), split_align)
              : 0;
   }
 
@@ -788,7 +779,8 @@ struct shared_buffer_size_functor {
    */
   size_t get_output_offsets_size(assemble_column_info const& col) const
   {
-    return cudf::util::round_up_safe(sizeof(size_type) * (col.num_rows + 1), split_align);
+    return spark_rapids_jni::util::round_up_safe(sizeof(size_type) * (col.num_rows + 1),
+                                                 split_align);
   }
 };
 
@@ -1759,7 +1751,7 @@ struct assemble_column_view_functor {
   cuda::stream_ref stream;
   rmm::device_async_resource_ref mr;
 
-  template <typename T, CUDF_ENABLE_IF(cudf::is_fixed_width<T>())>
+  template <cudf::concepts::fixed_width T>
   std::pair<size_t, std::unique_ptr<cudf::column_view>> operator()(size_t col_index) const
   {
     auto const& col      = assemble_data[col_index];
@@ -1791,7 +1783,7 @@ struct assemble_column_view_functor {
     return {col_index + 1, std::move(column_view)};
   }
 
-  template <typename T, CUDF_ENABLE_IF(std::is_same_v<T, cudf::struct_view>)>
+  template <cudf::concepts::struct_view T>
   std::pair<size_t, std::unique_ptr<cudf::column_view>> operator()(size_t col_index) const
   {
     auto const& col = assemble_data[col_index];
@@ -1828,7 +1820,7 @@ struct assemble_column_view_functor {
     return {next, std::move(column_view)};
   }
 
-  template <typename T, CUDF_ENABLE_IF(std::is_same_v<T, cudf::string_view>)>
+  template <cudf::concepts::string_view T>
   std::pair<size_t, std::unique_ptr<cudf::column_view>> operator()(size_t col_index) const
   {
     auto const& col = assemble_data[col_index];
@@ -1866,7 +1858,7 @@ struct assemble_column_view_functor {
     return {col_index + 1, std::move(column_view)};
   }
 
-  template <typename T, CUDF_ENABLE_IF(std::is_same_v<T, cudf::list_view>)>
+  template <cudf::concepts::list_view T>
   std::pair<size_t, std::unique_ptr<cudf::column_view>> operator()(size_t col_index) const
   {
     auto const& col = assemble_data[col_index];
@@ -1908,10 +1900,9 @@ struct assemble_column_view_functor {
     return {next_idx, std::move(column_view)};
   }
 
-  template <typename T,
-            CUDF_ENABLE_IF(!cudf::is_fixed_width<T>() and !std::is_same_v<T, cudf::struct_view> and
-                           !std::is_same_v<T, cudf::string_view> and
-                           !std::is_same_v<T, cudf::list_view>)>
+  template <typename T>
+    requires(not cudf::concepts::fixed_width<T> and not cudf::concepts::struct_view<T> and
+             not cudf::concepts::string_view<T> and not cudf::concepts::list_view<T>)
   std::pair<size_t, std::unique_ptr<cudf::column_view>> operator()(size_t col_index) const
   {
     CUDF_FAIL("Unsupported type in assemble_column_view_functor");

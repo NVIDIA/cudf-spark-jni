@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -27,6 +27,7 @@
 #include <rmm/device_uvector.hpp>
 #include <rmm/exec_policy.hpp>
 
+#include <cuda/std/concepts>
 #include <cuda/std/limits>
 #include <cuda/std/type_traits>
 #include <cuda/stream>
@@ -55,8 +56,8 @@ void check_multiply_inputs(cudf::data_type left_type,
  * @brief Multiply two int8_t or int16_t values with overflow check.
  * Set `valid` to false if overflow occurs.
  */
-template <typename T,
-          CUDF_ENABLE_IF(cuda::std::is_same_v<T, int8_t> || cuda::std::is_same_v<T, int16_t>)>
+template <typename T>
+  requires(cuda::std::same_as<T, int8_t> || cuda::std::same_as<T, int16_t>)
 __device__ void multiply(T x, T y, bool check_overflow, bool* valid, T* result)
 {
   // when int8_t * int8_t or int16_t * int16_t, the result is promoted to int type.
@@ -74,7 +75,7 @@ __device__ void multiply(T x, T y, bool check_overflow, bool* valid, T* result)
  * @brief Multiply two int32_t values with overflow check.
  * Set `valid` to false if overflow occurs.
  */
-template <typename T, CUDF_ENABLE_IF(cuda::std::is_same_v<T, int32_t>)>
+template <cuda::std::same_as<int32_t> T>
 __device__ void multiply(T x, T y, bool check_overflow, bool* valid, T* result)
 {
   if (check_overflow) {
@@ -108,7 +109,7 @@ __device__ bool is_multiply_overflow(int64_t a, int64_t b)
  * @brief Multiply two int64_t values with overflow check.
  * Set `valid` to false if overflow occurs.
  */
-template <typename T, CUDF_ENABLE_IF(cuda::std::is_same_v<T, int64_t>)>
+template <cuda::std::same_as<int64_t> T>
 __device__ void multiply(T x, T y, bool check_overflow, bool* valid, T* result)
 {
   if (check_overflow && is_multiply_overflow(x, y)) {
@@ -124,8 +125,8 @@ __device__ void multiply(T x, T y, bool check_overflow, bool* valid, T* result)
  * @brief Multiply two float values.
  * `check_overflow` is ignored for float multiplication.
  */
-template <typename T,
-          CUDF_ENABLE_IF(cuda::std::is_same_v<T, float> || cuda::std::is_same_v<T, double>)>
+template <typename T>
+  requires(cuda::std::same_as<T, float> || cuda::std::same_as<T, double>)
 __device__ void multiply(T x, T y, bool check_overflow, bool* valid, T* result)
 {
   *valid  = true;
@@ -236,7 +237,8 @@ struct dispatch_multiply {
   cudf::column_view const* right_cv;
   cudf::scalar const* right_scalar;
 
-  template <typename T, CUDF_ENABLE_IF(is_basic_spark_numeric<T>())>
+  template <typename T>
+    requires(is_basic_spark_numeric<T>())
   std::unique_ptr<cudf::column> operator()(cudf::data_type type,
                                            cudf::size_type num_rows,
                                            bool check_overflow,
@@ -249,24 +251,24 @@ struct dispatch_multiply {
       auto const right_cdv = cudf::column_device_view::create(
         *right_cv, stream, cudf::get_current_device_resource_ref());
       if (left_cv->has_nulls()) {
-        auto const left_accessor = cudf::detail::make_pair_iterator<T, true>(*left_cdv);
+        auto const left_accessor = left_cdv->pair_begin<T, true>();
         if (right_cv->has_nulls()) {
-          auto const right_accessor = cudf::detail::make_pair_iterator<T, true>(*right_cdv);
+          auto const right_accessor = right_cdv->pair_begin<T, true>();
           return multiply_impl<T, decltype(left_accessor), decltype(right_accessor)>(
             type, num_rows, left_accessor, right_accessor, check_overflow, false, stream, mr);
         } else {
-          auto const right_accessor = cudf::detail::make_pair_iterator<T, false>(*right_cdv);
+          auto const right_accessor = right_cdv->pair_begin<T, false>();
           return multiply_impl<T, decltype(left_accessor), decltype(right_accessor)>(
             type, num_rows, left_accessor, right_accessor, check_overflow, false, stream, mr);
         }
       } else {
-        auto const left_accessor = cudf::detail::make_pair_iterator<T, false>(*left_cdv);
+        auto const left_accessor = left_cdv->pair_begin<T, false>();
         if (right_cv->has_nulls()) {
-          auto const right_accessor = cudf::detail::make_pair_iterator<T, true>(*right_cdv);
+          auto const right_accessor = right_cdv->pair_begin<T, true>();
           return multiply_impl<T, decltype(left_accessor), decltype(right_accessor)>(
             type, num_rows, left_accessor, right_accessor, check_overflow, false, stream, mr);
         } else {
-          auto const right_accessor = cudf::detail::make_pair_iterator<T, false>(*right_cdv);
+          auto const right_accessor = right_cdv->pair_begin<T, false>();
           return multiply_impl<T, decltype(left_accessor), decltype(right_accessor)>(
             type, num_rows, left_accessor, right_accessor, check_overflow, true, stream, mr);
         }
@@ -277,11 +279,11 @@ struct dispatch_multiply {
         cudf::column_device_view::create(*left_cv, stream, cudf::get_current_device_resource_ref());
       bool const both_valid = !left_cv->has_nulls() && right_scalar->is_valid();
       if (left_cv->has_nulls()) {
-        auto const left_accessor = cudf::detail::make_pair_iterator<T, true>(*left_cdv);
+        auto const left_accessor = left_cdv->pair_begin<T, true>();
         return multiply_impl<T, decltype(left_accessor), decltype(right_accessor)>(
           type, num_rows, left_accessor, right_accessor, check_overflow, false, stream, mr);
       } else {
-        auto const left_accessor = cudf::detail::make_pair_iterator<T, false>(*left_cdv);
+        auto const left_accessor = left_cdv->pair_begin<T, false>();
         return multiply_impl<T, decltype(left_accessor), decltype(right_accessor)>(
           type, num_rows, left_accessor, right_accessor, check_overflow, both_valid, stream, mr);
       }
@@ -291,11 +293,11 @@ struct dispatch_multiply {
         *right_cv, stream, cudf::get_current_device_resource_ref());
       bool const both_valid = left_scalar->is_valid() && !right_cv->has_nulls();
       if (right_cv->has_nulls()) {
-        auto const right_accessor = cudf::detail::make_pair_iterator<T, true>(*right_cdv);
+        auto const right_accessor = right_cdv->pair_begin<T, true>();
         return multiply_impl<T, decltype(left_accessor), decltype(right_accessor)>(
           type, num_rows, left_accessor, right_accessor, check_overflow, false, stream, mr);
       } else {
-        auto const right_accessor = cudf::detail::make_pair_iterator<T, false>(*right_cdv);
+        auto const right_accessor = right_cdv->pair_begin<T, false>();
         return multiply_impl<T, decltype(left_accessor), decltype(right_accessor)>(
           type, num_rows, left_accessor, right_accessor, check_overflow, both_valid, stream, mr);
       }
@@ -304,7 +306,8 @@ struct dispatch_multiply {
     }
   }
 
-  template <typename T, CUDF_ENABLE_IF(!is_basic_spark_numeric<T>())>
+  template <typename T>
+    requires(!is_basic_spark_numeric<T>())
   std::unique_ptr<cudf::column> operator()(cudf::data_type type,
                                            cudf::size_type num_rows,
                                            bool check_overflow,
