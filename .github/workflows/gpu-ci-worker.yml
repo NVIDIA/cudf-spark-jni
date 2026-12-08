@@ -225,6 +225,7 @@ jobs:
         id: tests
         env:
           JNI_IMAGE: ${{ steps.toolchain.outputs.image }}
+          CCACHE_STATSLOG: ${{ env.JNI_MODE == 'test' && format('/home/ci/pr-native-{0}-{1}.log', github.run_id, github.run_attempt) || '' }}
           # Read-only job token, scoped to this guarded worker step, never a PAT.
           GITHUB_DOWNLOAD_TOKEN: ${{ github.token }}
         run: bash .github/scripts/gpu-ci/run.sh
@@ -268,10 +269,41 @@ jobs:
         with:
           path: ${{ runner.temp }}/jni-home/.m2/repository
           key: ${{ steps.maven-cache.outputs.cache-primary-key }}
+      - name: Check for new PR native work
+        id: pr-progress
+        shell: bash
+        if: >-
+          !cancelled() && env.JNI_MODE == 'test' && steps.tests.outputs.publish-safe == 'true' &&
+          steps.native-cache.outputs.cache-primary-key != '' && steps.native-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          log="$RUNNER_TEMP/jni-home/pr-native-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.log"
+          if [[ ! -s "$log" ]]; then
+            echo 'Skipping PR native cache: no compiler events were recorded.'
+            exit 0
+          fi
+          # ccache writes one record per compiler invocation. Ignore CMake probes,
+          # hits, and compiler failures even when other objects exist in the build tree.
+          if awk '
+            /^# / {
+              native = /(^# |\/)(thirdparty\/cudf\/(cpp|java\/src\/main\/native)|src\/main\/cpp|\.cache\/cpm)\// && !/\/CMakeFiles\//
+              miss = wrote = 0
+            }
+            $0 == "cache_miss" { miss = 1 }
+            $0 == "local_storage_write" { wrote = 1 }
+            native && miss && wrote { found = 1; exit }
+            END { exit !found }
+          ' "$log"; then
+            echo 'save=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'Skipping PR native cache: no new native compilation was cached.'
+          fi
       - name: Save native compilation and dependency sources
         if: >-
           !cancelled() && steps.tests.outputs.publish-safe == 'true' &&
-          steps.native-cache.outputs.cache-primary-key != '' && steps.native-cache.outputs.cache-hit != 'true'
+          steps.native-cache.outputs.cache-primary-key != '' && steps.native-cache.outputs.cache-hit != 'true' &&
+          ((env.JNI_MODE == 'cache' && steps.tests.outcome == 'success') || steps.pr-progress.outputs.save == 'true')
         uses: actions/cache/save@v6.1.0
         continue-on-error: true
         timeout-minutes: 5

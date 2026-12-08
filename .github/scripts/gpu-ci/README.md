@@ -45,8 +45,10 @@ They save in main's cache scope so copied PR branches can access them. Native
 caches are separated by release line, CUDA family, architecture and image recipe.
 Within that family a PR first restores its own cache for the exact `thirdparty/cudf`
 commit, then a trusted baseline for that commit, then the newest trusted baseline.
-An upmerge that changes cuDF skips PR caches built for the old commit. Backport
-the workflow and helpers to enable release warmups.
+PRs save new native compilation even if a later build or test fails. Cache hits
+and CMake configure probes alone do not trigger an upload. A trusted warmer saves
+its native baseline only after a successful build. Backport the workflow and
+helpers to enable release warmups.
 
 ## Downloads And Diagnostics
 
