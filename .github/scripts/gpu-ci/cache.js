@@ -9,7 +9,7 @@ async function alreadyPrepared({github, context, core, source, pomHash, selected
   catalog, selectSuites, deadline}) {
   const ref = 'refs/heads/main';
   const arch = selected.platform === 'linux/amd64' ? 'X64' : 'ARM64';
-  const nativePrefix = `jni-native-v2-Linux-${arch}-${selected['release-line']}-${family}-${selected.version}-`;
+  const nativePrefix = `jni-native-v3-Linux-${arch}-${selected['release-line']}-${family}-${selected.version}-baseline-`;
   const mavenPrefix = `jni-maven-Linux-${arch}-${pomHash}-`;
   const present = (entry, key) => entry.ref === ref && entry.size_in_bytes > 0 && entry.key === key;
   const read = (method, params) => {
@@ -27,7 +27,8 @@ async function alreadyPrepared({github, context, core, source, pomHash, selected
     const entry = native.actions_caches.find(cache =>
       cache.ref === ref && cache.key.startsWith(nativePrefix));
     if (!entry || !present(entry, entry.key)) return false;
-    const match = /^([a-f0-9]{40})-([1-9][0-9]*)-([1-9][0-9]*)$/.exec(
+    // The native key starts with the cuDF gitlink; Maven pairs on JNI source, run and attempt.
+    const match = /^[a-f0-9]{40}-([a-f0-9]{40})-([1-9][0-9]*)-([1-9][0-9]*)$/.exec(
       entry.key.slice(nativePrefix.length));
     if (!match) return false;
     const [, baseline, runId, attempt] = match;
