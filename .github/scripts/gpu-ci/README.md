@@ -43,10 +43,11 @@ are rebuilt. Warming never gates PR tests.
 Release warmups build the release's exact source and toolchain, not main's source.
 They save in main's cache scope so copied PR branches can access them. Native
 caches are separated by release line, CUDA family, architecture and image recipe.
-Within that family a PR first restores its own cache for the exact `thirdparty/cudf`
-commit, then a trusted baseline for that commit, then the newest trusted baseline.
-An upmerge that changes cuDF skips PR caches built for the old commit. Backport
-the workflow and helpers to enable release warmups.
+Within that family a PR prefers the trusted baseline for its exact `thirdparty/cudf`
+commit. If missing, it tries its own cache for that commit, then the newest trusted
+baseline. A PR does not re-upload a matching baseline. Without one, it can save
+partial progress after libcudf produces objects and ccache gains new results.
+Backport the workflow and helpers to enable release warmups.
 
 ## Downloads And Diagnostics
 

@@ -204,23 +204,52 @@ jobs:
             fi
             echo "baseline=$baseline-"
           } >> "$GITHUB_OUTPUT"
-      - name: Restore native compilation and dependency sources
-        id: native-cache
+      # Actions exhausts a branch's restore keys before trying main. Look up the
+      # exact baseline separately so a partial PR archive cannot hide a later warmup.
+      - name: Restore trusted native baseline for this cuDF commit
+        id: pinned-baseline
+        if: env.JNI_MODE == 'test'
         uses: actions/cache/restore@v6.1.0
         continue-on-error: true
         timeout-minutes: 5
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: '2'
         with:
-          path: |
+          path: &native-cache-paths |
             ${{ runner.temp }}/jni-home/.ccache
             ${{ runner.temp }}/jni-home/.cache/cpm
+          key: ${{ steps.native-keys.outputs.baseline-pin }}${{ inputs.source-sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ${{ steps.native-keys.outputs.baseline-pin }}
+      - name: Restore native compilation and dependency sources
+        id: native-cache
+        if: steps.pinned-baseline.outputs.cache-matched-key == ''
+        uses: actions/cache/restore@v6.1.0
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '2'
+        with:
+          path: *native-cache-paths
           key: ${{ steps.native-keys.outputs.primary }}-${{ inputs.source-sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ${{ steps.native-keys.outputs.primary }}-
             ${{ steps.native-keys.outputs.baseline-pin }}
             ${{ steps.native-keys.outputs.baseline }}
             ${{ steps.native-keys.outputs.legacy }}
+      - name: Record restored compiler results
+        id: restored-results
+        shell: bash
+        if: >-
+          env.JNI_MODE == 'test' && steps.native-cache.outputs.cache-primary-key != '' &&
+          !startsWith(steps.native-cache.outputs.cache-matched-key, steps.native-keys.outputs.baseline-pin)
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          LC_ALL: C
+        run: |
+          cache="$RUNNER_TEMP/jni-home/.ccache"
+          mkdir -p "$cache"
+          find "$cache" -type f -name '*R' -print | sort > "$RUNNER_TEMP/jni-restored-results"
       - name: Run JNI workload
         id: tests
         env:
@@ -252,7 +281,7 @@ jobs:
           IMAGE_ID: ${{ steps.toolchain.outputs.image }}
           IMAGE_RECIPE: ${{ steps.image.outputs.recipe }}
           MAVEN_CACHE_KEY: ${{ steps.maven-cache.outputs.cache-matched-key }}
-          NATIVE_CACHE_KEY: ${{ steps.native-cache.outputs.cache-matched-key }}
+          NATIVE_CACHE_KEY: ${{ steps.pinned-baseline.outputs.cache-matched-key || steps.native-cache.outputs.cache-matched-key }}
           EVIDENCE_URL: ${{ steps.evidence.outputs.artifact-url }}
         working-directory: target/gha-evidence
         run: python3 "$GITHUB_WORKSPACE/.github/scripts/gpu-ci/report.py"
@@ -268,15 +297,40 @@ jobs:
         with:
           path: ${{ runner.temp }}/jni-home/.m2/repository
           key: ${{ steps.maven-cache.outputs.cache-primary-key }}
+      - name: Check for new PR native work
+        id: pr-progress
+        shell: bash
+        if: >-
+          !cancelled() && steps.tests.outputs.publish-safe == 'true' &&
+          steps.restored-results.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          LC_ALL: C
+        run: |
+          # Configure probes can populate ccache before the first libcudf object.
+          objects=target/libcudf/cmake-build/CMakeFiles/cudf.dir
+          if [[ ! -d "$objects" || -z "$(find "$objects" -type f -name '*.o' -print -quit)" ]]; then
+            echo 'Skipping PR native cache: no libcudf object was built.'
+            exit 0
+          fi
+          # ccache 4 result entries end in R. Hits touch timestamps, so compare
+          # names, not mtimes, total bytes, or counters inherited from the seed.
+          find "$RUNNER_TEMP/jni-home/.ccache" -type f -name '*R' -print | sort > "$RUNNER_TEMP/jni-current-results"
+          comm -13 "$RUNNER_TEMP/jni-restored-results" "$RUNNER_TEMP/jni-current-results" > "$RUNNER_TEMP/jni-new-results"
+          if [[ -s "$RUNNER_TEMP/jni-new-results" ]]; then
+            echo 'save=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'Skipping PR native cache: no new compiler results.'
+          fi
       - name: Save native compilation and dependency sources
         if: >-
           !cancelled() && steps.tests.outputs.publish-safe == 'true' &&
-          steps.native-cache.outputs.cache-primary-key != '' && steps.native-cache.outputs.cache-hit != 'true'
+          steps.native-cache.outputs.cache-primary-key != '' && steps.native-cache.outputs.cache-hit != 'true' &&
+          ((env.JNI_MODE == 'cache' && steps.tests.outcome == 'success') || steps.pr-progress.outputs.save == 'true')
         uses: actions/cache/save@v6.1.0
         continue-on-error: true
         timeout-minutes: 5
         with:
-          path: |
-            ${{ runner.temp }}/jni-home/.ccache
-            ${{ runner.temp }}/jni-home/.cache/cpm
+          path: *native-cache-paths
           key: ${{ steps.native-cache.outputs.cache-primary-key }}
