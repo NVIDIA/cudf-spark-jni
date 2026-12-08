@@ -169,6 +169,15 @@ timeout -k 30s "${remaining}s" docker run --rm --init "${gpu_args[@]}" \
     timeout -k 5s 10s nvcc --version || :
     timeout -k 5s 10s java -version || :
 
+    # Temporary PR validation: exercise the real compiler and native upload steps.
+    if [[ "$JNI_MODE" == test ]]; then
+      printf "intentional native cache validation\n" > target/gha-phase.txt
+      cmake -S .github/scripts/gpu-ci/cache-validation -B target/cache-validation -DFAIL_AT=configure
+      cmake --build target/cache-validation --parallel 1
+      echo "Cache validation unexpectedly finished without the intended failure." >&2
+      exit 90
+    fi
+
     printf "Maven plugin warm-up\n" > target/gha-phase.txt || :
     echo "=== Warm Maven plugins ==="
     timeout -k 10s 5m ${sclCMD} "mvn -B -s $MVN_SETTINGS -Dmaven.wagon.http.retryHandler.count=3 \
