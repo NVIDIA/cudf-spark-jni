@@ -21,9 +21,11 @@
 
 #include <cudf/column/column_factories.hpp>
 #include <cudf/column/column_view.hpp>
+#include <cudf/detail/utilities/cuda.hpp>
 #include <cudf/detail/utilities/cuda_memcpy.hpp>
 #include <cudf/detail/utilities/host_vector.hpp>
 #include <cudf/detail/utilities/vector_factories.hpp>
+#include <cudf/logger.hpp>
 #include <cudf/utilities/error.hpp>
 #include <cudf/utilities/span.hpp>
 
@@ -34,6 +36,7 @@
 
 #include <cuda/buffer>
 #include <cuda/stream>
+#include <cuda_runtime_api.h>
 #include <thrust/fill.h>
 #include <thrust/iterator/counting_iterator.h>
 #include <thrust/iterator/transform_iterator.h>
@@ -42,6 +45,7 @@
 #include <thrust/transform.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -51,10 +55,57 @@
 #include <source_location>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace spark_rapids_jni::protobuf::detail {
+
+struct host_to_device_copy {
+  void* dst;
+  void const* src;
+  std::size_t bytes;
+};
+
+template <typename T>
+inline host_to_device_copy make_host_to_device_copy(
+  rmm::device_uvector<T>& dst, std::type_identity_t<cudf::host_span<T const>> src)
+{
+  CUDF_EXPECTS(dst.size() == src.size(), "Mismatched sizes in host-to-device copy");
+  return {dst.data(), src.data(), src.size_bytes()};
+}
+
+template <std::size_t N>
+inline void copy_host_to_device_sync(std::array<host_to_device_copy, N> const& copies,
+                                     cuda::stream_ref stream)
+{
+  std::array<void*, N> dsts{};
+  std::array<void const*, N> srcs{};
+  std::array<std::size_t, N> sizes{};
+  std::size_t count = 0;
+  for (auto const& copy : copies) {
+    if (copy.bytes != 0) {
+      dsts[count]  = copy.dst;
+      srcs[count]  = copy.src;
+      sizes[count] = copy.bytes;
+      ++count;
+    }
+  }
+  if (count == 0) { return; }
+  try {
+    CUDF_CUDA_TRY(
+      cudf::detail::memcpy_batch_async(dsts.data(), srcs.data(), sizes.data(), count, stream));
+  } catch (...) {
+    // Drain any copies already queued before unwinding frees their host sources.
+    if (auto const status = cudaStreamSynchronize(stream.get()); status != cudaSuccess) {
+      cudaGetLastError();
+      CUDF_LOG_ERROR("Failed to wait for copies after a copy error: %s",
+                     cudaGetErrorString(status));
+    }
+    throw;
+  }
+  cudf::detail::sync_stream(stream);
+}
 
 struct enum_string_lookup_tables {
   rmm::device_uvector<int32_t> d_valid_enums;
@@ -104,18 +155,27 @@ class protobuf_schema {
   std::vector<std::vector<int>> children_by_parent_;
 };
 
-// Keep pinned staging alive alongside its device copy until queued H2D work completes.
 struct field_descriptor_bundle {
-  cudf::detail::host_vector<field_descriptor> host;
   rmm::device_uvector<field_descriptor> device;
   rmm::device_uvector<int32_t> enum_values;
+  rmm::device_uvector<int> field_number_lookup;
+
+  lookup_view<field_descriptor> view() const
+  {
+    auto const lookup_size = static_cast<int>(field_number_lookup.size());
+    return {device.data(),
+            static_cast<int>(device.size()),
+            lookup_size > 0 ? field_number_lookup.data() : nullptr,
+            lookup_size};
+  }
 };
 
 field_descriptor_bundle make_field_descriptors(std::vector<int> const& field_indices,
                                                protobuf_schema const& schema,
                                                cuda::stream_ref stream,
                                                rmm::device_async_resource_ref mr,
-                                               std::span<int const> output_indices = {});
+                                               std::span<int const> output_indices = {},
+                                               bool build_lookup                   = false);
 
 // ============================================================================
 // Nested decode view bundles
@@ -181,7 +241,7 @@ struct repeated_field_work {
 
 struct repeated_field_work_bundle {
   std::vector<std::optional<repeated_field_work>> fields;
-  cudf::detail::host_vector<field_occurrence_scan_desc> scan_descriptors;
+  std::vector<field_occurrence_scan_desc> scan_descriptors;
 };
 
 struct extract_strided_count {
@@ -296,9 +356,8 @@ inline repeated_field_work_bundle make_repeated_field_work_bundle(
   rmm::device_async_resource_ref scratch_mr)
 {
   auto const num_fields = static_cast<int>(schema_indices.size());
-  repeated_field_work_bundle result{
-    std::vector<std::optional<repeated_field_work>>(num_fields),
-    cudf::detail::make_pinned_vector_async<field_occurrence_scan_desc>(0, stream)};
+  repeated_field_work_bundle result{std::vector<std::optional<repeated_field_work>>(num_fields),
+                                    {}};
   result.scan_descriptors.reserve(std::ranges::size(field_positions));
 
   std::vector<int> positions;
@@ -380,21 +439,16 @@ inline repeated_field_work_bundle make_repeated_field_work_bundle(
  * @return Empty vector if there are no entries or the max field number exceeds the threshold.
  */
 template <typename FieldNumberFn>
-inline cudf::detail::host_vector<int> build_lookup_table(FieldNumberFn get_field_number,
-                                                         int num_entries,
-                                                         cuda::stream_ref stream)
+inline std::vector<int> build_lookup_table(FieldNumberFn get_field_number, int num_entries)
 {
-  if (num_entries == 0) { return cudf::detail::make_pinned_vector_async<int>(0, stream); }
+  if (num_entries == 0) { return {}; }
 
   int max_fn = 0;
   for (int i = 0; i < num_entries; i++) {
     max_fn = std::max(max_fn, get_field_number(i));
   }
-  if (max_fn > FIELD_LOOKUP_TABLE_MAX) {
-    return cudf::detail::make_pinned_vector_async<int>(0, stream);
-  }
-  auto table = cudf::detail::make_pinned_vector_async<int>(max_fn + 1, stream);
-  std::fill(table.begin(), table.end(), -1);
+  if (max_fn > FIELD_LOOKUP_TABLE_MAX) { return {}; }
+  std::vector<int> table(static_cast<size_t>(max_fn) + 1, -1);
   for (int i = 0; i < num_entries; i++) {
     table[get_field_number(i)] = i;
   }
@@ -402,11 +456,9 @@ inline cudf::detail::host_vector<int> build_lookup_table(FieldNumberFn get_field
 }
 
 template <typename FieldDesc>
-inline cudf::detail::host_vector<int> build_field_lookup_table(FieldDesc const* descs,
-                                                               int num_fields,
-                                                               cuda::stream_ref stream)
+inline std::vector<int> build_field_lookup_table(FieldDesc const* descs, int num_fields)
 {
-  return build_lookup_table([&](int i) { return descs[i].field_number; }, num_fields, stream);
+  return build_lookup_table([&](int i) { return descs[i].field_number; }, num_fields);
 }
 
 struct field_occurrence_scan_bundle {
@@ -424,30 +476,31 @@ struct field_occurrence_scan_bundle {
 };
 
 inline field_occurrence_scan_bundle make_field_occurrence_scan_bundle(
-  cudf::detail::host_vector<field_occurrence_scan_desc> const& host_descriptors,
+  cudf::host_span<field_occurrence_scan_desc const> host_descriptors,
   cuda::stream_ref stream,
   rmm::device_async_resource_ref mr)
 {
-  auto descriptors = cudf::detail::make_device_uvector_async(host_descriptors, stream, mr);
-  // Stream-ordered pinned deallocation keeps this staging safe without a local sync.
-  auto host_lookup = build_field_lookup_table(
-    host_descriptors.data(), static_cast<int>(host_descriptors.size()), stream);
-  auto lookup = cudf::detail::make_device_uvector_async(host_lookup, stream, mr);
+  auto const host_lookup =
+    build_field_lookup_table(host_descriptors.data(), static_cast<int>(host_descriptors.size()));
+  rmm::device_uvector<field_occurrence_scan_desc> descriptors(host_descriptors.size(), stream, mr);
+  rmm::device_uvector<int> lookup(host_lookup.size(), stream, mr);
+  copy_host_to_device_sync(std::array{make_host_to_device_copy(descriptors, host_descriptors),
+                                      make_host_to_device_copy(lookup, host_lookup)},
+                           stream);
   return {std::move(descriptors), std::move(lookup)};
 }
 
 template <typename LaunchFn>
 inline void launch_occurrence_scan_batches(
-  cudf::detail::host_vector<field_occurrence_scan_desc> const& descriptors,
+  cudf::host_span<field_occurrence_scan_desc const> descriptors,
   cuda::stream_ref stream,
   rmm::device_async_resource_ref scratch_mr,
   LaunchFn launch)
 {
   for (size_t first = 0; first < descriptors.size(); first += MAX_REPEATED_FIELDS_PER_KERNEL) {
     auto const count = std::min<size_t>(MAX_REPEATED_FIELDS_PER_KERNEL, descriptors.size() - first);
-    auto batch = cudf::detail::make_pinned_vector_async<field_occurrence_scan_desc>(count, stream);
-    std::copy_n(descriptors.begin() + first, count, batch.begin());
-    auto bundle = make_field_occurrence_scan_bundle(batch, stream, scratch_mr);
+    auto bundle =
+      make_field_occurrence_scan_bundle(descriptors.subspan(first, count), stream, scratch_mr);
     launch(bundle.view());
   }
 }

@@ -514,11 +514,7 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
     }
 
     auto field_descs = make_field_descriptors(
-      count_field_indices, schema_context, stream, scratch_mr, output_indices);
-    auto h_field_lookup = build_field_lookup_table(
-      field_descs.host.data(), static_cast<int>(field_descs.host.size()), stream);
-    auto d_field_lookup =
-      cudf::detail::make_device_uvector_async(h_field_lookup, stream, scratch_mr);
+      count_field_indices, schema_context, stream, scratch_mr, output_indices, true);
 
     launch_count_repeated_fields(
       *d_in,
@@ -527,10 +523,7 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
         .repeated_info           = {.data = d_repeated_info.data(), .stride = num_repeated},
         .singular_message_info   = {.data = d_nested_occurrence_info.data(), .stride = num_nested},
         .multiple_message_fields = d_multiple_nested_fields.data(),
-        .lookup                  = {.data        = field_descs.device.data(),
-                                    .size        = static_cast<int>(field_descs.host.size()),
-                                    .direct      = h_field_lookup.empty() ? nullptr : d_field_lookup.data(),
-                                    .direct_size = static_cast<int>(h_field_lookup.size())}},
+        .lookup                  = field_descs.view()},
       d_error.data(),
       d_deferred_enum_error.data(),
       d_row_force_null.data(),
@@ -574,14 +567,10 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
   // Process scalar fields using scan + extract infrastructure
   if (run_field_scan) {
     auto field_descs =
-      make_field_descriptors(scalar_field_indices, schema_context, stream, scratch_mr);
+      make_field_descriptors(scalar_field_indices, schema_context, stream, scratch_mr, {}, true);
 
     rmm::device_uvector<field_location> d_locations(
       static_cast<size_t>(num_rows) * num_scalar, stream, scratch_mr);
-
-    auto h_field_lookup = build_field_lookup_table(field_descs.host.data(), num_scalar, stream);
-    auto d_field_lookup =
-      cudf::detail::make_device_uvector_async(h_field_lookup, stream, scratch_mr);
 
     launch_scan_all_fields(
       *d_in,
@@ -589,10 +578,7 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
                       .repeated_info           = {.data = nullptr, .stride = 0},
                       .singular_message_info   = {.data = nullptr, .stride = 0},
                       .multiple_message_fields = nullptr,
-                      .lookup                  = {.data   = field_descs.device.data(),
-                                                  .size   = num_scalar,
-                                                  .direct = h_field_lookup.empty() ? nullptr : d_field_lookup.data(),
-                                                  .direct_size = static_cast<int>(h_field_lookup.size())}},
+                      .lookup                  = field_descs.view()},
       d_error.data(),
       d_deferred_enum_error.data(),
       d_row_force_null.data(),
@@ -647,7 +633,7 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
         std::vector<rmm::device_uvector<bool>> valid;
         outputs.reserve(nf);
         valid.reserve(nf);
-        auto h_descs = cudf::detail::make_pinned_vector_async<batched_scalar_desc<T>>(nf, stream);
+        std::vector<batched_scalar_desc<T>> h_descs(nf);
 
         for (int j = 0; j < nf; j++) {
           int const location_idx = indices[j];
@@ -662,7 +648,9 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
         }
 
         if (num_rows > 0) {
-          auto d_descs = cudf::detail::make_device_uvector_async(h_descs, stream, scratch_mr);
+          // Finish uploading descriptors before make_null_mask_from_valid can throw on OOM
+          // and unwind h_descs while the queued copy and kernel are still pending.
+          auto d_descs = cudf::detail::make_device_uvector(h_descs, stream, scratch_mr);
           dim3 grid((num_rows + threads - 1u) / threads, nf);
           auto const batch_input = batched_scalar_input_view<T>{
             input, d_locations.data(), num_scalar, d_descs.data(), nf, d_error.data()};
