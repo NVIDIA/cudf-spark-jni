@@ -54,7 +54,7 @@
 #include <utility>
 #include <vector>
 
-namespace spark_rapids_jni::protobuf::detail {
+namespace cudf_spark_jni::protobuf::detail {
 
 struct enum_string_lookup_tables {
   rmm::device_uvector<int32_t> d_valid_enums;
@@ -127,7 +127,7 @@ inline rmm::device_buffer make_zeroed_atomic_flag_buffer(std::size_t num_rows,
 {
   static_assert(sizeof(bool) == 1);
   // Subword atomics access the containing 32-bit word, including the allocation tail.
-  auto const padded_size = spark_rapids_jni::util::round_up_safe(num_rows, sizeof(uint32_t));
+  auto const padded_size = cudf_spark_jni::util::round_up_safe(num_rows, sizeof(uint32_t));
   rmm::device_buffer flags(padded_size, alignof(uint32_t), stream, mr);
   if (padded_size != 0) {
     CUDF_CUDA_TRY(cudaMemsetAsync(flags.data(), 0, padded_size, stream.get()));
@@ -655,4 +655,4 @@ std::unique_ptr<cudf::column> build_repeated_struct_column(
   cuda::stream_ref stream,
   rmm::device_async_resource_ref mr);
 
-}  // namespace spark_rapids_jni::protobuf::detail
+}  // namespace cudf_spark_jni::protobuf::detail

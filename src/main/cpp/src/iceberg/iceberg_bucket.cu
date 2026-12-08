@@ -42,7 +42,7 @@
 
 #include <cstdint>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 
@@ -477,4 +477,4 @@ std::unique_ptr<cudf::column> compute_bucket(cudf::column_view const& input,
   return compute_bucket_impl(input, num_buckets, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

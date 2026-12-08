@@ -30,8 +30,8 @@ JNIEXPORT jboolean JNICALL Java_com_nvidia_spark_rapids_jni_MapUtils_isValidMap(
   {
     cudf::jni::auto_set_device(env);
     auto const& input = *std::bit_cast<cudf::column_view const*>(input_handle);
-    return spark_rapids_jni::is_valid_map(input, static_cast<bool>(throw_on_null_key)) ? JNI_TRUE
-                                                                                       : JNI_FALSE;
+    return cudf_spark_jni::is_valid_map(input, static_cast<bool>(throw_on_null_key)) ? JNI_TRUE
+                                                                                     : JNI_FALSE;
   }
   JNI_CATCH(env, JNI_FALSE);
 }
@@ -45,7 +45,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_MapUtils_mapFromEntries
     cudf::jni::auto_set_device(env);
     auto const& input = *std::bit_cast<cudf::column_view const*>(input_handle);
     return cudf::jni::release_as_jlong(
-      spark_rapids_jni::map_from_entries(input, static_cast<bool>(throw_on_null_key)));
+      cudf_spark_jni::map_from_entries(input, static_cast<bool>(throw_on_null_key)));
   }
   JNI_CATCH(env, 0);
 }

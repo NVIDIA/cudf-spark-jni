@@ -25,7 +25,7 @@
 
 #include <memory>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 /**
  * @brief Calculates the difference in years between the epoch year (1970) and the
@@ -87,4 +87,4 @@ std::unique_ptr<cudf::column> hours_from_epoch(
   cuda::stream_ref stream           = cudf::get_default_stream(),
   rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

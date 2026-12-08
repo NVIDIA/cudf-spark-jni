@@ -28,7 +28,7 @@
 #include <tuple>
 #include <vector>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 namespace gjo_scenarios {
 
 using instruction_t = path_instruction_type;
@@ -430,4 +430,4 @@ inline std::vector<nested_prefix_entry> const& nested_table_33()
 }
 
 }  // namespace gjo_scenarios
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

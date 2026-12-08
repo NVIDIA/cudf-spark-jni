@@ -42,10 +42,9 @@ TYPED_TEST(DecimalToStringTests, Simple)
   using RepType    = device_storage_type_t<decimalXX>;
   using fp_wrapper = test::fixed_point_column_wrapper<RepType>;
 
-  auto const scale = scale_type{0};
-  auto const input = fp_wrapper{{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, scale};
-  auto const result =
-    spark_rapids_jni::decimal_to_non_ansi_string(input, cudf::get_default_stream());
+  auto const scale  = scale_type{0};
+  auto const input  = fp_wrapper{{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, scale};
+  auto const result = cudf_spark_jni::decimal_to_non_ansi_string(input, cudf::get_default_stream());
   auto const expected =
     test::strings_column_wrapper{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"};
 
@@ -63,7 +62,7 @@ TYPED_TEST(DecimalToStringTests, ScientificEdge)
     auto const scale = scale_type{-6};
     auto const input = fp_wrapper{{0, 100000000}, scale};
     auto const result =
-      spark_rapids_jni::decimal_to_non_ansi_string(input, cudf::get_default_stream());
+      cudf_spark_jni::decimal_to_non_ansi_string(input, cudf::get_default_stream());
     auto const expected = test::strings_column_wrapper{"0.000000", "100.000000"};
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, result->view());
   }
@@ -71,7 +70,7 @@ TYPED_TEST(DecimalToStringTests, ScientificEdge)
     auto const scale = scale_type{-7};
     auto const input = fp_wrapper{{0, 100000000}, scale};
     auto const result =
-      spark_rapids_jni::decimal_to_non_ansi_string(input, cudf::get_default_stream());
+      cudf_spark_jni::decimal_to_non_ansi_string(input, cudf::get_default_stream());
     auto const expected = test::strings_column_wrapper{"0E-7", "10.0000000"};
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, result->view());
   }
@@ -79,7 +78,7 @@ TYPED_TEST(DecimalToStringTests, ScientificEdge)
     auto const scale = scale_type{-8};
     auto const input = fp_wrapper{{0, 1000000000}, scale};
     auto const result =
-      spark_rapids_jni::decimal_to_non_ansi_string(input, cudf::get_default_stream());
+      cudf_spark_jni::decimal_to_non_ansi_string(input, cudf::get_default_stream());
     auto const expected = test::strings_column_wrapper{"0E-8", "10.00000000"};
 
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, result->view());
@@ -97,7 +96,7 @@ TYPED_TEST(DecimalToStringTests, javaToString)
     auto const scale = scale_type{0};
     auto const input = fp_wrapper{{123, -123}, scale};
     auto const result =
-      spark_rapids_jni::decimal_to_non_ansi_string(input, cudf::get_default_stream());
+      cudf_spark_jni::decimal_to_non_ansi_string(input, cudf::get_default_stream());
     auto const expected = test::strings_column_wrapper{"123", "-123"};
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, result->view());
   }
@@ -105,7 +104,7 @@ TYPED_TEST(DecimalToStringTests, javaToString)
     auto const scale = scale_type{1};
     auto const input = fp_wrapper{{123}, scale};
     auto const result =
-      spark_rapids_jni::decimal_to_non_ansi_string(input, cudf::get_default_stream());
+      cudf_spark_jni::decimal_to_non_ansi_string(input, cudf::get_default_stream());
     auto const expected = test::strings_column_wrapper{"1.23E+3"};
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, result->view());
   }
@@ -113,7 +112,7 @@ TYPED_TEST(DecimalToStringTests, javaToString)
     auto const scale = scale_type{3};
     auto const input = fp_wrapper{{123}, scale};
     auto const result =
-      spark_rapids_jni::decimal_to_non_ansi_string(input, cudf::get_default_stream());
+      cudf_spark_jni::decimal_to_non_ansi_string(input, cudf::get_default_stream());
     auto const expected = test::strings_column_wrapper{"1.23E+5"};
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, result->view());
   }
@@ -121,7 +120,7 @@ TYPED_TEST(DecimalToStringTests, javaToString)
     auto const scale = scale_type{-1};
     auto const input = fp_wrapper{{123}, scale};
     auto const result =
-      spark_rapids_jni::decimal_to_non_ansi_string(input, cudf::get_default_stream());
+      cudf_spark_jni::decimal_to_non_ansi_string(input, cudf::get_default_stream());
     auto const expected = test::strings_column_wrapper{"12.3"};
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, result->view());
   }
@@ -129,7 +128,7 @@ TYPED_TEST(DecimalToStringTests, javaToString)
     auto const scale = scale_type{-5};
     auto const input = fp_wrapper{{123}, scale};
     auto const result =
-      spark_rapids_jni::decimal_to_non_ansi_string(input, cudf::get_default_stream());
+      cudf_spark_jni::decimal_to_non_ansi_string(input, cudf::get_default_stream());
     auto const expected = test::strings_column_wrapper{"0.00123"};
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, result->view());
   }
@@ -137,7 +136,7 @@ TYPED_TEST(DecimalToStringTests, javaToString)
     auto const scale = scale_type{-10};
     auto const input = fp_wrapper{{123}, scale};
     auto const result =
-      spark_rapids_jni::decimal_to_non_ansi_string(input, cudf::get_default_stream());
+      cudf_spark_jni::decimal_to_non_ansi_string(input, cudf::get_default_stream());
     auto const expected = test::strings_column_wrapper{"1.23E-8"};
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, result->view());
   }
@@ -145,7 +144,7 @@ TYPED_TEST(DecimalToStringTests, javaToString)
     auto const scale = scale_type{-12};
     auto const input = fp_wrapper{{-123}, scale};
     auto const result =
-      spark_rapids_jni::decimal_to_non_ansi_string(input, cudf::get_default_stream());
+      cudf_spark_jni::decimal_to_non_ansi_string(input, cudf::get_default_stream());
     auto const expected = test::strings_column_wrapper{"-1.23E-10"};
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, result->view());
   }
@@ -153,7 +152,7 @@ TYPED_TEST(DecimalToStringTests, javaToString)
     auto const scale = scale_type{-8};
     auto const input = fp_wrapper{{507688528}, scale};
     auto const result =
-      spark_rapids_jni::decimal_to_non_ansi_string(input, cudf::get_default_stream());
+      cudf_spark_jni::decimal_to_non_ansi_string(input, cudf::get_default_stream());
     auto const expected = test::strings_column_wrapper{"5.07688528"};
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, result->view());
   }

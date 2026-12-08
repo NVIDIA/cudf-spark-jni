@@ -35,7 +35,7 @@ Java_com_nvidia_spark_rapids_jni_kudo_KudoGpuSerializer_splitAndSerializeToDevic
     cudf::jni::native_jintArray const n_splits(env, j_splits);
     std::vector<cudf::size_type> splits = n_splits.to_vector<int>();
 
-    auto [split_result, split_meta] = spark_rapids_jni::shuffle_split(
+    auto [split_result, split_meta] = cudf_spark_jni::shuffle_split(
       *table, splits, cudf::get_default_stream(), cudf::get_current_device_resource_ref());
 
     // The following code is ugly. We need to return two device buffers to java, but
@@ -95,7 +95,7 @@ Java_com_nvidia_spark_rapids_jni_kudo_KudoGpuSerializer_assembleFromDeviceRawNat
     cudf::jni::native_jintArray nti(env, flat_type_ids);
     cudf::jni::native_jintArray ns(env, flat_scale);
 
-    spark_rapids_jni::shuffle_split_metadata meta;
+    cudf_spark_jni::shuffle_split_metadata meta;
     meta.col_info.reserve(nnc.size());
 
     for (int i = 0; i < nnc.size(); ++i) {
@@ -103,7 +103,7 @@ Java_com_nvidia_spark_rapids_jni_kudo_KudoGpuSerializer_assembleFromDeviceRawNat
       auto scale        = ns[i];
       auto num_children = static_cast<cudf::size_type>(nnc[i]);
       cudf::size_type param =
-        spark_rapids_jni::is_fixed_point(cudf::data_type{tid, scale}) ? scale : num_children;
+        cudf_spark_jni::is_fixed_point(cudf::data_type{tid, scale}) ? scale : num_children;
       meta.col_info.emplace_back(tid, param);
     }
 

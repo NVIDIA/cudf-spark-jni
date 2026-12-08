@@ -36,7 +36,7 @@
 
 #include <memory>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 namespace detail {
 namespace {
 
@@ -125,4 +125,4 @@ std::unique_ptr<cudf::column> reverse_strings(cudf::strings_column_view const& i
   return detail::reverse_strings(input, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

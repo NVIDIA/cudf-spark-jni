@@ -63,7 +63,7 @@
 // strict widths, signed/extended years and date output, without expression whitespace rules.
 // The JSON read path has different format and whitespace rules;
 // this parser is not a drop-in replacement for it.
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 
@@ -871,4 +871,4 @@ std::unique_ptr<cudf::column> parse_timestamp_strings_with_format_checked(
     input, format, format_dialect::corrected_expression, true, options, timezone, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

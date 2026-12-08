@@ -29,7 +29,7 @@
 #include <cuda/std/concepts>
 #include <cuda/stream>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace detail {
 namespace {
@@ -141,4 +141,4 @@ std::unique_ptr<cudf::column> float_to_string(cudf::column_view const& floats,
   return detail::float_to_string(floats, json_string, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

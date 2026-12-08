@@ -45,7 +45,7 @@
 
 using namespace cudf;
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace detail {
 
@@ -1023,4 +1023,4 @@ std::unique_ptr<column> string_to_decimal(int32_t precision,
                          mr.get_output_mr());
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

@@ -48,7 +48,6 @@ TEST_F(SubstringIndexTests, ScalarDelimiter)
   auto exp_results = test::strings_column_wrapper(
     {"www.yahoo.com", "www.apache.", "tennis..", "nvidia..", "google..", "microsoft.."});
 
-  auto results =
-    spark_rapids_jni::substring_index(strings_column_view{col0}, string_scalar("."), 3);
+  auto results = cudf_spark_jni::substring_index(strings_column_view{col0}, string_scalar("."), 3);
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*results, exp_results);
 }

@@ -43,7 +43,7 @@
 
 #include <cstdint>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace detail {
 
@@ -314,4 +314,4 @@ concat_json(cudf::strings_column_view const& input,
   return detail::concat_json(input, nullify_invalid_rows, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

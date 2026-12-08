@@ -26,7 +26,7 @@
 
 #include <memory>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 /**
  * @brief Parse protocol and copy from the input string column to the output string column.
@@ -116,4 +116,4 @@ std::unique_ptr<cudf::column> parse_uri_to_path(
   cuda::stream_ref stream           = cudf::get_default_stream(),
   rmm::device_async_resource_ref mr = rmm::mr::get_current_device_resource_ref());
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

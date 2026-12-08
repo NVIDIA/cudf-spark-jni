@@ -27,7 +27,7 @@
 #include <memory>
 #include <span>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 /**
  * @brief Leniency options for the raw-map JSON extraction functions
@@ -158,4 +158,4 @@ concat_json(cudf::strings_column_view const& input,
             cuda::stream_ref stream           = cudf::get_default_stream(),
             rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

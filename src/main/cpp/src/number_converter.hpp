@@ -25,7 +25,7 @@
 #include <memory>
 #include <variant>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 using convert_number_t = std::variant<cudf::column_view, cudf::string_scalar, int>;
 
@@ -73,4 +73,4 @@ bool is_convert_overflow(
   cuda::stream_ref stream           = cudf::get_default_stream(),
   rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

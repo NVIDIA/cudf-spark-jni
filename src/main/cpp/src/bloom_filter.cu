@@ -46,11 +46,11 @@
 
 #include <limits>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 
-using bloom_hash_type = spark_rapids_jni::murmur_hash_value_type;
+using bloom_hash_type = cudf_spark_jni::murmur_hash_value_type;
 
 inline int32_t byte_swap_int32(int32_t val)
 {
@@ -525,4 +525,4 @@ std::unique_ptr<cudf::column> bloom_filter_probe(cudf::column_view const& input,
   return bloom_filter_probe(input, bloom_filter.view(), stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

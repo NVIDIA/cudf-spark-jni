@@ -25,8 +25,8 @@
 #define FLATBUFFERS_DEBUG_VERIFICATION_FAILURE
 #endif
 
+#include "cudf_spark_jni_version.h"
 #include "profiler_generated.h"
-#include "spark_rapids_jni_version.h"
 
 #include <cupti.h>
 #include <cxxabi.h>
@@ -46,7 +46,7 @@
 #include <unordered_set>
 #include <vector>
 
-namespace spark_rapids_jni::profiler {
+namespace cudf_spark_jni::profiler {
 extern char const* Profiler_Schema;
 }
 
@@ -132,7 +132,7 @@ Converts the cuDF plugin profile in profile.bin into other forms.
 
 void print_version()
 {
-  std::cout << "spark_rapids_profile_converter " << spark_rapids_jni::Version << std::endl;
+  std::cout << "spark_rapids_profile_converter " << cudf_spark_jni::Version << std::endl;
 }
 
 std::pair<program_options, std::vector<std::string_view>> parse_options(
@@ -363,7 +363,7 @@ T const* validate_fb(std::vector<char> const& fb, std::string_view const& name)
 void verify_profile_header(std::ifstream& in)
 {
   auto fb_ptr = read_flatbuffer(in);
-  auto header = validate_fb<spark_rapids_jni::profiler::ProfileHeader>(*fb_ptr, "profile header");
+  auto header = validate_fb<cudf_spark_jni::profiler::ProfileHeader>(*fb_ptr, "profile header");
   auto magic  = header->magic();
   if (magic == nullptr) { throw std::runtime_error("does not appear to be a cuDF plugin profile"); }
   if (magic->str() != "spark-rapids profile") {
@@ -401,7 +401,7 @@ void convert_to_nsys_rep(std::ifstream& in,
   while (!in.eof()) {
     auto fb_ptr = read_flatbuffer(in);
     auto records =
-      validate_fb<spark_rapids_jni::profiler::ActivityRecords>(*fb_ptr, "ActivityRecords");
+      validate_fb<cudf_spark_jni::profiler::ActivityRecords>(*fb_ptr, "ActivityRecords");
     auto api = records->api();
     if (api != nullptr) {
       for (int i = 0; i < api->size(); ++i) {
@@ -460,7 +460,7 @@ void convert_to_nsys_rep(std::ifstream& in,
 void convert_to_json(std::ifstream& in, std::ostream& out, program_options const& opts)
 {
   flatbuffers::Parser parser;
-  if (parser.Parse(spark_rapids_jni::profiler::Profiler_Schema) != 0) {
+  if (parser.Parse(cudf_spark_jni::profiler::Profiler_Schema) != 0) {
     std::runtime_error("Internal error: Unable to parse profiler schema");
   }
   parser.opts.strict_json = true;
@@ -468,7 +468,7 @@ void convert_to_json(std::ifstream& in, std::ostream& out, program_options const
   while (!in.eof()) {
     auto fb_ptr = read_flatbuffer(in);
     auto records =
-      validate_fb<spark_rapids_jni::profiler::ActivityRecords>(*fb_ptr, "ActivityRecords");
+      validate_fb<cudf_spark_jni::profiler::ActivityRecords>(*fb_ptr, "ActivityRecords");
     std::string json;
     char const* err =
       flatbuffers::GenText(parser, fb_ptr->data() + sizeof(flatbuffers::uoffset_t), &json);
@@ -480,14 +480,14 @@ void convert_to_json(std::ifstream& in, std::ostream& out, program_options const
   if (not in.eof()) { throw std::runtime_error(std::strerror(errno)); }
 }
 
-char const* get_api_name(spark_rapids_jni::profiler::ApiActivity const* a)
+char const* get_api_name(cudf_spark_jni::profiler::ApiActivity const* a)
 {
   char const* name = nullptr;
   switch (a->kind()) {
-    case spark_rapids_jni::profiler::ApiKind_Driver:
+    case cudf_spark_jni::profiler::ApiKind_Driver:
       cuptiGetCallbackName(CUPTI_CB_DOMAIN_DRIVER_API, a->cbid(), &name);
       break;
-    case spark_rapids_jni::profiler::ApiKind_Runtime:
+    case cudf_spark_jni::profiler::ApiKind_Runtime:
       cuptiGetCallbackName(CUPTI_CB_DOMAIN_RUNTIME_API, a->cbid(), &name);
       break;
     default: {
@@ -512,87 +512,87 @@ std::string demangle(char const* s)
   }
 }
 
-std::string memcpy_to_string(spark_rapids_jni::profiler::MemcpyActivity const* m)
+std::string memcpy_to_string(cudf_spark_jni::profiler::MemcpyActivity const* m)
 {
   char const* kind_str;
   char const* pinned = "";
   switch (m->copy_kind()) {
-    case spark_rapids_jni::profiler::MemcpyKind_HtoD:
+    case cudf_spark_jni::profiler::MemcpyKind_HtoD:
       kind_str = "HtoD";
-      if (m->src_kind() == spark_rapids_jni::profiler::MemoryKind_Pinned) { pinned = " Pinned"; }
+      if (m->src_kind() == cudf_spark_jni::profiler::MemoryKind_Pinned) { pinned = " Pinned"; }
       break;
-    case spark_rapids_jni::profiler::MemcpyKind_DtoH:
+    case cudf_spark_jni::profiler::MemcpyKind_DtoH:
       kind_str = "DtoH";
-      if (m->dst_kind() == spark_rapids_jni::profiler::MemoryKind_Pinned) { pinned = " Pinned"; }
+      if (m->dst_kind() == cudf_spark_jni::profiler::MemoryKind_Pinned) { pinned = " Pinned"; }
       break;
-    case spark_rapids_jni::profiler::MemcpyKind_HtoA:
+    case cudf_spark_jni::profiler::MemcpyKind_HtoA:
       kind_str = "HtoA";
-      if (m->dst_kind() == spark_rapids_jni::profiler::MemoryKind_Pinned) { pinned = " Pinned"; }
+      if (m->dst_kind() == cudf_spark_jni::profiler::MemoryKind_Pinned) { pinned = " Pinned"; }
       break;
-    case spark_rapids_jni::profiler::MemcpyKind_AtoH:
+    case cudf_spark_jni::profiler::MemcpyKind_AtoH:
       kind_str = "AtoH";
-      if (m->dst_kind() == spark_rapids_jni::profiler::MemoryKind_Pinned) { pinned = " Pinned"; }
+      if (m->dst_kind() == cudf_spark_jni::profiler::MemoryKind_Pinned) { pinned = " Pinned"; }
       break;
-    case spark_rapids_jni::profiler::MemcpyKind_AtoA: kind_str = "AtoA"; break;
-    case spark_rapids_jni::profiler::MemcpyKind_AtoD: kind_str = "AtoD"; break;
-    case spark_rapids_jni::profiler::MemcpyKind_DtoA: kind_str = "DtoA"; break;
-    case spark_rapids_jni::profiler::MemcpyKind_DtoD: kind_str = "DtoD"; break;
-    case spark_rapids_jni::profiler::MemcpyKind_HtoH:
+    case cudf_spark_jni::profiler::MemcpyKind_AtoA: kind_str = "AtoA"; break;
+    case cudf_spark_jni::profiler::MemcpyKind_AtoD: kind_str = "AtoD"; break;
+    case cudf_spark_jni::profiler::MemcpyKind_DtoA: kind_str = "DtoA"; break;
+    case cudf_spark_jni::profiler::MemcpyKind_DtoD: kind_str = "DtoD"; break;
+    case cudf_spark_jni::profiler::MemcpyKind_HtoH:
       kind_str = "HtoH";
-      if (m->src_kind() == spark_rapids_jni::profiler::MemoryKind_Pinned &&
+      if (m->src_kind() == cudf_spark_jni::profiler::MemoryKind_Pinned &&
           m->dst_kind() == m->src_kind()) {
         pinned = " Pinned";
       }
       break;
-    case spark_rapids_jni::profiler::MemcpyKind_PtoP: kind_str = "PtoP"; break;
-    case spark_rapids_jni::profiler::MemcpyKind_Unknown: kind_str = "Unknown"; break;
+    case cudf_spark_jni::profiler::MemcpyKind_PtoP: kind_str = "PtoP"; break;
+    case cudf_spark_jni::profiler::MemcpyKind_Unknown: kind_str = "Unknown"; break;
     default: kind_str = "Unknown"; break;
   }
   std::ostringstream oss;
   oss << kind_str << pinned;
   oss << " " << m->bytes() << " bytes";
-  if (m->flags() == spark_rapids_jni::profiler::MemcpyFlags_Async) { oss << " async"; }
+  if (m->flags() == cudf_spark_jni::profiler::MemcpyFlags_Async) { oss << " async"; }
   return oss.str();
 }
 
-char const* memcpy_to_color(spark_rapids_jni::profiler::MemcpyActivity const* m)
+char const* memcpy_to_color(cudf_spark_jni::profiler::MemcpyActivity const* m)
 {
   switch (m->copy_kind()) {
-    case spark_rapids_jni::profiler::MemcpyKind_HtoD:
-      if (m->src_kind() == spark_rapids_jni::profiler::MemoryKind_Pinned) { return "MediumPurple"; }
+    case cudf_spark_jni::profiler::MemcpyKind_HtoD:
+      if (m->src_kind() == cudf_spark_jni::profiler::MemoryKind_Pinned) { return "MediumPurple"; }
       return "Gold";
-    case spark_rapids_jni::profiler::MemcpyKind_DtoH:
-      if (m->dst_kind() == spark_rapids_jni::profiler::MemoryKind_Pinned) { return "MediumPurple"; }
+    case cudf_spark_jni::profiler::MemcpyKind_DtoH:
+      if (m->dst_kind() == cudf_spark_jni::profiler::MemoryKind_Pinned) { return "MediumPurple"; }
       return "Gold";
-    case spark_rapids_jni::profiler::MemcpyKind_HtoA:
-    case spark_rapids_jni::profiler::MemcpyKind_AtoH:
-    case spark_rapids_jni::profiler::MemcpyKind_AtoA:
-    case spark_rapids_jni::profiler::MemcpyKind_AtoD:
-    case spark_rapids_jni::profiler::MemcpyKind_DtoA: return "Gold";
-    case spark_rapids_jni::profiler::MemcpyKind_DtoD: return "Gold";
-    case spark_rapids_jni::profiler::MemcpyKind_HtoH: return "Ivory";
-    case spark_rapids_jni::profiler::MemcpyKind_PtoP: return "LightSalmon";
-    case spark_rapids_jni::profiler::MemcpyKind_Unknown:
+    case cudf_spark_jni::profiler::MemcpyKind_HtoA:
+    case cudf_spark_jni::profiler::MemcpyKind_AtoH:
+    case cudf_spark_jni::profiler::MemcpyKind_AtoA:
+    case cudf_spark_jni::profiler::MemcpyKind_AtoD:
+    case cudf_spark_jni::profiler::MemcpyKind_DtoA: return "Gold";
+    case cudf_spark_jni::profiler::MemcpyKind_DtoD: return "Gold";
+    case cudf_spark_jni::profiler::MemcpyKind_HtoH: return "Ivory";
+    case cudf_spark_jni::profiler::MemcpyKind_PtoP: return "LightSalmon";
+    case cudf_spark_jni::profiler::MemcpyKind_Unknown:
     default: return "DarkRed";
   }
 }
 
-std::string memset_to_string(spark_rapids_jni::profiler::MemsetActivity const* m)
+std::string memset_to_string(cudf_spark_jni::profiler::MemsetActivity const* m)
 {
   std::ostringstream oss;
   oss << "Memset " << m->bytes() << " bytes to " << m->value();
-  if (m->flags() == spark_rapids_jni::profiler::MemsetFlags_Async) { oss << " async"; }
+  if (m->flags() == cudf_spark_jni::profiler::MemsetFlags_Async) { oss << " async"; }
   return oss.str();
 }
 
-char const* overhead_kind_to_string(spark_rapids_jni::profiler::OverheadKind k)
+char const* overhead_kind_to_string(cudf_spark_jni::profiler::OverheadKind k)
 {
   switch (k) {
-    case spark_rapids_jni::profiler::OverheadKind_Unknown: return "Unknown";
-    case spark_rapids_jni::profiler::OverheadKind_DriverCompiler: return "Driver compiler";
-    case spark_rapids_jni::profiler::OverheadKind_CUptiBufferFlush: return "Buffer flush";
-    case spark_rapids_jni::profiler::OverheadKind_CUptiInstrumentation: return "Instrumentation";
-    case spark_rapids_jni::profiler::OverheadKind_CUptiResource: return "Resource";
+    case cudf_spark_jni::profiler::OverheadKind_Unknown: return "Unknown";
+    case cudf_spark_jni::profiler::OverheadKind_DriverCompiler: return "Driver compiler";
+    case cudf_spark_jni::profiler::OverheadKind_CUptiBufferFlush: return "Buffer flush";
+    case cudf_spark_jni::profiler::OverheadKind_CUptiInstrumentation: return "Instrumentation";
+    case cudf_spark_jni::profiler::OverheadKind_CUptiResource: return "Resource";
     default: return "Unknown";
   }
 }
@@ -616,7 +616,7 @@ void convert_to_nvtxt(std::ifstream& in, std::ostream& out, program_options cons
     std::string name;
   };
   std::unordered_set<stream_id> streams_seen;
-  std::unordered_map<int, spark_rapids_jni::profiler::MarkerData const*> marker_data_map;
+  std::unordered_map<int, cudf_spark_jni::profiler::MarkerData const*> marker_data_map;
   std::unordered_map<int, marker_start> marker_start_map;
   size_t num_dropped_records = 0;
   out << "@NameProcess,ProcessId,Name" << std::endl;
@@ -629,7 +629,7 @@ void convert_to_nvtxt(std::ifstream& in, std::ostream& out, program_options cons
   while (!in.eof()) {
     auto fb_ptr = read_flatbuffer(in);
     auto records =
-      validate_fb<spark_rapids_jni::profiler::ActivityRecords>(*fb_ptr, "ActivityRecords");
+      validate_fb<cudf_spark_jni::profiler::ActivityRecords>(*fb_ptr, "ActivityRecords");
     auto dropped = records->dropped();
     if (dropped != nullptr) {
       for (int i = 0; i < dropped->size(); ++i) {
@@ -676,7 +676,7 @@ void convert_to_nvtxt(std::ifstream& in, std::ostream& out, program_options cons
             auto [it, inserted] = streams_seen.insert(stream_id{0, 0, thread_id});
             if (inserted) { out << "NameOsThread,0,\"Stream " << thread_id << "\"" << std::endl; }
           }
-          if (m->flags() & spark_rapids_jni::profiler::MarkerFlags_Start) {
+          if (m->flags() & cudf_spark_jni::profiler::MarkerFlags_Start) {
             auto it           = marker_data_map.find(m->id());
             uint32_t color    = 0x444444;
             uint32_t category = 0;
@@ -696,7 +696,7 @@ void convert_to_nvtxt(std::ifstream& in, std::ostream& out, program_options cons
               oss << "duplicate marker start for ID " << m->id();
               throw std::runtime_error(oss.str());
             }
-          } else if (m->flags() & spark_rapids_jni::profiler::MarkerFlags_End) {
+          } else if (m->flags() & cudf_spark_jni::profiler::MarkerFlags_End) {
             auto it = marker_start_map.find(m->id());
             if (it != marker_start_map.end()) {
               auto const& ms = it->second;
@@ -829,7 +829,7 @@ int convert_to_nvtxw(std::ifstream& in,
     std::string name;
     std::string domain;
   };
-  std::unordered_map<int, spark_rapids_jni::profiler::MarkerData const*> marker_data_map;
+  std::unordered_map<int, cudf_spark_jni::profiler::MarkerData const*> marker_data_map;
   std::unordered_map<int, marker_start> marker_start_map;
   std::unordered_map<std::string, nvtxwStreamHandle_t> domainToStreamMap;
   size_t num_dropped_records = 0;
@@ -860,7 +860,7 @@ int convert_to_nvtxw(std::ifstream& in,
       throw;
     }
     auto records =
-      validate_fb<spark_rapids_jni::profiler::ActivityRecords>(*fb_ptr, "ActivityRecords");
+      validate_fb<cudf_spark_jni::profiler::ActivityRecords>(*fb_ptr, "ActivityRecords");
     ++records_in_chunk;
     auto dropped = records->dropped();
     if (dropped != nullptr) {
@@ -959,7 +959,7 @@ int convert_to_nvtxw(std::ifstream& in,
         if (object_id != nullptr) {
           uint32_t process_id = object_id->process_id();
           uint32_t thread_id  = object_id->thread_id();
-          if (m->flags() & spark_rapids_jni::profiler::MarkerFlags_Start) {
+          if (m->flags() & cudf_spark_jni::profiler::MarkerFlags_Start) {
             auto it           = marker_data_map.find(m->id());
             uint32_t color    = 0x444444;
             uint32_t category = 0;
@@ -980,7 +980,7 @@ int convert_to_nvtxw(std::ifstream& in,
               oss << "duplicate marker start for ID " << m->id();
               throw std::runtime_error(oss.str());
             }
-          } else if (m->flags() & spark_rapids_jni::profiler::MarkerFlags_End) {
+          } else if (m->flags() & cudf_spark_jni::profiler::MarkerFlags_End) {
             auto it = marker_start_map.find(m->id());
             if (it != marker_start_map.end()) {
               auto const& ms = it->second;
@@ -994,7 +994,7 @@ int convert_to_nvtxw(std::ifstream& in,
                   nvtxStream = domainStreamIt->second;
                 } else {
                   // create a new stream for this domain
-                  bool valid = spark_rapids_jni::profiler::create_nvtxw_stream(
+                  bool valid = cudf_spark_jni::profiler::create_nvtxw_stream(
                     nvtxwInterface, session, domainStr, domainStr, nvtxStream);
                   if (valid) {
                     domainToStreamMap[domainStr] = nvtxStream;
@@ -1299,14 +1299,13 @@ int main(int argc, char* argv[])
           nvtxwInterfaceCore_t* nvtxwInterface = nullptr;
           nvtxwSessionHandle_t session;
           nvtxwStreamHandle_t stream;
-          auto const error_code =
-            spark_rapids_jni::profiler::initialize_nvtxw(in,
-                                                         chunk_output.string(),
-                                                         nvtxw_module_handle,
-                                                         nvtxwInterface,
-                                                         session,
-                                                         stream,
-                                                         opts.nvtxw_backend);
+          auto const error_code = cudf_spark_jni::profiler::initialize_nvtxw(in,
+                                                                             chunk_output.string(),
+                                                                             nvtxw_module_handle,
+                                                                             nvtxwInterface,
+                                                                             session,
+                                                                             stream,
+                                                                             opts.nvtxw_backend);
           if (error_code != 0) {
             nvtxwUnload(nvtxw_module_handle);
             return RESULT_FAILURE;

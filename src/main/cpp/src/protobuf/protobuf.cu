@@ -38,7 +38,7 @@
 #include <type_traits>
 #include <utility>
 
-namespace spark_rapids_jni::protobuf {
+namespace cudf_spark_jni::protobuf {
 
 namespace {
 
@@ -966,4 +966,4 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
   return detail::decode_protobuf_to_struct(binary_input, context, stream, mr);
 }
 
-}  // namespace spark_rapids_jni::protobuf
+}  // namespace cudf_spark_jni::protobuf

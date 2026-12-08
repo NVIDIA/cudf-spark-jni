@@ -59,14 +59,14 @@ TEST_F(FromJsonTest, ConvertFromStringsPreservesSlicedIntegerNulls)
 
     auto const sliced = cudf::slice(strings->view(), {offset, offset + 5})[0];
     auto const result =
-      spark_rapids_jni::convert_from_strings(cudf::strings_column_view{sliced},
-                                             {0},
-                                             {static_cast<int>(cudf::type_id::INT32)},
-                                             {0},
-                                             {0},
-                                             true,
-                                             true,
-                                             {});
+      cudf_spark_jni::convert_from_strings(cudf::strings_column_view{sliced},
+                                           {0},
+                                           {static_cast<int>(cudf::type_id::INT32)},
+                                           {0},
+                                           {0},
+                                           true,
+                                           true,
+                                           {});
     auto const expected =
       cudf::test::fixed_width_column_wrapper<int32_t>({1, 0, 0, 0, -2}, {1, 0, 0, 0, 1});
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
@@ -100,14 +100,14 @@ TEST_F(FromJsonTest, ConvertFromStringsPreservesSlicedDecimalNulls)
 
     auto const sliced = cudf::slice(strings->view(), {1, 5})[0];
     auto const result =
-      spark_rapids_jni::convert_from_strings(cudf::strings_column_view{sliced},
-                                             {0},
-                                             {static_cast<int>(cudf::type_id::DECIMAL64)},
-                                             {0},
-                                             {10},
-                                             true,
-                                             true,
-                                             ascii_digit_values);
+      cudf_spark_jni::convert_from_strings(cudf::strings_column_view{sliced},
+                                           {0},
+                                           {static_cast<int>(cudf::type_id::DECIMAL64)},
+                                           {0},
+                                           {10},
+                                           true,
+                                           true,
+                                           ascii_digit_values);
     auto const expected = cudf::test::fixed_point_column_wrapper<int64_t>(
       {0, 0, 0, 2}, {1, 0, 0, 1}, numeric::scale_type{0});
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
@@ -121,14 +121,14 @@ TEST_F(FromJsonTest, ConvertFromStringsSupportsSlicedPrimitiveTypes)
       cudf::test::strings_column_wrapper{"outside-before", "true", "false", "outside-after"};
     auto const sliced = cudf::slice(strings, {1, 3})[0];
     auto const result =
-      spark_rapids_jni::convert_from_strings(cudf::strings_column_view{sliced},
-                                             {0},
-                                             {static_cast<int>(cudf::type_id::BOOL8)},
-                                             {0},
-                                             {0},
-                                             true,
-                                             true,
-                                             {});
+      cudf_spark_jni::convert_from_strings(cudf::strings_column_view{sliced},
+                                           {0},
+                                           {static_cast<int>(cudf::type_id::BOOL8)},
+                                           {0},
+                                           {0},
+                                           true,
+                                           true,
+                                           {});
     auto const expected = cudf::test::fixed_width_column_wrapper<bool>{true, false};
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
   }
@@ -138,14 +138,14 @@ TEST_F(FromJsonTest, ConvertFromStringsSupportsSlicedPrimitiveTypes)
       cudf::test::strings_column_wrapper{"outside-before", "1", "-2", "outside-after"};
     auto const sliced = cudf::slice(strings, {1, 3})[0];
     auto const result =
-      spark_rapids_jni::convert_from_strings(cudf::strings_column_view{sliced},
-                                             {0},
-                                             {static_cast<int>(cudf::type_id::INT32)},
-                                             {0},
-                                             {0},
-                                             true,
-                                             true,
-                                             {});
+      cudf_spark_jni::convert_from_strings(cudf::strings_column_view{sliced},
+                                           {0},
+                                           {static_cast<int>(cudf::type_id::INT32)},
+                                           {0},
+                                           {0},
+                                           true,
+                                           true,
+                                           {});
     auto const expected = cudf::test::fixed_width_column_wrapper<int32_t>({1, -2}, {1, 1});
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
   }
@@ -155,14 +155,14 @@ TEST_F(FromJsonTest, ConvertFromStringsSupportsSlicedPrimitiveTypes)
       cudf::test::strings_column_wrapper{"outside-before", "1.5", "-2.25", "outside-after"};
     auto const sliced = cudf::slice(strings, {1, 3})[0];
     auto const result =
-      spark_rapids_jni::convert_from_strings(cudf::strings_column_view{sliced},
-                                             {0},
-                                             {static_cast<int>(cudf::type_id::FLOAT64)},
-                                             {0},
-                                             {0},
-                                             true,
-                                             true,
-                                             {});
+      cudf_spark_jni::convert_from_strings(cudf::strings_column_view{sliced},
+                                           {0},
+                                           {static_cast<int>(cudf::type_id::FLOAT64)},
+                                           {0},
+                                           {0},
+                                           true,
+                                           true,
+                                           {});
     auto const expected = cudf::test::fixed_width_column_wrapper<double>({1.5, -2.25}, {1, 1});
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
   }
@@ -172,14 +172,14 @@ TEST_F(FromJsonTest, ConvertFromStringsSupportsSlicedPrimitiveTypes)
       cudf::test::strings_column_wrapper{"outside-before", "\"alpha\"", "beta", "outside-after"};
     auto const sliced = cudf::slice(strings, {1, 3})[0];
     auto const result =
-      spark_rapids_jni::convert_from_strings(cudf::strings_column_view{sliced},
-                                             {0},
-                                             {static_cast<int>(cudf::type_id::STRING)},
-                                             {0},
-                                             {0},
-                                             true,
-                                             true,
-                                             {});
+      cudf_spark_jni::convert_from_strings(cudf::strings_column_view{sliced},
+                                           {0},
+                                           {static_cast<int>(cudf::type_id::STRING)},
+                                           {0},
+                                           {0},
+                                           true,
+                                           true,
+                                           {});
     auto const expected = cudf::test::strings_column_wrapper{"alpha", "beta"};
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
   }
@@ -254,7 +254,7 @@ std::vector<bool> all_valid(std::size_t n) { return std::vector<bool>(n, true); 
 char selected_delimiter(std::string const& input)
 {
   auto const input_col = cudf::test::strings_column_wrapper{input};
-  auto const result    = spark_rapids_jni::concat_json(cudf::strings_column_view{input_col});
+  auto const result    = cudf_spark_jni::concat_json(cudf::strings_column_view{input_col});
   return std::get<1>(result);
 }
 
@@ -262,13 +262,13 @@ char selected_delimiter(std::vector<std::string> const& input, bool nullify_inva
 {
   auto const input_col = cudf::test::strings_column_wrapper{input.begin(), input.end()};
   auto const result =
-    spark_rapids_jni::concat_json(cudf::strings_column_view{input_col}, nullify_invalid_rows);
+    cudf_spark_jni::concat_json(cudf::strings_column_view{input_col}, nullify_invalid_rows);
   return std::get<1>(result);
 }
 
 // Default leniency options shared by all calls and the single source of truth for the defaults.
 // Individual tests override only the field a case exercises (designated initializers below).
-constexpr spark_rapids_jni::json_parse_options default_options{
+constexpr cudf_spark_jni::json_parse_options default_options{
   .normalize_single_quotes  = false,
   .allow_leading_zeros      = true,
   .allow_nonnumeric_numbers = true,
@@ -278,13 +278,13 @@ constexpr spark_rapids_jni::json_parse_options default_options{
 // Thin wrapper to invoke the `Map[String,String]` engine-under-test with the shared default flags.
 std::unique_ptr<cudf::column> raw_map(cudf::strings_column_view const& input)
 {
-  return spark_rapids_jni::from_json_to_raw_map(input, default_options);
+  return cudf_spark_jni::from_json_to_raw_map(input, default_options);
 }
 
 // Thin wrapper to invoke the `Map[String,Array[String]]` engine-under-test with the shared flags.
 std::unique_ptr<cudf::column> raw_map_array(cudf::strings_column_view const& input)
 {
-  return spark_rapids_jni::from_json_to_raw_map_array_values(input, default_options);
+  return cudf_spark_jni::from_json_to_raw_map_array_values(input, default_options);
 }
 
 }  // namespace
@@ -808,9 +808,9 @@ TEST_F(FromJsonTest, RawMapOpt_UnquotedControl)
   auto const input_col = cudf::test::strings_column_wrapper{rows.begin(), rows.end()};
   auto const input     = cudf::strings_column_view{input_col};
 
-  auto const result = spark_rapids_jni::from_json_to_raw_map(
+  auto const result = cudf_spark_jni::from_json_to_raw_map(
     input,
-    spark_rapids_jni::json_parse_options{
+    cudf_spark_jni::json_parse_options{
       .normalize_single_quotes  = default_options.normalize_single_quotes,
       .allow_leading_zeros      = default_options.allow_leading_zeros,
       .allow_nonnumeric_numbers = default_options.allow_nonnumeric_numbers,
@@ -1192,12 +1192,12 @@ TEST_F(FromJsonTest, RawMapArray_SingleQuoteNormalization)
   auto const input_col = cudf::test::strings_column_wrapper{R"({'k':['a','b']})"};
   auto const input     = cudf::strings_column_view{input_col};
 
-  auto const result = spark_rapids_jni::from_json_to_raw_map_array_values(
+  auto const result = cudf_spark_jni::from_json_to_raw_map_array_values(
     input,
-    spark_rapids_jni::json_parse_options{/*normalize_single_quotes=*/true,
-                                         default_options.allow_leading_zeros,
-                                         default_options.allow_nonnumeric_numbers,
-                                         default_options.allow_unquoted_control});
+    cudf_spark_jni::json_parse_options{/*normalize_single_quotes=*/true,
+                                       default_options.allow_leading_zeros,
+                                       default_options.allow_nonnumeric_numbers,
+                                       default_options.allow_unquoted_control});
 
   auto const expected = make_expected_raw_map_array({{{"k", arr({"a", "b"})}}}, all_valid(1));
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*result, *expected);
@@ -1231,12 +1231,12 @@ TEST_F(FromJsonTest, RawMapArray_NumericLeniency)
   auto const input_col = cudf::test::strings_column_wrapper{R"({"k":[007,NaN,Infinity]})"};
   auto const input     = cudf::strings_column_view{input_col};
 
-  auto const result = spark_rapids_jni::from_json_to_raw_map_array_values(
+  auto const result = cudf_spark_jni::from_json_to_raw_map_array_values(
     input,
-    spark_rapids_jni::json_parse_options{default_options.normalize_single_quotes,
-                                         /*allow_leading_zeros=*/true,
-                                         /*allow_nonnumeric_numbers=*/true,
-                                         default_options.allow_unquoted_control});
+    cudf_spark_jni::json_parse_options{default_options.normalize_single_quotes,
+                                       /*allow_leading_zeros=*/true,
+                                       /*allow_nonnumeric_numbers=*/true,
+                                       default_options.allow_unquoted_control});
 
   auto const expected =
     make_expected_raw_map_array({{{"k", arr({"007", "NaN", "Infinity"})}}}, all_valid(1));
@@ -1408,12 +1408,12 @@ TEST_F(FromJsonTest, RawMapArray_UnquotedControl)
   auto const input_col = cudf::test::strings_column_wrapper{"{\"k\":[\"a\tb\"]}"};
   auto const input     = cudf::strings_column_view{input_col};
 
-  auto const result = spark_rapids_jni::from_json_to_raw_map_array_values(
+  auto const result = cudf_spark_jni::from_json_to_raw_map_array_values(
     input,
-    spark_rapids_jni::json_parse_options{default_options.normalize_single_quotes,
-                                         default_options.allow_leading_zeros,
-                                         default_options.allow_nonnumeric_numbers,
-                                         /*allow_unquoted_control=*/true});
+    cudf_spark_jni::json_parse_options{default_options.normalize_single_quotes,
+                                       default_options.allow_leading_zeros,
+                                       default_options.allow_nonnumeric_numbers,
+                                       /*allow_unquoted_control=*/true});
 
   auto const expected = make_expected_raw_map_array({{{"k", arr({"a\tb"})}}}, all_valid(1));
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*result, *expected);

@@ -27,7 +27,7 @@
 
 #include <type_traits>
 
-namespace spark_rapids_jni::protobuf::detail {
+namespace cudf_spark_jni::protobuf::detail {
 
 namespace {
 
@@ -1219,4 +1219,4 @@ void validate_enum_values(cudf::device_span<int32_t const> values,
     values, valid, {d_valid_enums.data(), static_cast<int>(d_valid_enums.size())}, stream);
 }
 
-}  // namespace spark_rapids_jni::protobuf::detail
+}  // namespace cudf_spark_jni::protobuf::detail

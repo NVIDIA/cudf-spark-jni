@@ -22,7 +22,7 @@
 #include <algorithm>
 #include <vector>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 /**
  * @brief A non-owning, immutable view of host data as a column of elements,
@@ -317,4 +317,4 @@ class host_table_view {
   [[nodiscard]] cudf::size_type num_rows() const noexcept { return _num_rows; }
 };
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni
