@@ -23,9 +23,38 @@ import java.io.Serializable;
 
 /**
  * An io layer to access different underlying storages such as hdfs, aws s3, etc.
- *<br/>
+ *
+ * <p><b>Usage.</b> The cuDF plugin for Apache Spark uses a {@code RapidsFileIO} on executors to
+ * open data files for GPU reads with {@link #newInputFile(String)} and to create data files for
+ * GPU writes with {@link #newOutputFile(String)}. One instance can serve every file that a Spark
+ * task reads or writes, including paths with different URI schemes.</p>
+ *
+ * <p><b>Initialization.</b> The component that creates an instance owns it and is responsible
+ * for closing it. When the plugin loads an implementation from its configuration, the class
+ * must be public and concrete, and must expose a public constructor that takes a
+ * {@code java.util.Map<String, String>} of the implementation's string options. The plugin
+ * validates the class on the driver, then constructs the instance lazily on the executor, at
+ * most once per Spark task, instead of serializing a driver-side instance. Constructors should
+ * be inexpensive and defer costly work, such as creating storage clients, until it is needed.</p>
+ *
+ * <p><b>Destruction.</b> {@code RapidsFileIO} extends {@link AutoCloseable} so that
+ * implementations can release resources they allocate, such as storage clients, connection
+ * pools, or thread pools. The owner calls {@link #close()} once it no longer needs the
+ * instance. The plugin closes the instances it creates when the Spark task that created them
+ * finishes; a write task closes its instance before committing its output, so a failure in
+ * {@link #close()} fails the task instead of leaving committed output behind. Callers should
+ * close the input files, output files, and streams obtained from an instance before closing
+ * the instance.</p>
+ *
+ * <p><b>Thread safety.</b> Implementations must be thread-safe. A Spark task can share one
+ * instance across several threads, such as a multithreaded reader's thread pool or an
+ * asynchronous writer, so any method can be called concurrently with other calls on the same
+ * instance. The {@link RapidsInputFile} and {@link RapidsOutputFile} instances it returns must
+ * also be thread-safe. {@link #close()} can run while a call from a cancelled background thread
+ * is still in progress, so it must be safe to call concurrently with other methods, and
+ * implementations may reject calls that start after it.</p>
  */
-public interface RapidsFileIO extends Serializable {
+public interface RapidsFileIO extends Serializable, AutoCloseable {
   /**
    * Creates a new {@link RapidsInputFile} for the given path.
    * @param path The absolute path to the file.
@@ -92,5 +121,19 @@ public interface RapidsFileIO extends Serializable {
    */
   default RapidsOutputFile newOutputFile(Path path) throws IOException {
     return newOutputFile(path.toString());
+  }
+
+  /**
+   * Releases resources held by this instance, such as storage clients or thread pools.
+   *
+   * <p>The owner calls this method once it no longer needs the instance, after closing the
+   * files and streams obtained from it. Implementations should make this method idempotent.
+   * The default implementation does nothing, so implementations that hold no resources do not
+   * need to override it.</p>
+   *
+   * @throws Exception If the underlying resources cannot be released
+   */
+  @Override
+  default void close() throws Exception {
   }
 }
