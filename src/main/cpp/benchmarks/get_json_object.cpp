@@ -240,7 +240,7 @@ NVBENCH_BENCH(BM_get_json_object_multiple_paths)
   .add_int64_axis("member_count", {0, 50, 150, 169, 340, 600})
   .add_int64_axis("nested_dense_deep", {0, 1})
   .add_int64_axis("size_bytes", {10 * 1'024 * 1'024, 100 * 1'024 * 1'024})
-  .add_int64_axis("num_paths", {1, 8, 16, 32, 33, 50, 64, 124, 135, 150, 768})
+  .add_int64_axis("num_paths", {1, 8, 15, 16, 32, 33, 50, 64, 124, 135, 150, 768})
   .add_int64_axis("seed", {1, 2})
   .add_int64_axis("memory_budget_bytes", {-1, 4LL * 1'024 * 1'024 * 1'024})
   // -1 uses the scratch budget (one batch if nonpositive); 123 forces 123-path batches.

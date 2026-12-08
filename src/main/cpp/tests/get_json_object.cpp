@@ -1239,7 +1239,7 @@ TEST_F(GetJsonObjectTest, MergedRouteEdgeCaseParity)
                              R"("x","k":"v")",
                              R"(null,"k":"v")",
                              R"({'k':'v'})"};
-  auto const healthy = R"({"a":{"v":"V"},"b":"B","pad":")" + std::string(300, 'p') + "\"})";
+  auto const healthy = R"({"a":{"v":"V"},"b":"B","pad":")" + std::string(300, 'p') + "\"}";
   multi_paths paths(8, named({"a"}));
   for (int i = 1; i < 8; i += 3) {
     paths[i] = named({"b"});
@@ -1602,6 +1602,191 @@ TEST_F(GetJsonObjectTest, MergedRouteSparseNullSampleProbeAndExactFallback)
       for (std::size_t i = 1; i < out.size(); ++i) {
         CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected_miss, *out[i]);
       }
+    }
+  }
+}
+
+TEST_F(GetJsonObjectTest, MergedRouteSparseDecoyAndProbeBoundaries)
+{
+  auto const k_name = [](int p) {
+    auto const s = std::to_string(p);
+    return "k" + std::string(4 - s.size(), '0') + s;
+  };
+  std::string wide_row = "{";
+  for (int p = 0; p < 768; ++p) {
+    if (p > 0) { wide_row += ","; }
+    wide_row += '"' + k_name(p) + R"(":"x")";
+  }
+  wide_row += "}";
+
+  constexpr int n_rows = 600;
+  multi_paths paths;
+  paths.reserve(12);
+  for (int p = 0; p < 12; ++p) {
+    paths.push_back(named({k_name(p)}));
+  }
+
+  // Tiny `{}` decoy at row 0 or 599 must not mask wide rows past the 64-row probe windows.
+  std::array const active_rows{70, 155, 240, 325, 410, 495, 580};
+  for (int decoy_row : {0, 599}) {
+    SCOPED_TRACE(decoy_row);
+    std::vector<std::string> rows(n_rows);
+    std::vector<bool> input_valid(n_rows, false);
+    std::vector<bool> expected_valid(n_rows, false);
+    rows[decoy_row]        = "{}";
+    input_valid[decoy_row] = true;
+    for (int r : active_rows) {
+      rows[r]           = wide_row;
+      input_valid[r]    = true;
+      expected_valid[r] = true;
+    }
+    auto const col      = expected_column(rows, input_valid);
+    auto const input    = cudf::strings_column_view{col};
+    auto const out      = routed(input, paths, std::vector<char>(12, 0), gjo_scan_mode::exact);
+    auto const expected = expected_column(same_rows(n_rows, "x"), expected_valid);
+    for (auto const& result : out) {
+      CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *result);
+    }
+  }
+
+  // Single wide row at +64 from slot 0 hits the probe window; +65 defers to exact scan.
+  for (int hit_row : {64, 65}) {
+    SCOPED_TRACE(hit_row);
+    std::vector<std::string> rows(n_rows);
+    std::vector<bool> valid(n_rows, false);
+    rows[hit_row]   = wide_row;
+    valid[hit_row]  = true;
+    auto const col  = expected_column(rows, valid);
+    auto const mode = hit_row == 64 ? gjo_scan_mode::sampled : gjo_scan_mode::exact;
+    auto const out  = routed(cudf::strings_column_view{col}, paths, std::vector<char>(12, 0), mode);
+    auto const expected = expected_column(same_rows(n_rows, "x"), valid);
+    for (auto const& result : out) {
+      CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *result);
+    }
+  }
+}
+
+TEST_F(GetJsonObjectTest, MergedRouteCombinedShallowDeepCensus)
+{
+  auto const k_name = [](int p) {
+    auto const s = std::to_string(p);
+    return "k" + std::string(4 - s.size(), '0') + s;
+  };
+  std::string body;
+  for (int p = 0; p < 768; ++p) {
+    if (p > 0) { body += ","; }
+    body += '"' + k_name(p) + R"(":"x")";
+  }
+
+  // 129 duplicate shallow `$.s` + 128 distinct deep `$.a.b.kNNNN`: combined bucket prices both.
+  {
+    auto const col   = col_from(same_rows(32, R"({"a":{"b":{)" + body + R"(}},"s":"S"})"));
+    auto const input = cudf::strings_column_view{col};
+    multi_paths paths(129, named({"s"}));
+    paths.reserve(257);
+    for (int p = 0; p < 128; ++p) {
+      paths.push_back(named({"a", "b", k_name(p)}));
+    }
+    auto const out        = routed(input, paths, std::vector<char>(257, 0));
+    auto const expected_s = col_from(same_rows(32, "S"));
+    auto const expected_x = col_from(same_rows(32, "x"));
+    for (std::size_t i = 0; i < out.size(); ++i) {
+      CUDF_TEST_EXPECT_COLUMNS_EQUAL(i < 129 ? expected_s : expected_x, *out[i]);
+    }
+  }
+
+  // Reverse: 129 duplicate deep `$.a.b.s` + 128 distinct flat `$.kNNNN`.
+  {
+    auto const col   = col_from(same_rows(32, "{" + body + R"(,"a":{"b":{"s":"S"}}})"));
+    auto const input = cudf::strings_column_view{col};
+    multi_paths paths(129, named({"a", "b", "s"}));
+    paths.reserve(257);
+    for (int p = 0; p < 128; ++p) {
+      paths.push_back(named({k_name(p)}));
+    }
+    auto const out        = routed(input, paths, std::vector<char>(257, 0));
+    auto const expected_s = col_from(same_rows(32, "S"));
+    auto const expected_x = col_from(same_rows(32, "x"));
+    for (std::size_t i = 0; i < out.size(); ++i) {
+      CUDF_TEST_EXPECT_COLUMNS_EQUAL(i < 129 ? expected_s : expected_x, *out[i]);
+    }
+  }
+}
+
+TEST_F(GetJsonObjectTest, MergedRouteOverCapPrefixOrderInvariant)
+{
+  auto const pad_num = [](int n, std::size_t width) {
+    auto const s = std::to_string(n);
+    return std::string(width - s.size(), '0') + s;
+  };
+  std::string flat_row = "{";
+  for (int p = 0; p < 768; ++p) {
+    if (p > 0) { flat_row += ","; }
+    flat_row += R"("a)" + pad_num(p, 4) + R"(":"x")";
+  }
+  flat_row += "}";
+  auto const col   = col_from(same_rows(32, flat_row));
+  auto const input = cudf::strings_column_view{col};
+
+  multi_paths z_paths;
+  z_paths.reserve(768);
+  for (int root = 0; root < 4; ++root) {
+    for (int k = 0; k < 192; ++k) {
+      z_paths.push_back(named({"z" + std::to_string(root), "k" + pad_num(k, 3)}));
+    }
+  }
+  multi_paths a_paths;
+  a_paths.reserve(768);
+  for (int p = 0; p < 768; ++p) {
+    a_paths.push_back(named({"a" + pad_num(p, 4)}));
+  }
+
+  auto const expected_x    = col_from(same_rows(32, "x"));
+  auto const expected_null = expected_column(same_rows(32, ""), std::vector<bool>(32, false));
+  for (bool z_first : {true, false}) {
+    SCOPED_TRACE(z_first ? "z_first" : "a_first");
+    multi_paths paths;
+    paths.reserve(1536);
+    auto const& first  = z_first ? z_paths : a_paths;
+    auto const& second = z_first ? a_paths : z_paths;
+    paths.insert(paths.end(), first.begin(), first.end());
+    paths.insert(paths.end(), second.begin(), second.end());
+    auto const out       = routed(input, paths, std::vector<char>(1536, 0));
+    std::size_t const a0 = z_first ? 768 : 0;
+    std::size_t const z0 = z_first ? 0 : 768;
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected_x, *out[a0]);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected_x, *out[a0 + 767]);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected_null, *out[z0]);
+  }
+}
+
+TEST_F(GetJsonObjectTest, MergedRouteEscapedKeyPricing)
+{
+  multi_paths paths;
+  paths.reserve(256);
+  for (int len = 1; len <= 8; ++len) {
+    for (int k = 0; k < 32; ++k) {
+      auto const c = static_cast<char>(k < 25 ? 'a' + k : 'A' + (k - 25));
+      paths.push_back(named({std::string(len, c)}));
+    }
+  }
+  auto const make_row = [](std::string const& member) {
+    std::string row = "{";
+    for (int i = 0; i < 768; ++i) {
+      if (i > 0) { row += ","; }
+      row += member;
+    }
+    row += "}";
+    return row;
+  };
+  auto const expected_null = expected_column(same_rows(32, ""), std::vector<bool>(32, false));
+  for (auto const& [member, route] : std::array{std::pair{std::string{R"("\u007a":0)"}, char{0}},
+                                                std::pair{std::string{R"("z":0)"}, char{1}}}) {
+    SCOPED_TRACE(member);
+    auto const col = col_from(same_rows(32, make_row(member)));
+    auto const out = routed(cudf::strings_column_view{col}, paths, std::vector<char>(256, route));
+    for (auto const& result : out) {
+      CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected_null, *result);
     }
   }
 }
