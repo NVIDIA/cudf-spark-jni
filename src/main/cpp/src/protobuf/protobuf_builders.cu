@@ -21,6 +21,7 @@
 #include <cudf/strings/detail/strings_column_factories.cuh>
 #include <cudf/unary.hpp>
 
+#include <cuda/buffer>
 #include <cuda/iterator>
 #include <cuda/stream>
 #include <thrust/iterator/counting_iterator.h>
@@ -55,17 +56,17 @@ field_descriptor_bundle make_field_descriptors(std::vector<int> const& field_ind
                                                protobuf_schema const& schema,
                                                cuda::stream_ref stream,
                                                rmm::device_async_resource_ref mr,
-                                               std::span<int const> output_indices)
+                                               std::span<int const> output_indices,
+                                               bool build_lookup)
 {
   CUDF_EXPECTS(output_indices.empty() || output_indices.size() == field_indices.size(),
                "protobuf field descriptor output index count must match field count");
-  auto h_descriptors =
-    cudf::detail::make_pinned_vector_async<field_descriptor>(field_indices.size(), stream);
+  std::vector<field_descriptor> h_descriptors(field_indices.size());
   auto const num_enum_values = std::transform_reduce(
     field_indices.begin(), field_indices.end(), size_t{0}, std::plus{}, [&](int idx) {
       return schema.field(idx).enum_valid_values.size();
     });
-  auto h_enum_values = cudf::detail::make_pinned_vector_async<int32_t>(num_enum_values, stream);
+  std::vector<int32_t> h_enum_values(num_enum_values);
   rmm::device_uvector<int32_t> d_enum_values(num_enum_values, stream, mr);
   for (size_t i = 0, enum_offset = 0; i < field_indices.size(); ++i) {
     auto const field     = schema.field(field_indices[i]);
@@ -83,16 +84,21 @@ field_descriptor_bundle make_field_descriptors(std::vector<int> const& field_ind
     std::ranges::copy(field.enum_valid_values, h_enum_values.begin() + enum_offset);
     enum_offset += enum_size;
   }
-  if (!h_enum_values.empty()) {
-    CUDF_CUDA_TRY(memcpy_async(
-      d_enum_values.data(), h_enum_values.data(), h_enum_values.size() * sizeof(int32_t), stream));
-    // Sync immediately: pinned sources are not staged by the copy, and this pinned vector is
-    // dropped at return, so the deferred read would target freed memory without the sync.
-    stream.sync();
-  }
+  auto const h_field_lookup =
+    build_lookup
+      ? build_field_lookup_table(h_descriptors.data(), static_cast<int>(h_descriptors.size()))
+      : std::vector<int>{};
+>>>>>>> nvidia/main
 
-  auto d_descriptors = cudf::detail::make_device_uvector_async(h_descriptors, stream, mr);
-  return {std::move(h_descriptors), std::move(d_descriptors), std::move(d_enum_values)};
+  // Pre-allocate all device buffers so a failed allocation leaves no copy in flight, then
+  // finish every upload before returning and destroying the host staging vectors.
+  rmm::device_uvector<field_descriptor> d_descriptors(h_descriptors.size(), stream, mr);
+  rmm::device_uvector<int> d_field_lookup(h_field_lookup.size(), stream, mr);
+  copy_host_to_device_sync(std::array{make_host_to_device_copy(d_enum_values, h_enum_values),
+                                      make_host_to_device_copy(d_descriptors, h_descriptors),
+                                      make_host_to_device_copy(d_field_lookup, h_field_lookup)},
+                           stream);
+  return {std::move(d_descriptors), std::move(d_enum_values), std::move(d_field_lookup)};
 }
 
 namespace {
@@ -261,12 +267,8 @@ enum_string_lookup_tables make_enum_string_lookup_tables(
                "protobuf enum metadata exceeds supported value count");
   CUDF_EXPECTS(valid_enums.size() == enum_name_bytes.size(),
                "protobuf enum values and names must have matching sizes");
-  auto const scratch_mr = cudf::get_current_device_resource_ref();
-  auto d_valid_enums    = cudf::detail::make_device_uvector_async(valid_enums, stream, scratch_mr);
 
-  // Stream-ordered pinned deallocation keeps these staging buffers safe without a local sync.
-  auto h_name_offsets =
-    cudf::detail::make_pinned_vector_async<int32_t>(valid_enums.size() + 1, stream);
+  std::vector<int32_t> h_name_offsets(valid_enums.size() + 1);
   h_name_offsets[0]       = 0;
   size_t total_name_chars = 0;
   for (size_t k = 0; k < enum_name_bytes.size(); ++k) {
@@ -277,15 +279,23 @@ enum_string_lookup_tables make_enum_string_lookup_tables(
     h_name_offsets[k + 1] = static_cast<int32_t>(total_name_chars);
   }
 
-  auto h_name_chars = cudf::detail::make_pinned_vector_async<uint8_t>(total_name_chars, stream);
-  uint8_t* cursor   = h_name_chars.data();
+  std::vector<uint8_t> h_name_chars(total_name_chars);
+  uint8_t* cursor = h_name_chars.data();
   for (auto const& name : enum_name_bytes) {
     std::copy(name.cbegin(), name.cend(), cursor);
     cursor += name.size();
   }
 
-  auto d_name_offsets = cudf::detail::make_device_uvector_async(h_name_offsets, stream, scratch_mr);
-  auto d_name_chars   = cudf::detail::make_device_uvector_async(h_name_chars, stream, scratch_mr);
+  // Finish all three uploads before returning so both local staging and caller-owned context
+  // buffers (which may be pinned or read via stream-ordered copies) stay valid on any exit path.
+  auto const scratch_mr = cudf::get_current_device_resource_ref();
+  rmm::device_uvector<int32_t> d_valid_enums(valid_enums.size(), stream, scratch_mr);
+  rmm::device_uvector<int32_t> d_name_offsets(h_name_offsets.size(), stream, scratch_mr);
+  rmm::device_uvector<uint8_t> d_name_chars(h_name_chars.size(), stream, scratch_mr);
+  copy_host_to_device_sync(std::array{make_host_to_device_copy(d_valid_enums, valid_enums),
+                                      make_host_to_device_copy(d_name_offsets, h_name_offsets),
+                                      make_host_to_device_copy(d_name_chars, h_name_chars)},
+                           stream);
 
   return {std::move(d_valid_enums), std::move(d_name_offsets), std::move(d_name_chars)};
 }
@@ -306,7 +316,7 @@ std::unique_ptr<cudf::column> build_enum_string_values_column(
   auto [offsets_col, total_chars] =
     cudf::strings::detail::make_offsets_child_column(lengths.begin(), lengths.end(), stream, mr);
 
-  rmm::device_uvector<char> chars(total_chars, stream, mr);
+  cuda::device_buffer<char> chars(stream, mr, total_chars, cuda::no_init);
   if (total_chars > 0) {
     launch_copy_enum_string_chars(
       input, lookup.view(), offsets_col->view().data<int32_t>(), chars.data(), stream);
@@ -314,7 +324,7 @@ std::unique_ptr<cudf::column> build_enum_string_values_column(
 
   auto [mask, null_count] = make_null_mask_from_valid(valid, num_rows, stream, mr);
   return cudf::make_strings_column(
-    num_rows, std::move(offsets_col), chars.release(), null_count, std::move(mask));
+    num_rows, std::move(offsets_col), std::move(chars), null_count, std::move(mask));
 }
 
 std::unique_ptr<cudf::column> build_enum_string_column(rmm::device_uvector<int32_t>& enum_values,
@@ -402,7 +412,7 @@ std::unique_ptr<cudf::column> build_repeated_string_column(
   auto [str_offsets_col, total_chars] = cudf::strings::detail::make_offsets_child_column(
     str_lengths.begin(), str_lengths.end(), stream, mr);
 
-  rmm::device_uvector<char> chars(total_chars, stream, mr);
+  cuda::device_buffer<char> chars(stream, mr, total_chars, cuda::no_init);
   if (total_chars > 0) {
     auto const* offsets_data = str_offsets_col->view().data<cudf::size_type>();
     auto const* message_data = input.message_data;
@@ -451,12 +461,11 @@ std::unique_ptr<cudf::column> build_repeated_string_column(
 
   std::unique_ptr<cudf::column> child_col;
   if (is_bytes) {
-    // Transfer ownership of the chars buffer instead of copying — the strings path below uses
-    // `chars.release()` for the same reason.
+    // Transfer ownership of the chars buffer instead of copying.
     auto bytes_child =
       std::make_unique<cudf::column>(cudf::data_type{cudf::type_id::UINT8},
                                      total_chars,
-                                     chars.release(),
+                                     std::move(chars).template as_bytes<std::byte>(),
                                      cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED),
                                      0);
     child_col = cudf::make_lists_column(total_count,
@@ -467,7 +476,7 @@ std::unique_ptr<cudf::column> build_repeated_string_column(
   } else {
     child_col = cudf::make_strings_column(total_count,
                                           std::move(str_offsets_col),
-                                          chars.release(),
+                                          std::move(chars),
                                           0,
                                           cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
   }
@@ -502,10 +511,7 @@ std::unique_ptr<cudf::column> build_merged_singular_struct_column(
   auto const scratch_mr = cudf::get_current_device_resource_ref();
 
   auto validation_fields =
-    make_field_descriptors(child_field_indices, context.schema, stream, scratch_mr);
-  auto h_field_lookup = build_field_lookup_table(
-    validation_fields.host.data(), static_cast<int>(validation_fields.host.size()), stream);
-  auto d_field_lookup = cudf::detail::make_device_uvector_async(h_field_lookup, stream, scratch_mr);
+    make_field_descriptors(child_field_indices, context.schema, stream, scratch_mr, {}, true);
 
   auto invalid_rows_storage = make_zeroed_atomic_flag_buffer(input.num_rows, stream, scratch_mr);
   auto const invalid_rows = cudf::device_span<bool>{static_cast<bool*>(invalid_rows_storage.data()),
@@ -513,10 +519,7 @@ std::unique_ptr<cudf::column> build_merged_singular_struct_column(
   field_occurrence_location_provider fragment_locations{input, parent, work.occurrences.data()};
   launch_validate_message_fragments(
     fragment_locations,
-    {{validation_fields.device.data(),
-      static_cast<int>(validation_fields.device.size()),
-      d_field_lookup.is_empty() ? nullptr : d_field_lookup.data(),
-      static_cast<int>(d_field_lookup.size())}},
+    {validation_fields.view()},
     work.total_count,
     invalid_rows.data(),
     context.runtime.row_force_null.empty() ? nullptr : context.runtime.row_force_null.data(),
@@ -666,7 +669,6 @@ std::unique_ptr<cudf::column> build_nested_struct_column(
   auto const scratch_mr = cudf::get_current_device_resource_ref();
   auto child_field_descs =
     make_field_descriptors(child_field_indices, schema_context, stream, scratch_mr);
-  auto const& d_child_field_descs = child_field_descs.device;
 
   auto const child_location_count = static_cast<size_t>(input.num_rows) * num_child_fields;
   rmm::device_uvector<field_location> d_child_locations(
@@ -692,10 +694,7 @@ std::unique_ptr<cudf::column> build_nested_struct_column(
       .repeated_info           = {.data = d_occurrence_info.data(), .stride = occurrence_stride},
       .singular_message_info   = {.data = d_occurrence_info.data(), .stride = occurrence_stride},
       .multiple_message_fields = d_multiple_message_fields.data(),
-      .lookup                  = {.data        = d_child_field_descs.data(),
-                                  .size        = num_child_fields,
-                                  .direct      = nullptr,
-                                  .direct_size = 0}},
+      .lookup                  = child_field_descs.view()},
     decode_ctx.error->data(),
     !decode_ctx.row_force_null.empty() ? decode_ctx.row_force_null.data() : nullptr,
     depth + 1,

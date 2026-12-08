@@ -43,8 +43,12 @@ are rebuilt. Warming never gates PR tests.
 Release warmups build the release's exact source and toolchain, not main's source.
 They save in main's cache scope so copied PR branches can access them. Native
 caches are separated by release line, CUDA family, architecture and image recipe.
-PRs prefer their own matching cache, then the shared baseline; PRs cannot update
-that baseline. Backport the workflow and helpers to enable release warmups.
+Within that family a PR first restores its own cache for the exact `thirdparty/cudf`
+commit, then a trusted baseline for that commit, then the newest trusted baseline.
+PRs save new native compilation even if a later build or test fails. Cache hits
+and CMake configure probes alone do not trigger an upload. A trusted warmer saves
+its native baseline only after a successful build. Backport the workflow and
+helpers to enable release warmups.
 
 ## Downloads And Diagnostics
 
