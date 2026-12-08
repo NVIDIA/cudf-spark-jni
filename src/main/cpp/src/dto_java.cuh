@@ -829,11 +829,13 @@ JAVA_DTO_NOINLINE void dtoa_general(int bin_exp,
   // high. Both behaviors are observable in Double.toString, so the long-path
   // wraps are replicated rather than unified with the exact tests.
   uint64_t l_b = 0, l_tens = 0;
-  int64_t l_m = 0;
+  uint64_t l_m = 0;
   if (small_path) {
     unsigned __int128 const m128 =
       static_cast<unsigned __int128>(pow5_u128(static_cast<uint32_t>(M5))) << M2;
-    l_m = static_cast<int64_t>(static_cast<uint64_t>(m128)) * 10;  // unrolled-step m
+    // Java long semantics: the multiply wraps modulo 2^64, so it is done in unsigned
+    // arithmetic and reinterpreted as signed for the comparisons below.
+    l_m = static_cast<uint64_t>(static_cast<int64_t>(static_cast<uint64_t>(m128))) * 10ull;
     // The bigval remainder equals (small-path b) * 2^shift_bias at every step;
     // the right shift is exact, so the long values derive directly from the
     // bignum state.
@@ -851,8 +853,8 @@ JAVA_DTO_NOINLINE void dtoa_general(int bin_exp,
   int q = bi_quo_rem10_by(Bval, Sval);
   if (small_path) {
     l_b  = trunc_u64_shr(Bval, shift_bias);
-    low  = static_cast<int64_t>(l_b) < l_m;
-    high = static_cast<int64_t>(l_b + static_cast<uint64_t>(l_m)) > static_cast<int64_t>(l_tens);
+    low  = static_cast<int64_t>(l_b) < static_cast<int64_t>(l_m);
+    high = static_cast<int64_t>(l_b + l_m) > static_cast<int64_t>(l_tens);
   } else {
     low  = bi_cmp(Bval, Mval) < 0;
     high = bi_add_cmp(ten_s, Bval, Mval) <= 0;
@@ -868,11 +870,10 @@ JAVA_DTO_NOINLINE void dtoa_general(int bin_exp,
     q = bi_quo_rem10_by(Bval, Sval);
     if (small_path) {
       l_b = trunc_u64_shr(Bval, shift_bias);
-      l_m *= 10;
-      if (l_m > 0) {
-        low = static_cast<int64_t>(l_b) < l_m;
-        high =
-          static_cast<int64_t>(l_b + static_cast<uint64_t>(l_m)) > static_cast<int64_t>(l_tens);
+      l_m *= 10ull;  // Java long semantics: wraps modulo 2^64, unsigned to stay defined
+      if (static_cast<int64_t>(l_m) > 0) {
+        low  = static_cast<int64_t>(l_b) < static_cast<int64_t>(l_m);
+        high = static_cast<int64_t>(l_b + l_m) > static_cast<int64_t>(l_tens);
       } else {
         low = true;  // JDK overflow hack: an overflowed m certainly exceeds b
                      // and 10S - b
@@ -1125,6 +1126,10 @@ JAVA_DTO_NOINLINE uint64_t bi_extract54(bigval const& num, int64_t const e2, int
     uint64_t const num_v = static_cast<uint64_t>(num.w[0]);
     uint64_t const m     = num_v >> 1;
     uint64_t const keep  = (num_v & 1ull) != 0ull ? m + (m & 1ull) : m;
+    if (keep >= (1ull << 53)) {  // rounding carry into the next binade
+      *bexp += 1;
+      return 1ull << 53;  // keep = 2^52 after the fold: sig54 = 2^53
+    }
     return keep << 1;
   }
   int const drop_total = nb - 54;
@@ -1352,13 +1357,12 @@ JAVA_DTO_NOINLINE bool parse_decimal_java(char const* const begin,
 
   // Capacity pre-gate: the 56-limb bignum below cannot represent
   // `num * 5^|e10|` when |e10| is far past double range, so gate on the
-  // well-known decimal range before any bignum work. Every lexeme outside
-  // [MIN_DECIMAL_EXPONENT, MAX_DECIMAL_EXPONENT] sits strictly beyond
-  // double range in the direction of its sign (e10 can exceed the bound by at
-  // most the digit count, and the exact boundary band inside double range
-  // needs only ~2e10 of headroom), so it resolves to +/-Infinity or +/-0.0 --
-  // the same result Java produces -- without ever touching the bignum.
-  if (dec_exp > MAX_DECIMAL_EXPONENT + n_digits) {
+  // well-known decimal range before any bignum work. A nonzero value is
+  // `0.<digits> * 10^dec_exp`, so `dec_exp > 309` is already beyond finite
+  // double range independently of the digit count -- every lexeme with
+  // `dec_exp > MAX_DECIMAL_EXPONENT + 1` resolves to +/-Infinity (the same
+  // result Java produces) without ever touching the bignum.
+  if (dec_exp > MAX_DECIMAL_EXPONENT + 1) {
     // Positive infinity's bits: the same pattern the rounding helpers emit.
     uint64_t const inf_bits = 0x7ff0000000000000ull | (neg ? 0x8000000000000000ull : 0ull);
     std::memcpy(out, &inf_bits, sizeof(double));
@@ -1397,9 +1401,10 @@ JAVA_DTO_NOINLINE bool parse_decimal_java(char const* const begin,
     // value = num * 5^e10 * 2^e10: exact multiply into the bignum, then one
     // rounding.
     // Bit-capacity gate: the product `num * 5^e10` must fit BI_CAP limbs
-    // before the multiply runs. A near-cap mantissa (~52 limbs) can enter
-    // with e10 <= 308 and overflow the buffer, so gate on the product's bit
-    // length: bitlen(num) plus the bit length of 5^e10 bounds it from above.
+    // before the multiply runs. The dec_exp pre-gate above bounds the
+    // reachable products far below BI_CAP (e10 >= 0 implies n_digits <=
+    // dec_exp <= 309, so the product stays under ~1800 bits); the gate stays
+    // as a belt-and-braces guard for the multiply.
     // bitlen(num) lower-bounds the value (value >= 2^(bitlen-1) * 5^e10 >=
     // 2^(bitlen-1+2.32*e10-1)), so everything this gate rejects renders
     // +/-Infinity in Java (value > 2^3583 ~ 10^1078, far beyond the max

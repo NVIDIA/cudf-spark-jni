@@ -189,7 +189,7 @@ namespace {
 
 // One (key, value) entry of a raw-map row, in the exact textual content the raw-map engine emits.
 // A string value (or key) is stored WITHOUT surrounding quotes and JSON-unescaped; a non-string
-// scalar carries its Spark-rendered text, while a nested object or array is still stored verbatim
+// scalar carries its Spark-rendered text, while a nested object or array is re-serialized compactly
 // (see the RawMapOpt_* contract block below). A
 // `std::nullopt` value models a SQL NULL value slot: a JSON `null` value keeps the pair but nulls
 // the corresponding entry of the values child.
@@ -1705,6 +1705,63 @@ TEST_F(FromJsonTest, RawMapOpt_UnquotedControl)
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*result, *expected);
 }
 
+// With allow_unquoted_control=true, a literal C0 control byte inside a string nested in a map
+// value must render exactly like the equivalent Unicode escape: Spark re-escapes `b` `f` `n` `r`
+// `t` as the short escape whichever spelling the input used, and other C0 bytes keep their
+// uppercase `\uXXXX`. Both keys and string values, both map shapes. The same rows with
+// allow_unquoted_control=false are refused by the tokenizer and nullify their rows.
+TEST_F(FromJsonTest, RawMapOpt_UnquotedControlNestedShortEscapes)
+{
+  // Literal control BYTES inside nested containers; each (literal, escaped) pair renders
+  // byte-identically. Keys and string values; nested containers and plain strings.
+  std::vector<std::string> rows{
+    "{\"k\":[\"a\tb\"]}",     // literal tab
+    "{\"k\":[\"a\\tb\"]}",    // \t escape: same output bytes
+    "{\"a\010b\":\"v\"}",     // literal backspace in a KEY
+    "{\"a\\u0008b\":\"v\"}",  // \u0008 in a key: same key bytes
+    "{\"k\":{\"s\":\"x\\u000Af\"},\"c\":\"y\\u000Cz\"}",
+    "{\"k\":{\"s\":\"x\nf\"},\"c\":\"y\fz\"}",
+    "{\"k\":[\"u\001v\"]}",  // SOH stays its \u0001 escape in both spellings
+    "{\"k\":[\"u\\u0001v\"]}"};
+  auto const input_col = cudf::test::strings_column_wrapper{rows.begin(), rows.end()};
+  auto const input     = cudf::strings_column_view{input_col};
+
+  auto const result = spark_rapids_jni::from_json_to_raw_map(
+    input,
+    spark_rapids_jni::json_parse_options{
+      .normalize_single_quotes  = default_options.normalize_single_quotes,
+      .allow_leading_zeros      = default_options.allow_leading_zeros,
+      .allow_nonnumeric_numbers = default_options.allow_nonnumeric_numbers,
+      .allow_unquoted_control   = true});
+
+  auto const expected = make_expected_raw_map({{{"k", "[\"a\\tb\"]"}},
+                                               {{"k", "[\"a\\tb\"]"}},
+                                               {{"a\bb", "v"}},
+                                               {{"a\bb", "v"}},
+                                               {{"k", "{\"s\":\"x\\nf\"}"}, {"c", "y\fz"}},
+                                               {{"k", "{\"s\":\"x\\nf\"}"}, {"c", "y\fz"}},
+                                               {{"k", "[\"u\\u0001v\"]"}},
+                                               {{"k", "[\"u\\u0001v\"]"}}},
+                                              all_valid(rows.size()));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*result, *expected);
+
+  // Option off: rows holding a literal control byte anywhere (0, 2, 5, 6) are refused by
+  // the tokenizer and nullify; rows whose controls are escaped parse fine and stay valid.
+  auto const strict_result = raw_map(input);
+  auto const strict_expected =
+    make_expected_raw_map({{},
+                           {{"k", "[\"a\\tb\"]"}},
+                           {},
+                           {{"a\bb", "v"}},
+                           {{"k", "{\"s\":\"x\\nf\"}"}, {"c", "y\fz"}},
+                           {},
+                           {},
+                           {{"k", "[\"u\\u0001v\"]"}}},
+                          {false, true, false, true, true, false, false, true});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*strict_result, *strict_expected);
+  EXPECT_EQ(strict_result->null_count(), 4);
+}
+
 // Sliced (nonzero-offset) input: slice off row 0 of a 3-row column and verify the 2-row result.
 TEST_F(FromJsonTest, RawMapOpt_SlicedInput)
 {
@@ -1714,6 +1771,64 @@ TEST_F(FromJsonTest, RawMapOpt_SlicedInput)
   auto const input  = cudf::strings_column_view{sliced};
 
   auto const expected = make_expected_raw_map({{{"k", "a"}}, {{"k", "b"}}}, all_valid(2));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
+}
+
+// The nested renderer's size accumulator saturates instead of wrapping: at the representability
+// boundary the checked add returns the saturation value (which the strings builder's own
+// column-size-limit check then rejects), and below it the exact sum. Pure host arithmetic -- the
+// boundary is exercised without allocating any oversized data.
+TEST_F(FromJsonTest, RawMapOpt_Render_CheckedSizeBoundary)
+{
+  using spark_rapids_jni::detail::checked_add_render_size;
+  auto const max = cuda::std::numeric_limits<cudf::size_type>::max();
+  EXPECT_EQ(checked_add_render_size(0, 0), 0);
+  EXPECT_EQ(checked_add_render_size(12, 1), 13);          // a 4-byte scalar nested re-render
+  EXPECT_EQ(checked_add_render_size(max - 12, 12), max);  // exact at the boundary: representable
+  EXPECT_EQ(checked_add_render_size(max - 11, 12), max);  // first add past the boundary: saturates
+  EXPECT_EQ(checked_add_render_size(max, 0), max);
+  EXPECT_EQ(checked_add_render_size(max - 1, 1), max);
+}
+
+// The decimal-overflow pre-gate trips at dec_exp > 309 (a nonzero value is `0.<digits> *
+// 10^dec_exp`, so dec_exp = 310 is already beyond finite double range regardless of the digit
+// count). `1e308` (dec_exp = 309) still renders through the engine; `1e309` short-circuits to the
+// quoted Infinity; a long mantissa whose dec_exp = 309 (`123e307` = 1.23e309) is gated too, while
+// `123e306` (dec_exp = 308) renders finite.
+TEST_F(FromJsonTest, RawMapOpt_Render_FloatExpOverflowGate)
+{
+  auto const input_col = cudf::test::strings_column_wrapper{
+    R"({"a":1e308,"b":1e309,"c":123e306,"d":123e307,"e":1.5e308})"};
+  auto const input = cudf::strings_column_view{input_col};
+
+  auto const expected = make_expected_raw_map({{{"a", "1.0E308"},
+                                                {"b", R"("Infinity")"},
+                                                {"c", "1.23E308"},
+                                                {"d", R"("Infinity")"},
+                                                {"e", "1.5E308"}}},
+                                              all_valid(1));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
+}
+
+// Exact-54-bit significands: rounding `18014398509481983.0` (2^54 - 1, an odd exact midpoint) to
+// even must CARRY into the next binade -- losing the carry returns twice the value. Both signs
+// pinned; JDK renders `1.8014398509481984E16` for all three of a/b/c. The neighboring non-carry
+// ties (`6710886399999999999.0` odd / `6710886400000000000.0` even, both `6.7108864E18`) pin that
+// the fold fires only when `keep` actually reaches 2^53.
+TEST_F(FromJsonTest, RawMapOpt_Render_FloatExact54BitCarry)
+{
+  auto const input_col = cudf::test::strings_column_wrapper{
+    R"({"a":18014398509481983.0,"b":-18014398509481983.0,"c":18014398509481984.0,)"
+    R"("d":6710886399999999999.0,"e":6710886400000000000.0,"f":9007199254740991.0})"};
+  auto const input = cudf::strings_column_view{input_col};
+
+  auto const expected = make_expected_raw_map({{{"a", "1.8014398509481984E16"},
+                                                {"b", "-1.8014398509481984E16"},
+                                                {"c", "1.8014398509481984E16"},
+                                                {"d", "6.7108864E18"},
+                                                {"e", "6.7108864E18"},
+                                                {"f", "9.007199254740991E15"}}},
+                                              all_valid(1));
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
 }
 

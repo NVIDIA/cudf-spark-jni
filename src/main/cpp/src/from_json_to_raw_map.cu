@@ -1338,13 +1338,37 @@ __device__ cudf::size_type render_escaped_json_string(char const* json,
       continue;
     }
     if (c < 0x20) {
-      emit_u_escape(c);
+      // Same decoded-control decision as the `\uXXXX` arm below: Spark renders the five short
+      // escapes for either spelling, and other C0 bytes keep their uppercase `\uXXXX`.
+      switch (c) {
+        case 0x08:
+          emit('\\');
+          emit('b');
+          break;
+        case 0x09:
+          emit('\\');
+          emit('t');
+          break;
+        case 0x0A:
+          emit('\\');
+          emit('n');
+          break;
+        case 0x0C:
+          emit('\\');
+          emit('f');
+          break;
+        case 0x0D:
+          emit('\\');
+          emit('r');
+          break;
+        default: emit_u_escape(c); break;
+      }
       ++pos;
       continue;
     }
     // Raw astral lead (F0-F7 stop): decode the 4-byte sequence; F0-F4 well-formed and in range
     // renders the escape pair, anything else copies the lead raw (validated-input unreachable).
-    if (pos + 3 < end) {
+    if (c >= 0xF0 && c <= 0xF4 && pos + 3 < end) {
       unsigned char const b1 = static_cast<unsigned char>(json[pos + 1]);
       unsigned char const b2 = static_cast<unsigned char>(json[pos + 2]);
       unsigned char const b3 = static_cast<unsigned char>(json[pos + 3]);
@@ -1387,8 +1411,10 @@ __device__ cudf::size_type render_nested(cudf::device_span<PdaTokenT const> toke
   // Write a quoted key or string value re-escaped, via a root-scalar parse of its quoted bytes.
   auto const emit_escaped_string = [&](SymbolOffsetT const quoted_begin,
                                        SymbolOffsetT const quoted_end) {
-    size += render_escaped_json_string(
-      json, quoted_begin, quoted_end, out != nullptr ? out + size : nullptr);
+    size = spark_rapids_jni::detail::checked_add_render_size(
+      size,
+      render_escaped_json_string(
+        json, quoted_begin, quoted_end, out != nullptr ? out + size : nullptr));
   };
 
   // A just-closed value makes a following sibling need a ',' separator.
@@ -1431,8 +1457,12 @@ __device__ cudf::size_type render_nested(cudf::device_span<PdaTokenT const> toke
       case token_t::ValueBegin:
         if (prev_closed_value) { emit(','); }
         // The partner `ValueEnd` position is one past the scalar's last byte.
-        size += render_scalar(
-          json, token_positions[i], token_positions[i + 1], out != nullptr ? out + size : nullptr);
+        size = spark_rapids_jni::detail::checked_add_render_size(
+          size,
+          render_scalar(json,
+                        token_positions[i],
+                        token_positions[i + 1],
+                        out != nullptr ? out + size : nullptr));
         prev_closed_value = true;
         ++i;  // skip the ValueEnd partner
         break;
@@ -1604,6 +1634,9 @@ struct transform_fn {
       // passes, and never invoke the parser on bytes it already rejected.
       case token_category::rejected: break;
       case token_category::nested:
+        // `render_nested` saturates its accumulator at `size_type::max()` instead of wrapping, so
+        // an oversized cell makes the strings builder's own size-limit check throw before any
+        // buffer is allocated or written.
         size = render_nested(tokens, token_positions, json, d_token_ids[idx], out);
         break;
       case token_category::null_value: break;  // SQL NULL: empty span, write nothing

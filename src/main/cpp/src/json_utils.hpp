@@ -17,11 +17,13 @@
 #pragma once
 
 #include <cudf/strings/strings_column_view.hpp>
+#include <cudf/types.hpp>
 #include <cudf/utilities/default_stream.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 
 #include <rmm/device_buffer.hpp>
 
+#include <cuda/std/limits>
 #include <cuda/stream>
 
 #include <cstdint>
@@ -29,6 +31,33 @@
 #include <span>
 
 namespace spark_rapids_jni {
+namespace detail {
+
+/**
+ * @brief Accumulate a rendered-string byte count, saturating at the maximum @c size_type.
+ *
+ * A nested cell's rendered byte count is summed from per-token counts in a 32-bit accumulator,
+ * and a 4-byte UTF-8 scalar re-escapes to 12 bytes, so the sum can wrap before the strings column
+ * is ever allocated. The add runs in 64 bits and clamps the result at
+ * @c cuda::std::numeric_limits<cudf::size_type>::max(); the caller (the strings builder) then
+ * fails its own column-size-limit check before any buffer is sized from the poisoned value.
+ * Never call this on a negative or already-saturated accumulator: re-saturating is correct, but
+ * adding to a saturated count is a bug the 64-bit sum would silently absorb.
+ *
+ * @param current The accumulated size so far (non-negative, below saturation).
+ * @param add The byte count to add (non-negative; typically a render step's size).
+ * @return The true sum if representable, else the saturation value.
+ */
+CUDF_HOST_DEVICE constexpr cudf::size_type checked_add_render_size(cudf::size_type const current,
+                                                                   int64_t const add)
+{
+  auto const sum = static_cast<int64_t>(current) + add;
+  return sum >= static_cast<int64_t>(cuda::std::numeric_limits<cudf::size_type>::max())
+           ? cuda::std::numeric_limits<cudf::size_type>::max()
+           : static_cast<cudf::size_type>(sum);
+}
+
+}  // namespace detail
 
 /**
  * @brief Leniency options for the raw-map JSON extraction functions
