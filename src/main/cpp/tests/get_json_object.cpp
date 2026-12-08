@@ -20,6 +20,7 @@
 #include <cudf_test/column_utilities.hpp>
 #include <cudf_test/column_wrapper.hpp>
 #include <cudf_test/cudf_gtest.hpp>
+#include <cudf_test/memory_resource_utilities.hpp>
 
 #include <cudf/column/column.hpp>
 #include <cudf/copying.hpp>
@@ -28,6 +29,9 @@
 #include <cudf/utilities/default_stream.hpp>
 #include <cudf/utilities/error.hpp>
 #include <cudf/utilities/memory_resource.hpp>
+
+#include <rmm/cuda_stream.hpp>
+#include <rmm/mr/statistics_resource_adaptor.hpp>
 
 #include <cuda_runtime_api.h>
 
@@ -837,4 +841,37 @@ TEST_F(GetJsonObjectTest, MergedRouteRowFloorDenyBoundary)
     expect_uniform(
       routed(cudf::strings_column_view{col}, paths, std::vector<char>(8, n == 32)), n, "A");
   }
+}
+
+TEST_F(GetJsonObjectTest, MultiBatchTailNonDefaultStreamAndResources)
+{
+  auto const expanded = quote_bomb(60, true);
+  std::vector<std::string> const rows{
+    R"({"a":"A","b":"B","c":"C","d":"D","e":)" + quote_bomb(60) + "}",
+    R"({"a":"A","b":"B","c":"C","d":"D","e":"E"})"};
+  ASSERT_GT(expanded.size(), rows[0].size());
+  auto const col = col_from(rows);
+  multi_paths const paths{named({"a"}), named({"b"}), named({"c"}), named({"d"}), named({"e"})};
+  rmm::cuda_stream stream{rmm::cuda_stream::flags::non_blocking};
+  auto output_mr    = rmm::mr::statistics_resource_adaptor{mr()};
+  auto temporary_mr = rmm::mr::statistics_resource_adaptor{mr()};
+  cudf::get_default_stream().sync();
+  multi_outputs out;
+  {
+    auto current = cudf::test::scoped_current_device_resource{temporary_mr};
+    out          = spark_rapids_jni::get_json_object_multiple_paths(
+      cudf::strings_column_view{col}, paths, -1, 4, stream, output_mr);
+    stream.synchronize();
+  }
+  EXPECT_GT(output_mr.get_bytes_counter().value, 0);
+  EXPECT_GT(temporary_mr.get_bytes_counter().total, 0);
+  EXPECT_EQ(temporary_mr.get_bytes_counter().value, 0);
+  std::array<std::string, 4> const healthy{"A", "B", "C", "D"};
+  for (std::size_t i = 0; i < healthy.size(); ++i) {
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from({healthy[i], healthy[i]}), *out.at(i));
+  }
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from({expanded, "E"}), *out.at(4));
+  out.clear();
+  stream.synchronize();
+  EXPECT_EQ(output_mr.get_bytes_counter().value, 0);
 }

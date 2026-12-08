@@ -801,7 +801,7 @@ class json_parser_impl {
 
     if (str.size() >= 8) {
       int const misalign = static_cast<int>(reinterpret_cast<uintptr_t>(str.data()) & 7);
-      int const avail    = misalign + static_cast<int>(str.size());
+      int const avail    = misalign + cuda::std::min<int>(str.size(), 8 * width);
       // A partial word stays for the scalar tail to avoid skipping its bytes.
       int const nfull_words    = cuda::std::min(avail / 8, width);
       bool const word_in_range = group_lane < nfull_words;
@@ -1215,13 +1215,15 @@ class json_parser_impl {
   }
 
   // ERROR and SUCCESS end the token stream even before input ends; SUCCESS ignores trailing bytes.
+  // Keep the cooperative instantiation out-of-line to avoid merged-loop bloat while letting the
+  // serial evaluator inline without ABI call overhead.
   __device__ json_token next_token()
   {
-    // These write-only outputs are ignored.
-    char separator = 0;
-    bool matched_field_name;
-    parse_next_token_and_set_current(separator, matched_field_name);
-    return current_token;
+    if constexpr (CoopSkip) {
+      return next_token_noinline();
+    } else {
+      return next_token_impl();
+    }
   }
 
   // The match result is valid only for FIELD_NAME.
@@ -1420,6 +1422,17 @@ class json_parser_impl {
   __device__ inline bool max_nesting_depth_exceeded() const { return max_depth_exceeded; }
 
  private:
+  __device__ json_token next_token_impl()
+  {
+    // These write-only outputs are ignored.
+    char separator = 0;
+    bool matched_field_name;
+    parse_next_token_and_set_current(separator, matched_field_name);
+    return current_token;
+  }
+
+  __device__ __noinline__ json_token next_token_noinline() { return next_token_impl(); }
+
   struct coop_state {
     // Tracks raw backslashes in the last string token; populated only with CoopSkip=true.
     bool token_has_backslash = false;
@@ -1433,7 +1446,7 @@ class json_parser_impl {
   char_range const chars;
   cudf::size_type curr_pos;
   // One bit per nesting level: 1 for object, 0 for array.
-  int64_t context_stack;
+  int64_t context_stack{};
   int stack_size = 0;
   cudf::size_type current_token_start_pos;
   json_token current_token;

@@ -86,7 +86,13 @@ struct path_instruction {
 // Objects are copied whole; only generated arrays need comma state.
 class json_generator {
  public:
-  __device__ json_generator(int _offset = 0) : offset(_offset), output_len(0) {}
+  // Trivial default constructor keeps context stack frames uninitialized until pushed, avoiding
+  // per-row local-memory stores across unused slots.
+  __device__ json_generator() = default;
+  __device__ explicit json_generator(int _offset)
+    : offset(_offset), output_len(0), array_depth(0), is_curr_array_empty(true)
+  {
+  }
 
   // The child writes after this generator in the shared output buffer.
   __device__ json_generator new_child_generator() const
@@ -209,7 +215,7 @@ class json_generator {
  private:
   int offset;  // global buffer offset
   int output_len;
-  int array_depth = 0;
+  int array_depth;
   // Closing an inner array makes its parent non-empty, so one emptiness flag suffices.
   bool is_curr_array_empty;
 };
@@ -313,7 +319,7 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
   };
 
   p.next_token();
-  if (json_token::ERROR == p.get_current_token()) { return parse_failure(json_generator{}); }
+  if (json_token::ERROR == p.get_current_token()) { return parse_failure(json_generator{0}); }
 
   auto const push_context = [&](evaluation_case_path _case_path,
                                 json_generator _g,
@@ -335,7 +341,7 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
     ctx.task_is_done   = false;
   };
 
-  push_context(evaluation_case_path::INVALID, json_generator{}, write_style::RAW, path_commands);
+  push_context(evaluation_case_path::INVALID, json_generator{0}, write_style::RAW, path_commands);
 
   while (stack_size > 0) {
     auto& ctx = stack[stack_size - 1];
@@ -1651,6 +1657,16 @@ struct grouped_upload {
   cuda::device_buffer<std::byte> device;
 };
 
+// Drain an async stream before host staging or forked-stream inputs unwind on throw.
+struct stream_sync_guard {
+  cuda::stream_ref stream;
+  bool armed;
+  ~stream_sync_guard() noexcept
+  {
+    if (armed) { (void)cudaStreamSynchronize(stream.get()); }
+  }
+};
+
 std::optional<grouped_upload> launch_grouped(
   cudf::column_device_view const& input,
   path_batch const& paths,
@@ -1695,9 +1711,11 @@ std::optional<grouped_upload> launch_grouped(
     launch_merged_named(input, merged, plan, max_row_size, depth_error, stream);
   } else {
     auto fork = cudf::detail::fork_streams(stream, 1);
+    stream_sync_guard child_guard{fork[0], true};
     launch_merged_named(input, merged, plan, max_row_size, depth_error, stream);
     kernel_launcher::exec(input, general, depth_error, use_last_non_null, fork[0]);
     cudf::detail::join_streams(fork, stream);
+    child_guard.armed = false;
   }
   return grouped_upload{std::move(host), std::move(device)};
 }
@@ -1713,13 +1731,10 @@ struct batch_workspace {
   cuda::device_buffer<pair_type> pairs;
   std::vector<rmm::device_uvector<char>> scratch;
 
-  batch_workspace(std::size_t max_batch,
-                  std::size_t rows,
-                  cuda::stream_ref stream,
-                  rmm::device_async_resource_ref mr)
+  batch_workspace(std::size_t max_batch, std::size_t rows, cuda::stream_ref stream)
     : host_flags(cudf::detail::make_pinned_vector_async<int8_t>(max_batch + 1, stream)),
       flags(max_batch + 1, stream),
-      pairs(stream, mr, max_batch * rows, cuda::no_init)
+      pairs(stream, cudf::get_current_device_resource_ref(), max_batch * rows, cuda::no_init)
   {
     scratch.reserve(max_batch);
   }
@@ -1745,12 +1760,16 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object_batch(
     CUDF_EXPECTS(path.size() <= MAX_JSON_PATH_DEPTH,
                  "JSON Path has depth exceeds the maximum allowed value.");
   }
-  auto const commands = stage_commands(paths, routes.general, stream);
+  while (workspace.scratch.size() > count) {
+    workspace.scratch.pop_back();
+  }
   while (workspace.scratch.size() < count) {
     workspace.scratch.emplace_back(scratch_size, stream);
   }
   std::vector<json_path_processing_data> host_paths;
   host_paths.reserve(count);
+  auto const commands = stage_commands(paths, routes.general, stream);
+  stream_sync_guard upload_guard{stream, commands.device.has_value()};
   for (std::size_t i = 0; i < count; ++i) {
     host_paths.push_back({commands.paths[i],
                           offsets,
@@ -1767,6 +1786,7 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object_batch(
       workspace.flags.data(),
       errors_size,
       int8_t{0});
+    upload_guard.armed                 = true;
     [[maybe_unused]] auto const upload = launch_grouped(input,
                                                         pass_paths,
                                                         pass_routes,
@@ -1781,6 +1801,7 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object_batch(
                                   cudaMemcpyDefault,
                                   stream.get()));
     stream.sync();
+    upload_guard.armed = false;
     return cudf::host_span<int8_t const>{workspace.host_flags.data(), errors_size};
   };
   auto const first = run_pass(paths, routes);
@@ -1881,7 +1902,7 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
                            ? count
                            : static_cast<std::size_t>(1 + (memory_budget_bytes - 1) / scratch_size);
   auto const max_batch = std::min(width, count);
-  batch_workspace workspace(max_batch, static_cast<std::size_t>(input.size()), stream, mr);
+  batch_workspace workspace(max_batch, static_cast<std::size_t>(input.size()), stream);
   path_batch batch;
   std::vector<char> batch_routes;
   for (std::size_t begin = 0; begin < count; begin += width) {
