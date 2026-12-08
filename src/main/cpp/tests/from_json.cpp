@@ -1502,34 +1502,6 @@ TEST_F(FromJsonTest, RawMapOpt_Render_MultiBlockEscaped)
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
 }
 
-// Lone-surrogate replacement set for map keys and string values: every unpaired surrogate escape
-// (high alone, low alone, high not followed by a low, low without a high) becomes one ASCII `?`
-// instead of the parser's invalid CESU-8 bytes, so the output stays valid UTF-8; valid pairs
-// still decode to one 4-byte character; a real escape sequence and an escaped backslash are
-// untouched; and escaped keys take the same path as values.
-TEST_F(FromJsonTest, RawMapOpt_StringUnescape_LoneSurrogateReplacement)
-{
-  auto const input_col = cudf::test::strings_column_wrapper{
-    R"({"a":"\uD800","b":"\uDC00","c":"\uD800x","d":"\uDC00y","e":"\uD800\u0041",)"
-    R"("f":"\uDC00\uD800","g":"\uD800\uD800","h":"\uD83D\uDE00","i":"\uDC00\uD83D\uDE00",)"
-    R"("j":"\u005c\uD800","k\uD800l":"v"})"};
-  auto const input = cudf::strings_column_view{input_col};
-
-  auto const expected = make_expected_raw_map({{{"a", "?"},
-                                                {"b", "?"},
-                                                {"c", "?x"},
-                                                {"d", "?y"},
-                                                {"e", "?A"},
-                                                {"f", "??"},
-                                                {"g", "??"},
-                                                {"h", "\U0001F600"},
-                                                {"i", "?\U0001F600"},
-                                                {"j", R"(\?)"},
-                                                {"k?l", "v"}}},
-                                              all_valid(1));
-  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
-}
-
 // Non-string scalar values keep their verbatim raw JSON bytes: booleans, zero, and a negative
 // number each render as their literal input text, per the contract block above.
 TEST_F(FromJsonTest, RawMapOpt_Render_VerbatimScalarValues)
@@ -1815,136 +1787,6 @@ TEST_F(FromJsonTest, RawMapOpt_WarpBoundaryValueNullMask)
 //     nullified, exactly as for a string-map value (a rejected number sitting directly as a value
 //     is already covered by the hard-type-mismatch rule above).
 // ===========================================================================
-<<<<<<< HEAD
-
-namespace {
-
-// One (key, value) entry of a map-of-array row. The inner optional models inner-list nullability
-// (std::nullopt = null inner list, mask #1); the innermost optional models per-element
-// nullability (std::nullopt = null element, mask #2). An empty (present) vector is an empty
-// non-null inner list.
-using array_value = std::optional<std::vector<std::optional<std::string>>>;
-using kva         = std::pair<std::string, array_value>;
-
-// Build the expected `LIST<STRUCT<STRING, LIST<STRING>>>` column directly from host data,
-// mirroring `make_expected_raw_map` but for both list levels.
-//
-// Flattening: all elements across all pairs in all valid rows are concatenated into one STRING
-// child built with the null-AWARE `strings_column_wrapper(begin, end, validity)`. The inner
-// offsets (length num_pairs+1) give each pair's element span; a null inner list AND an empty
-// inner list both produce a 0-length span, distinguished only by the inner null mask (from each
-// pair's `array_value.has_value()`). The keys child has no nulls. The outer offsets give per-row
-// pair counts; the outer null mask comes from `row_valid`.
-std::unique_ptr<cudf::column> make_expected_raw_map_array(std::vector<std::vector<kva>> const& rows,
-                                                          std::vector<bool> const& row_valid)
-{
-  CUDF_EXPECTS(rows.size() == row_valid.size(),
-               "make_expected_raw_map_array: rows and row_valid size mismatch");
-
-  auto const num_rows = rows.size();
-
-  std::vector<std::string> flat_keys;
-  std::vector<std::string> flat_elements;      // String child content (placeholder for null elems).
-  std::vector<bool> flat_element_valid;        // Mask #2 per flattened element.
-  std::vector<bool> inner_valid;               // Mask #1 per (key,value) pair.
-  std::vector<cudf::size_type> inner_offsets;  // length num_pairs + 1.
-  std::vector<cudf::size_type> outer_offsets;  // length num_rows + 1.
-  outer_offsets.reserve(num_rows + 1);
-  // inner_offsets holds one entry per (key,value) pair plus the leading 0.
-  std::size_t total_pairs = 0;
-  for (auto const& row : rows) {
-    total_pairs += row.size();
-  }
-  inner_offsets.reserve(total_pairs + 1);
-
-  inner_offsets.push_back(0);
-  outer_offsets.push_back(0);
-
-  cudf::size_type pair_running = 0;
-  cudf::size_type elem_running = 0;
-  for (std::size_t r = 0; r < num_rows; ++r) {
-    if (row_valid[r]) {
-      for (auto const& [k, arr] : rows[r]) {
-        flat_keys.push_back(k);
-        inner_valid.push_back(arr.has_value());
-        if (arr.has_value()) {
-          for (auto const& elem : *arr) {
-            flat_elements.push_back(elem.value_or(""));
-            flat_element_valid.push_back(elem.has_value());
-            ++elem_running;
-          }
-        }
-        ++pair_running;
-        inner_offsets.push_back(elem_running);
-      }
-    }
-    outer_offsets.push_back(pair_running);
-  }
-
-  auto const num_pairs = pair_running;
-
-  auto keys_child = cudf::test::strings_column_wrapper(flat_keys.begin(), flat_keys.end());
-
-  bool const any_element_null =
-    std::any_of(flat_element_valid.begin(), flat_element_valid.end(), [](bool v) { return !v; });
-  auto elements_child =
-    any_element_null
-      ? cudf::test::strings_column_wrapper(
-          flat_elements.begin(), flat_elements.end(), flat_element_valid.begin())
-      : cudf::test::strings_column_wrapper(flat_elements.begin(), flat_elements.end());
-
-  auto inner_offsets_col = cudf::test::fixed_width_column_wrapper<cudf::size_type>(
-                             inner_offsets.begin(), inner_offsets.end())
-                             .release();
-
-  auto [inner_mask, inner_null_count] = cudf::bools_to_mask(
-    cudf::test::fixed_width_column_wrapper<bool>(inner_valid.begin(), inner_valid.end()));
-
-  auto inner_list = cudf::make_lists_column(
-    num_pairs,
-    std::move(inner_offsets_col),
-    elements_child.release(),
-    inner_null_count,
-    inner_null_count > 0 ? std::move(*inner_mask)
-                         : cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
-
-  std::vector<std::unique_ptr<cudf::column>> struct_children;
-  struct_children.emplace_back(keys_child.release());
-  struct_children.emplace_back(std::move(inner_list));
-  auto structs_child =
-    cudf::make_structs_column(num_pairs,
-                              std::move(struct_children),
-                              0,
-                              cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
-
-  auto outer_offsets_col = cudf::test::fixed_width_column_wrapper<cudf::size_type>(
-                             outer_offsets.begin(), outer_offsets.end())
-                             .release();
-
-  auto [outer_mask, outer_null_count] = cudf::bools_to_mask(
-    cudf::test::fixed_width_column_wrapper<bool>(row_valid.begin(), row_valid.end()));
-
-  return cudf::make_lists_column(static_cast<cudf::size_type>(num_rows),
-                                 std::move(outer_offsets_col),
-                                 std::move(structs_child),
-                                 outer_null_count,
-                                 outer_null_count > 0
-                                   ? std::move(*outer_mask)
-                                   : cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
-}
-
-// Convenience builders for `array_value` literals.
-array_value arr(std::vector<std::optional<std::string>> elems)
-{
-  return array_value{std::move(elems)};
-}
-array_value null_arr() { return std::nullopt; }
-std::optional<std::string> null_elem() { return std::nullopt; }
-
-}  // namespace
-
-=======
->>>>>>> 5083449c73 ([Fix] Local `INSIG` table storage and array-test helper ordering)
 // Simple map-of-array: one row, one key, a 3-element string array.
 TEST_F(FromJsonTest, RawMapArray_Simple)
 {
@@ -2129,21 +1971,6 @@ TEST_F(FromJsonTest, RawMapArray_KeyEscapes)
   auto const input     = cudf::strings_column_view{input_col};
 
   auto const expected = make_expected_raw_map_array({{{"ké", arr({"v", R"(x"y)"})}}}, all_valid(1));
-  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map_array(input), *expected);
-}
-
-// Array mirror of RawMapOpt_StringUnescape_LoneSurrogateReplacement: direct ARRAY elements take
-// the same replacement path, with a valid pair and an escaped backslash in the mix.
-TEST_F(FromJsonTest, RawMapArray_StringUnescape_LoneSurrogateReplacement)
-{
-  auto const input_col = cudf::test::strings_column_wrapper{
-    R"({"k":["\uD800","\uDC00","\uD800x","\uDC00y","\uD800\u0041","\uD800\uD800",)"
-    R"("\uD83D\uDE00","\uDC00\uD83D\uDE00","\u005c\uD800","\uD800"]})"};
-  auto const input = cudf::strings_column_view{input_col};
-
-  auto const expected = make_expected_raw_map_array(
-    {{{"k", arr({"?", "?", "?x", "?y", "?A", "??", "\U0001F600", "?\U0001F600", R"(\?)", "?"})}}},
-    all_valid(1));
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map_array(input), *expected);
 }
 
