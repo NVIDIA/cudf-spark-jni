@@ -20,6 +20,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -77,18 +78,33 @@ public class PageableMemoryPoolTest {
     assertTrue(PageableMemoryPool.isInitialized());
     AtomicReference<Throwable> failure = new AtomicReference<>();
     Thread[] workers = new Thread[8];
+
+    // Each worker counts down after its first allocate and free, so shutdown runs while every
+    // worker is using the pool.
+    CountDownLatch allUsingThePool = new CountDownLatch(workers.length);
     for (int i = 0; i < workers.length; i++) {
       workers[i] = new Thread(() -> {
+        boolean counted = false;
         try {
           HostMemoryBuffer buffer;
           while ((buffer = PageableMemoryPool.tryAllocate(4096)) != null) {
             buffer.close();
+            if (!counted) {
+              allUsingThePool.countDown();
+              counted = true;
+            }
           }
         } catch (IllegalStateException closed) {
 
           // An allocate or free that reached the pool after close().
         } catch (Throwable t) {
           failure.compareAndSet(null, t);
+        } finally {
+          if (!counted) {
+            failure.compareAndSet(null,
+                new AssertionError("a worker exited before its first allocate and free"));
+            allUsingThePool.countDown();
+          }
         }
       });
 
@@ -96,6 +112,7 @@ public class PageableMemoryPoolTest {
       workers[i].setDaemon(true);
       workers[i].start();
     }
+    allUsingThePool.await();
     PageableMemoryPool.shutdown();
     for (Thread worker : workers) {
       worker.join();
