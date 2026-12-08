@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, NVIDIA CORPORATION.
+ * Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -43,6 +43,30 @@ public class PageableMemoryPoolTest {
       assertNotNull(buffer);
       assertNull(PageableMemoryPool.tryAllocate(2 * 1024 * 1024));
     }
+  }
+
+  @Test
+  public void alignedAllocationsAreAlignedAndFreeTheirPadding() {
+    long poolSize = 1024 * 1024;
+    PageableMemoryPool.initialize(poolSize, 2);
+
+    // Push the next free block off a 4 KiB boundary.
+    try (HostMemoryBuffer small = PageableMemoryPool.tryAllocate(256)) {
+      HostMemoryBuffer a = PageableMemoryPool.tryAllocate(5000, 4096);
+      HostMemoryBuffer b = PageableMemoryPool.tryAllocate(8192, 4096);
+      assertNotNull(a);
+      assertNotNull(b);
+      assertEquals(0, a.getAddress() % 4096);
+      assertEquals(0, b.getAddress() % 4096);
+      a.close();
+      b.close();
+    }
+
+    // Everything was returned, padding included.
+    try (HostMemoryBuffer whole = PageableMemoryPool.tryAllocate(poolSize)) {
+      assertNotNull(whole);
+    }
+    assertThrows(IllegalArgumentException.class, () -> PageableMemoryPool.tryAllocate(10, 3000));
   }
 
   @Test
