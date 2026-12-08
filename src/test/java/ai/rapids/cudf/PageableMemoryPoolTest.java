@@ -18,6 +18,7 @@ package ai.rapids.cudf;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -70,6 +71,7 @@ public class PageableMemoryPoolTest {
   }
 
   @Test
+  @Timeout(60)
   public void shutdownWhileAllocatingAndFreeing() throws InterruptedException {
     PageableMemoryPool.initialize(64 * 1024 * 1024, 2);
     assertTrue(PageableMemoryPool.isInitialized());
@@ -89,6 +91,9 @@ public class PageableMemoryPoolTest {
           failure.compareAndSet(null, t);
         }
       });
+
+      // A deadlocked worker must not keep the test JVM alive after the timeout fails the test.
+      workers[i].setDaemon(true);
       workers[i].start();
     }
     PageableMemoryPool.shutdown();
