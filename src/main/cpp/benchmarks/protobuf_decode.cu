@@ -1498,6 +1498,7 @@ static void BM_protobuf_repeated_child_string_build(nvbench::state& state)
                                                                   work.total_count,
                                                                   location_provider,
                                                                   valid,
+                                                                  schema.repair_invalid_utf8(),
                                                                   stream,
                                                                   mr);
       auto offsets_column =

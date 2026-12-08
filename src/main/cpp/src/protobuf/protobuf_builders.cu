@@ -372,6 +372,7 @@ std::unique_ptr<cudf::column> build_repeated_string_column(
   protobuf_field_meta_view field,
   repeated_field_work work,
   rmm::device_uvector<protobuf_error>& d_error,
+  bool repair_invalid_utf8,
   cuda::stream_ref stream,
   rmm::device_async_resource_ref mr)
 {
@@ -380,14 +381,15 @@ std::unique_ptr<cudf::column> build_repeated_string_column(
   auto const total_count = work.total_count;
   auto& occurrences      = work.occurrences;
   auto const is_bytes    = field.output_type.id() == cudf::type_id::LIST;
+  auto const repair_utf8 = !is_bytes && repair_invalid_utf8;
   // Extract string lengths from occurrences
   auto const scratch_mr = cudf::get_current_device_resource_ref();
   rmm::device_uvector<int32_t> str_lengths(total_count, stream, scratch_mr);
   auto const threads = THREADS_PER_BLOCK;
   auto const blocks  = static_cast<int>((total_count + threads - 1u) / threads);
   field_occurrence_location_provider loc_provider{input, {}, occurrences.data()};
-  // STRING must size repaired UTF-8; BYTES can reuse the encoded payload length.
-  if (is_bytes) {
+  // STRING with UTF-8 repair sizes repaired bytes; BYTES and raw STRING reuse payload length.
+  if (!repair_utf8) {
     extract_lengths_kernel<field_occurrence_location_provider>
       <<<blocks, threads, 0, stream.get()>>>(loc_provider, total_count, str_lengths.data());
   } else {
@@ -406,7 +408,7 @@ std::unique_ptr<cudf::column> build_repeated_string_column(
     auto const* message_data = input.message_data;
     auto* chars_ptr          = chars.data();
 
-    if (!is_bytes) {
+    if (repair_utf8) {
       copy_repaired_utf8_kernel<field_occurrence_location_provider>
         <<<blocks, threads, 0, stream.get()>>>(
           input.message_data, loc_provider, total_count, offsets_data, chars_ptr);

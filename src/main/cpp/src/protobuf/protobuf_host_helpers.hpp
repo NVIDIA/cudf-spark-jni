@@ -95,6 +95,7 @@ class protobuf_schema {
   [[nodiscard]] protobuf_field_meta_view field(int schema_idx) const;
   [[nodiscard]] std::vector<int> const& children(int parent_schema_idx) const;
   [[nodiscard]] bool is_output(int schema_idx) const;
+  [[nodiscard]] bool repair_invalid_utf8() const { return context_.repair_invalid_utf8; }
   [[nodiscard]] enum_string_lookup_tables enum_lookup(int schema_idx,
                                                       cuda::stream_ref stream) const;
 
@@ -613,6 +614,7 @@ std::unique_ptr<cudf::column> build_repeated_string_column(
   protobuf_field_meta_view field,
   repeated_field_work work,
   rmm::device_uvector<protobuf_error>& d_error,
+  bool repair_invalid_utf8,
   cuda::stream_ref stream,
   rmm::device_async_resource_ref mr);
 

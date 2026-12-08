@@ -108,7 +108,8 @@ Java_com_nvidia_spark_rapids_jni_Protobuf_decodeToStruct(JNIEnv* env,
                                                          jobjectArray default_strings,
                                                          jobjectArray enum_valid_values,
                                                          jobjectArray enum_names,
-                                                         jboolean fail_on_errors)
+                                                         jboolean fail_on_errors,
+                                                         jboolean repair_invalid_utf8)
 {
   auto const all_inputs_valid = binary_input_view && field_numbers && parent_indices &&
                                 depth_levels && wire_types && output_type_ids && encodings &&
@@ -205,15 +206,17 @@ Java_com_nvidia_spark_rapids_jni_Protobuf_decodeToStruct(JNIEnv* env,
         });
     if (env->ExceptionCheck()) { return 0; }
 
-    spark_rapids_jni::protobuf::protobuf_decode_context context{std::move(schema),
-                                                                std::move(default_int_values),
-                                                                std::move(default_float_values),
-                                                                std::move(default_bool_values),
-                                                                std::move(default_string_values),
-                                                                std::move(enum_values),
-                                                                std::move(enum_name_values),
-                                                                static_cast<bool>(fail_on_errors),
-                                                                std::move(output_fields)};
+    spark_rapids_jni::protobuf::protobuf_decode_context context{
+      std::move(schema),
+      std::move(default_int_values),
+      std::move(default_float_values),
+      std::move(default_bool_values),
+      std::move(default_string_values),
+      std::move(enum_values),
+      std::move(enum_name_values),
+      static_cast<bool>(fail_on_errors),
+      std::move(output_fields),
+      static_cast<bool>(repair_invalid_utf8)};
 
     auto result = spark_rapids_jni::protobuf::decode_protobuf_to_struct(
       *input, context, cudf::get_default_stream(), cudf::get_current_device_resource_ref());

@@ -64,7 +64,8 @@ protobuf_decode_context::protobuf_decode_context(
   std::vector<cudf::detail::host_vector<int32_t>> enum_valid_values,
   std::vector<std::vector<cudf::detail::host_vector<uint8_t>>> enum_names,
   bool fail_on_errors,
-  std::vector<bool> output_fields)
+  std::vector<bool> output_fields,
+  bool repair_invalid_utf8)
   : schema(std::move(schema)),
     default_ints(std::move(default_ints)),
     default_floats(std::move(default_floats)),
@@ -73,7 +74,8 @@ protobuf_decode_context::protobuf_decode_context(
     enum_valid_values(std::move(enum_valid_values)),
     enum_names(std::move(enum_names)),
     fail_on_errors(fail_on_errors),
-    output_fields(std::move(output_fields))
+    output_fields(std::move(output_fields)),
+    repair_invalid_utf8(repair_invalid_utf8)
 {
   detail::validate_decode_context(*this);
 }
@@ -81,10 +83,15 @@ protobuf_decode_context::protobuf_decode_context(
 protobuf_decode_context::protobuf_decode_context(std::vector<nested_field_descriptor> schema,
                                                  bool fail_on_errors,
                                                  cuda::stream_ref stream,
-                                                 std::vector<bool> output_fields)
+                                                 std::vector<bool> output_fields,
+                                                 bool repair_invalid_utf8)
   // List-initialization captures the field count before moving schema.
-  : protobuf_decode_context{
-      schema.size(), std::move(schema), fail_on_errors, stream, std::move(output_fields)}
+  : protobuf_decode_context{schema.size(),
+                            std::move(schema),
+                            fail_on_errors,
+                            stream,
+                            std::move(output_fields),
+                            repair_invalid_utf8}
 {
 }
 
@@ -92,7 +99,8 @@ protobuf_decode_context::protobuf_decode_context(std::size_t num_fields,
                                                  std::vector<nested_field_descriptor> schema,
                                                  bool fail_on_errors,
                                                  cuda::stream_ref stream,
-                                                 std::vector<bool> output_fields)
+                                                 std::vector<bool> output_fields,
+                                                 bool repair_invalid_utf8)
   : protobuf_decode_context(
       std::move(schema),
       std::vector<int64_t>(num_fields, 0),
@@ -102,7 +110,8 @@ protobuf_decode_context::protobuf_decode_context(std::size_t num_fields,
       make_empty_metadata<int32_t>(num_fields, stream),
       std::vector<std::vector<cudf::detail::host_vector<uint8_t>>>(num_fields),
       fail_on_errors,
-      std::move(output_fields))
+      std::move(output_fields),
+      repair_invalid_utf8)
 {
 }
 
@@ -833,14 +842,28 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
             column_map[schema_idx] = build_repeated_enum_string_column(
               binary_input, input, recursive_context, std::move(w), stream, mr);
           } else {
-            column_map[schema_idx] = build_repeated_string_column(
-              binary_input, input, field_meta, std::move(w), d_error, stream, mr);
+            column_map[schema_idx] =
+              build_repeated_string_column(binary_input,
+                                           input,
+                                           field_meta,
+                                           std::move(w),
+                                           d_error,
+                                           schema_context.repair_invalid_utf8(),
+                                           stream,
+                                           mr);
           }
           break;
         }
         case cudf::type_id::LIST:  // bytes as LIST<INT8>
-          column_map[schema_idx] = build_repeated_string_column(
-            binary_input, input, field_meta, std::move(w), d_error, stream, mr);
+          column_map[schema_idx] =
+            build_repeated_string_column(binary_input,
+                                         input,
+                                         field_meta,
+                                         std::move(w),
+                                         d_error,
+                                         schema_context.repair_invalid_utf8(),
+                                         stream,
+                                         mr);
           break;
         case cudf::type_id::STRUCT: {
           auto const& child_field_indices = schema_context.children(schema_idx);
