@@ -88,7 +88,6 @@ field_descriptor_bundle make_field_descriptors(std::vector<int> const& field_ind
     build_lookup
       ? build_field_lookup_table(h_descriptors.data(), static_cast<int>(h_descriptors.size()))
       : std::vector<int>{};
->>>>>>> nvidia/main
 
   // Pre-allocate all device buffers so a failed allocation leaves no copy in flight, then
   // finish every upload before returning and destroying the host staging vectors.

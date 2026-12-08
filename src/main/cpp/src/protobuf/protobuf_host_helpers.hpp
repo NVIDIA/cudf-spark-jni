@@ -93,8 +93,7 @@ inline void copy_host_to_device_sync(std::array<host_to_device_copy, N> const& c
   }
   if (count == 0) { return; }
   try {
-    CUDF_CUDA_TRY(
-      cudf::detail::memcpy_batch_async(dsts.data(), srcs.data(), sizes.data(), count, stream));
+    CUDF_CUDA_TRY(memcpy_batch_async(dsts.data(), srcs.data(), sizes.data(), count, stream));
   } catch (...) {
     // Drain any copies already queued before unwinding frees their host sources.
     if (auto const status = cudaStreamSynchronize(stream.get()); status != cudaSuccess) {
