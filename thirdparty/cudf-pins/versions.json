@@ -26,8 +26,8 @@
     "cuco" : 
     {
       "always_download" : true,
-      "url" : "https://github.com/NVIDIA/cuCollections/archive/8ed532dc0ba3ba664d1d41027269908ddcde04c8.tar.gz",
-      "url_hash" : "SHA256=676f95da52d8ac6a6b3f494b33757112755322685d010dfa30779e200b412ec6",
+      "url" : "https://github.com/NVIDIA/cuCollections/archive/9f69f1f17c1c45a2dc4038c29a26dc42dee9847f.tar.gz",
+      "url_hash" : "SHA256=16e015751eb4a7e7d7c1fa784f0e162395bfaafff89767eae5df393e6bd3d85d",
       "version" : "0.0.1"
     },
     "dlpack" : 
@@ -51,7 +51,7 @@
     {
       "always_download" : true,
       "git_shallow" : false,
-      "git_tag" : "ac51a331fbbd2d13b47238887a46ff80c00e6ed5",
+      "git_tag" : "8d3cab5e2f539900f452a42bf8776ac2e2b11734",
       "git_url" : "https://github.com/rapidsai/kvikio.git",
       "source_subdir" : "cpp",
       "version" : "27.02"
