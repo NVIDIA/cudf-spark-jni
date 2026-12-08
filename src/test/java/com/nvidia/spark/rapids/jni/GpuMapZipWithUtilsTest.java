@@ -17,8 +17,10 @@
 package com.nvidia.spark.rapids.jni;
 
 import ai.rapids.cudf.ColumnVector;
+import ai.rapids.cudf.CudfColumnSizeOverflowException;
 import ai.rapids.cudf.DType;
 import ai.rapids.cudf.HostColumnVector;
+import ai.rapids.cudf.Scalar;
 
 import org.junit.jupiter.api.Test;
 
@@ -27,6 +29,7 @@ import java.util.Arrays;
 import java.util.List;
 
 import static ai.rapids.cudf.AssertUtils.assertColumnsAreEqual;
+import static org.junit.jupiter.api.Assertions.assertThrowsExactly;
 
 /**
  * Tests for {@link GpuMapZipWithUtils#mapZip} covering the regressions in
@@ -241,6 +244,30 @@ public class GpuMapZipWithUtilsTest {
           assertColumnsAreEqual(expected, result);
         }
       }
+    }
+  }
+
+  @Test
+  void comparisonCountOverflowThrowsColumnSizeOverflowException() {
+    // A single row with 65536 keys and 65536 values needs 2^32 comparisons,
+    // which overflows the 32-bit size_type arithmetic; mapZip must surface
+    // CudfColumnSizeOverflowException instead of wrapping the count.
+    try (Scalar zero = Scalar.fromInt(0);
+         ColumnVector keys1 = ColumnVector.sequence(zero, 65536);
+         ColumnVector vals1 = ColumnVector.sequence(zero, 65536);
+         ColumnVector entries1 = ColumnVector.makeStruct(keys1, vals1);
+         ColumnVector offsets1 = ColumnVector.fromInts(0, 65536);
+         ColumnVector col1 = entries1.makeListFromOffsets(1, offsets1);
+         ColumnVector keys2 = ColumnVector.sequence(zero, 65536);
+         ColumnVector vals2 = ColumnVector.sequence(zero, 65536);
+         ColumnVector entries2 = ColumnVector.makeStruct(keys2, vals2);
+         ColumnVector offsets2 = ColumnVector.fromInts(0, 65536);
+         ColumnVector col2 = entries2.makeListFromOffsets(1, offsets2)) {
+      assertThrowsExactly(CudfColumnSizeOverflowException.class, () -> {
+        try (ColumnVector ignored = GpuMapZipWithUtils.mapZip(col1, col2)) {
+          // never reached
+        }
+      });
     }
   }
 }

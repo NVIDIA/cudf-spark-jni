@@ -15,6 +15,7 @@
  */
 
 #include "map_zip_with_utils.hpp"
+#include "nvtx_ranges.hpp"
 
 #include <cudf/column/column_factories.hpp>
 #include <cudf/copying.hpp>
@@ -42,6 +43,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <stdexcept>
 
 using namespace cudf;
 
@@ -253,7 +255,8 @@ std::unique_ptr<column> indices_of(
                    total_compares_per_row + num_lists,
                    int64_t{0});
   CUDF_EXPECTS(total_compares_64 <= std::numeric_limits<size_type>::max(),
-               "Input Maps are too large to process");
+               "Input Maps are too large to process",
+               std::overflow_error);
   auto const total_compares = static_cast<size_type>(total_compares_64);
 
   // Results are pre-filled with an out-of-bounds index; any valid match
@@ -284,6 +287,10 @@ std::unique_ptr<column> indices_of(
       if (keys_nulls[keys_label] || values_nulls[keys_label]) { return size_type{0}; }
       return values_sizes[keys_label];
     }));
+
+  CUDF_EXPECTS(num_keys < std::numeric_limits<size_type>::max(),
+               "Input Maps are too large to process",
+               std::overflow_error);
 
   // Calculate cumulative offsets for the associated list sizes
   // This gives us the starting position for each key's value comparisons
@@ -348,6 +355,20 @@ std::unique_ptr<column> indices_of(
   }
   return results;
 }
+
+/**
+ * @brief Return the `idx`-th child of a struct column view, avoiding the
+ *        popcount/stream synchronization inside `get_sliced_child` when the
+ *        struct view already covers the entire unsliced child.
+ */
+column_view get_struct_child(column_view const& struct_col, size_type idx, cuda::stream_ref stream)
+{
+  auto const child = struct_col.child(idx);
+  if (struct_col.offset() == 0 && struct_col.size() == child.size() && child.offset() == 0) {
+    return child;
+  }
+  return cudf::structs_column_view(struct_col).get_sliced_child(idx, stream);
+}
 }  // namespace
 
 std::unique_ptr<cudf::column> map_zip(
@@ -356,6 +377,7 @@ std::unique_ptr<cudf::column> map_zip(
   cuda::stream_ref stream,              // CUDA stream for asynchronous execution
   rmm::device_async_resource_ref mr)    // Memory resource for allocations
 {
+  SRJ_FUNC_RANGE();
   CUDF_EXPECTS(col1.child().type().id() == cudf::type_id::STRUCT,
                "col1 must have exactly 1 child (STRUCT) column.");
   CUDF_EXPECTS(col1.child().num_children() == 2,
@@ -398,41 +420,37 @@ std::unique_ptr<cudf::column> map_zip(
 
   // Extract keys and values from the first map column (col1)
   // Create a column view that represents the keys and values part of col1
-  auto const map1_keys = column_view{
-    data_type{type_id::LIST},
-    col1.size(),
-    nullptr,
-    col1.null_mask(),
-    col1.null_count(),
-    col1.offset(),
-    {col1.offsets(), cudf::structs_column_view(col1.child()).get_sliced_child(0, stream)}};
-  auto const map1_values = column_view{
-    data_type{type_id::LIST},
-    col1.size(),
-    nullptr,
-    col1.null_mask(),
-    col1.null_count(),
-    col1.offset(),
-    {col1.offsets(), cudf::structs_column_view(col1.child()).get_sliced_child(1, stream)}};
+  auto const map1_keys   = column_view{data_type{type_id::LIST},
+                                     col1.size(),
+                                     nullptr,
+                                     col1.null_mask(),
+                                     col1.null_count(),
+                                     col1.offset(),
+                                       {col1.offsets(), get_struct_child(col1.child(), 0, stream)}};
+  auto const map1_values = column_view{data_type{type_id::LIST},
+                                       col1.size(),
+                                       nullptr,
+                                       col1.null_mask(),
+                                       col1.null_count(),
+                                       col1.offset(),
+                                       {col1.offsets(), get_struct_child(col1.child(), 1, stream)}};
 
   // Extract keys and values from the second map column (col2)
   // Create a column view that represents the keys and values part of col2
-  auto const map2_keys = column_view{
-    data_type{type_id::LIST},
-    col2.size(),
-    nullptr,
-    col2.null_mask(),
-    col2.null_count(),
-    col2.offset(),
-    {col2.offsets(), cudf::structs_column_view(col2.child()).get_sliced_child(0, stream)}};
-  auto const map2_values = column_view{
-    data_type{type_id::LIST},
-    col2.size(),
-    nullptr,
-    col2.null_mask(),
-    col2.null_count(),
-    col2.offset(),
-    {col2.offsets(), cudf::structs_column_view(col2.child()).get_sliced_child(1, stream)}};
+  auto const map2_keys   = column_view{data_type{type_id::LIST},
+                                     col2.size(),
+                                     nullptr,
+                                     col2.null_mask(),
+                                     col2.null_count(),
+                                     col2.offset(),
+                                       {col2.offsets(), get_struct_child(col2.child(), 0, stream)}};
+  auto const map2_values = column_view{data_type{type_id::LIST},
+                                       col2.size(),
+                                       nullptr,
+                                       col2.null_mask(),
+                                       col2.null_count(),
+                                       col2.offset(),
+                                       {col2.offsets(), get_struct_child(col2.child(), 1, stream)}};
 
   // Find the union of all unique keys from both maps, keeping the first
   // occurrence so the output preserves map1 keys followed by map2-only keys.

@@ -28,6 +28,8 @@
 #include <algorithm>
 #include <cstdint>
 #include <limits>
+#include <numeric>
+#include <stdexcept>
 
 using namespace cudf;
 using indices_col = cudf::test::fixed_width_column_wrapper<cudf::size_type>;
@@ -927,6 +929,37 @@ TEST_F(MapZipWithUtilsTests, EmptyColumnsAndAllNullMapsTest)
     auto const& map_structs = results->view().child(1);
     ASSERT_EQ(map_structs.type().id(), cudf::type_id::STRUCT);
     ASSERT_EQ(map_structs.num_children(), 2);
+    EXPECT_EQ(map_structs.child(0).type(), cudf::data_type{cudf::type_id::INT32});
+    ASSERT_EQ(map_structs.child(1).type().id(), cudf::type_id::STRUCT);
+    ASSERT_EQ(map_structs.child(1).num_children(), 2);
+    EXPECT_EQ(map_structs.child(1).child(0).type(), cudf::data_type{cudf::type_id::INT32});
+    EXPECT_EQ(map_structs.child(1).child(1).type(), cudf::data_type{cudf::type_id::INT32});
+  }
+  {
+    // 0-row inputs with heterogeneous value types must preserve each side's
+    // value type inside the zipped STRUCT<V1, V2> child.
+    auto keys1     = cudf::make_empty_column(cudf::type_id::INT32);
+    auto vals1     = cudf::make_empty_column(cudf::type_id::STRING);
+    auto list_col1 = make_map_column(std::move(keys1), std::move(vals1), {});
+
+    auto keys2     = cudf::make_empty_column(cudf::type_id::INT32);
+    auto vals2     = cudf::make_empty_column(cudf::type_id::INT64);
+    auto list_col2 = make_map_column(std::move(keys2), std::move(vals2), {});
+
+    auto results = spark_rapids_jni::map_zip(cudf::lists_column_view(*list_col1),
+                                             cudf::lists_column_view(*list_col2));
+
+    ASSERT_EQ(results->size(), 0);
+    EXPECT_EQ(results->null_count(), 0);
+    ASSERT_EQ(results->view().num_children(), 2);
+    auto const& map_structs = results->view().child(1);
+    ASSERT_EQ(map_structs.type().id(), cudf::type_id::STRUCT);
+    ASSERT_EQ(map_structs.num_children(), 2);
+    EXPECT_EQ(map_structs.child(0).type(), cudf::data_type{cudf::type_id::INT32});
+    ASSERT_EQ(map_structs.child(1).type().id(), cudf::type_id::STRUCT);
+    ASSERT_EQ(map_structs.child(1).num_children(), 2);
+    EXPECT_EQ(map_structs.child(1).child(0).type(), cudf::data_type{cudf::type_id::STRING});
+    EXPECT_EQ(map_structs.child(1).child(1).type(), cudf::data_type{cudf::type_id::INT64});
   }
   {
     // All rows are valid but every map is empty.
@@ -1165,13 +1198,14 @@ TEST_F(MapZipWithUtilsTests, SlicedInputWithNullsAndEmptySliceTest)
   }
   {
     // A 0-row slice takes the empty path and still returns a valid
-    // LIST<STRUCT<K, STRUCT<V1, V2>>> column.
+    // LIST<STRUCT<K, STRUCT<V1, V2>>> column; heterogeneous value types
+    // (STRING vs INT64) must be preserved in the result schema.
     auto keys1     = cudf::test::fixed_width_column_wrapper<int32_t>{1, 2};
-    auto vals1     = cudf::test::fixed_width_column_wrapper<int32_t>{10, 20};
+    auto vals1     = cudf::test::strings_column_wrapper{"a", "b"};
     auto list_col1 = make_map_column(keys1.release(), vals1.release(), {0, 1, 2});
 
     auto keys2     = cudf::test::fixed_width_column_wrapper<int32_t>{1, 3};
-    auto vals2     = cudf::test::fixed_width_column_wrapper<int32_t>{100, 300};
+    auto vals2     = cudf::test::fixed_width_column_wrapper<int64_t>{100, 300};
     auto list_col2 = make_map_column(keys2.release(), vals2.release(), {0, 1, 2});
 
     auto const sliced1 = cudf::slice(list_col1->view(), {1, 1})[0];
@@ -1186,6 +1220,11 @@ TEST_F(MapZipWithUtilsTests, SlicedInputWithNullsAndEmptySliceTest)
     auto const& map_structs = results->view().child(1);
     ASSERT_EQ(map_structs.type().id(), cudf::type_id::STRUCT);
     ASSERT_EQ(map_structs.num_children(), 2);
+    EXPECT_EQ(map_structs.child(0).type(), cudf::data_type{cudf::type_id::INT32});
+    ASSERT_EQ(map_structs.child(1).type().id(), cudf::type_id::STRUCT);
+    ASSERT_EQ(map_structs.child(1).num_children(), 2);
+    EXPECT_EQ(map_structs.child(1).child(0).type(), cudf::data_type{cudf::type_id::STRING});
+    EXPECT_EQ(map_structs.child(1).child(1).type(), cudf::data_type{cudf::type_id::INT64});
   }
 }
 
@@ -1231,6 +1270,114 @@ TEST_F(MapZipWithUtilsTests, NullMapRowsWithNonEmptyOffsetsAndNullValuesTest)
       cudf::test::fixed_width_column_wrapper<int32_t>({0, 20, 0, 0}, {0, 1, 0, 0});
     auto const expected_v2 =
       cudf::test::fixed_width_column_wrapper<int32_t>({100, 0, 0, 0}, {1, 0, 0, 0});
+    expect_map_result(results->view(), {0, 3, 4}, expected_keys, expected_v1, expected_v2);
+  }
+}
+
+TEST_F(MapZipWithUtilsTests, ComparisonCountOverflowTest)
+{
+  {
+    // A single row with 65536 keys and 65536 values needs 2^32 comparisons,
+    // which overflows the 32-bit size_type arithmetic; the 64-bit guard must
+    // reject the input with std::overflow_error instead of wrapping the
+    // comparison count.
+    std::vector<int32_t> entries_v(65536);
+    std::iota(entries_v.begin(), entries_v.end(), 0);
+
+    auto keys1 =
+      cudf::test::fixed_width_column_wrapper<int32_t>(entries_v.begin(), entries_v.end());
+    auto vals1 =
+      cudf::test::fixed_width_column_wrapper<int32_t>(entries_v.begin(), entries_v.end());
+    auto list_col1 = make_map_column(keys1.release(), vals1.release(), {0, 65536});
+
+    auto keys2 =
+      cudf::test::fixed_width_column_wrapper<int32_t>(entries_v.begin(), entries_v.end());
+    auto vals2 =
+      cudf::test::fixed_width_column_wrapper<int32_t>(entries_v.begin(), entries_v.end());
+    auto list_col2 = make_map_column(keys2.release(), vals2.release(), {0, 65536});
+
+    EXPECT_THROW(spark_rapids_jni::map_zip(cudf::lists_column_view(*list_col1),
+                                           cudf::lists_column_view(*list_col2)),
+                 std::overflow_error);
+  }
+}
+
+TEST_F(MapZipWithUtilsTests, SlicedInnerStructChildTest)
+{
+  {
+    // The outer LIST is unsliced (offset 0) but its STRUCT child is a slice
+    // (child.offset() > 0): get_struct_child must take the get_sliced_child
+    // path so keys/values line up with the sliced entries. The value children
+    // carry nulls both inside and outside the slice so the recomputed
+    // null_count is exercised as well.
+    auto keys1 = cudf::test::fixed_width_column_wrapper<int32_t>{99, 1, 2, 3, 98};
+    auto vals1 =
+      cudf::test::fixed_width_column_wrapper<int32_t>({0, 10, 0, 30, 998}, {0, 1, 0, 1, 1});
+    auto struct_col1          = cudf::test::structs_column_wrapper({keys1, vals1}).release();
+    auto const sliced_struct1 = cudf::slice(struct_col1->view(), {1, 4})[0];
+
+    auto keys2 = cudf::test::fixed_width_column_wrapper<int32_t>{88, 87, 2, 4, 3, 86};
+    auto vals2 =
+      cudf::test::fixed_width_column_wrapper<int32_t>({0, 877, 200, 0, 300, 0}, {0, 1, 1, 0, 1, 0});
+    auto struct_col2          = cudf::test::structs_column_wrapper({keys2, vals2}).release();
+    auto const sliced_struct2 = cudf::slice(struct_col2->view(), {2, 5})[0];
+
+    auto const offsets1   = cudf::test::fixed_width_column_wrapper<cudf::size_type>{0, 2, 3};
+    auto const list_view1 = column_view{
+      data_type{type_id::LIST}, size_type{2}, nullptr, nullptr, 0, 0, {offsets1, sliced_struct1}};
+    auto const offsets2   = cudf::test::fixed_width_column_wrapper<cudf::size_type>{0, 2, 3};
+    auto const list_view2 = column_view{
+      data_type{type_id::LIST}, size_type{2}, nullptr, nullptr, 0, 0, {offsets2, sliced_struct2}};
+
+    ASSERT_EQ(list_view1.offset(), 0);
+    ASSERT_GT(list_view1.child(1).offset(), 0);
+    ASSERT_EQ(list_view2.offset(), 0);
+    ASSERT_GT(list_view2.child(1).offset(), 0);
+
+    auto results = spark_rapids_jni::map_zip(cudf::lists_column_view(list_view1),
+                                             cudf::lists_column_view(list_view2));
+
+    auto const expected_keys = cudf::test::fixed_width_column_wrapper<int32_t>{1, 2, 4, 3};
+    auto const expected_v1 =
+      cudf::test::fixed_width_column_wrapper<int32_t>({10, 0, 0, 30}, {1, 0, 0, 1});
+    auto const expected_v2 =
+      cudf::test::fixed_width_column_wrapper<int32_t>({0, 200, 0, 300}, {0, 1, 0, 1});
+    expect_map_result(results->view(), {0, 3, 4}, expected_keys, expected_v1, expected_v2);
+  }
+  {
+    // Both the outer LIST (offset > 0) and the inner STRUCT child
+    // (child.offset() > 0) are sliced views.
+    auto keys1       = cudf::test::fixed_width_column_wrapper<int32_t>{100, 1, 2, 3, 4, 101};
+    auto vals1       = cudf::test::fixed_width_column_wrapper<int32_t>{0, 10, 20, 30, 40, 0};
+    auto struct_col1 = cudf::test::structs_column_wrapper({keys1, vals1}).release();
+    auto const sliced_struct1 = cudf::slice(struct_col1->view(), {1, 5})[0];
+    auto const offsets1       = cudf::test::fixed_width_column_wrapper<cudf::size_type>{0, 1, 3, 4};
+    auto const list_view1     = column_view{
+      data_type{type_id::LIST}, size_type{3}, nullptr, nullptr, 0, 0, {offsets1, sliced_struct1}};
+    auto const outer_sliced1 = cudf::slice(list_view1, {1, 3})[0];
+
+    auto keys2       = cudf::test::fixed_width_column_wrapper<int32_t>{200, 2, 5, 3, 4, 201};
+    auto vals2       = cudf::test::fixed_width_column_wrapper<int32_t>{0, 200, 500, 300, 400, 0};
+    auto struct_col2 = cudf::test::structs_column_wrapper({keys2, vals2}).release();
+    auto const sliced_struct2 = cudf::slice(struct_col2->view(), {1, 5})[0];
+    auto const offsets2       = cudf::test::fixed_width_column_wrapper<cudf::size_type>{0, 1, 3, 4};
+    auto const list_view2     = column_view{
+      data_type{type_id::LIST}, size_type{3}, nullptr, nullptr, 0, 0, {offsets2, sliced_struct2}};
+    auto const outer_sliced2 = cudf::slice(list_view2, {1, 3})[0];
+
+    ASSERT_GT(outer_sliced1.offset(), 0);
+    ASSERT_GT(outer_sliced1.child(1).offset(), 0);
+    ASSERT_GT(outer_sliced2.offset(), 0);
+    ASSERT_GT(outer_sliced2.child(1).offset(), 0);
+
+    auto results = spark_rapids_jni::map_zip(cudf::lists_column_view(outer_sliced1),
+                                             cudf::lists_column_view(outer_sliced2));
+
+    auto const expected_keys = cudf::test::fixed_width_column_wrapper<int32_t>{2, 3, 5, 4};
+    auto const expected_v1 =
+      cudf::test::fixed_width_column_wrapper<int32_t>({20, 30, 0, 40}, {1, 1, 0, 1});
+    auto const expected_v2 =
+      cudf::test::fixed_width_column_wrapper<int32_t>({0, 300, 500, 400}, {0, 1, 1, 1});
     expect_map_result(results->view(), {0, 3, 4}, expected_keys, expected_v1, expected_v2);
   }
 }
