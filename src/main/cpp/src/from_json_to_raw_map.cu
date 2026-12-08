@@ -687,20 +687,193 @@ __device__ inline token_category classify_token(char const* json,
 // The two-pass write convention of the renderer below (and `make_strings_children`): a null
 // destination means the sizing pass -- compute and return the byte count, write nothing.
 
-// Re-parses the QUOTED token, so the range is widened by the one quote byte on each side. A single
-// quote is always 1 byte here because single quotes are normalized to double before tokenizing.
-__device__ inline cudf::size_type render_unescaped_string(char const* json,
-                                                          SymbolOffsetT const begin,
-                                                          SymbolOffsetT const end,
-                                                          char* out)
+// First byte of the bulk plain run in the word: the span's own delimiter (which closes the token),
+// a backslash, or a C0 control. Matches the stop set of the parser's copy loop (`swar_safe_run`
+// with `stop_on_plain_quote`), so no byte the decoder would special-case reaches the bulk copy.
+__device__ inline int plain_run_stop_offset(uint64_t const w, char const quote)
 {
-  cudf_assert(begin >= 1 && "unescaped string token must have a preceding open quote");
-  json_parser parser(char_range(json + begin - 1, static_cast<cudf::size_type>(end - begin) + 2));
-  // The tokenizer's `strict_validation` escape set is a subset of this parser's, so the re-parse
-  // cannot disagree; were it to, `write_token_text` would silently render an empty string.
-  [[maybe_unused]] auto const token = parser.next_token();
-  cudf_assert(token == json_token::VALUE_STRING && "escaped string/key must re-parse as a string");
-  return parser.write_token_text(out, escape_style::UNESCAPED);
+  uint64_t const quote_fill = static_cast<uint8_t>(quote) * 0x0101010101010101ULL;
+  uint64_t const stop       = swar_zero_byte_flags64(w ^ quote_fill) |
+                        swar_zero_byte_flags64(w ^ 0x5C5C5C5C5C5C5C5CULL) |
+                        swar_zero_byte_flags64(w & 0xE0E0E0E0E0E0E0E0ULL);
+  return stop == 0 ? 8 : swar_lowest_flag_offset64(stop);
+}
+
+__device__ inline int plain_run_stop_offset32(uint32_t const w, char const quote)
+{
+  uint32_t const quote_fill = static_cast<uint8_t>(quote) * 0x01010101u;
+  uint32_t const stop       = swar_zero_byte_flags32(w ^ quote_fill) |
+                        swar_zero_byte_flags32(w ^ 0x5C5C5C5Cu) |
+                        swar_zero_byte_flags32(w & 0xE0E0E0E0u);
+  return stop == 0 ? 4 : swar_lowest_flag_offset32(stop);
+}
+
+// JSON-unescape one validated QUOTED string/field-name token, replacing the shared UNESCAPED
+// writer here: its Unicode arm encodes an unpaired surrogate as CESU-8 (`ED A0 80`-style, invalid
+// UTF-8), which would poison an otherwise-ASCII column. The map-local policy derives the lone-unit
+// handling from the RAW ESCAPE TOKENS, not the parser's decoded bytes: a valid high+low escape
+// pair still becomes its 4-byte UTF-8 character, while an unpaired high or low surrogate escape
+// becomes one ASCII `?` (0x3F, matching Spark's Reader/JDK UTF-8 conversion of the code unit);
+// every other escape decodes exactly as the parser's UNESCAPED writer does, so escaped literal
+// backslashes and all short escapes are untouched. No re-parsing, no extra pass: one two-pass walk
+// (a null `out` only sizes) of the already-validated span, with the plain bytes bulk-copied by the
+// same SWAR the copy gate already runs. The span is a validated quoted token: `json[begin]` is the
+// delimiter and `json[end - 1]` the matching close.
+__device__ cudf::size_type render_unescaped_string(char const* json,
+                                                   SymbolOffsetT const begin,
+                                                   SymbolOffsetT const end,
+                                                   char* out)
+{
+  if (begin >= end) { return 0; }
+  char const quote     = json[begin];
+  cudf::size_type size = 0;
+  auto const put       = [&](char const c) {
+    if (out != nullptr) { out[size] = c; }
+    ++size;
+  };
+  auto const put_utf8 = [&](uint32_t const unit) {
+    // A valid surrogate escape pair decodes to an astral code point (>= 0x10000) and needs the
+    // 4-byte form; unpaired units never reach here (they take the '?' path).
+    if (unit >= 0x10000) {
+      put(static_cast<char>(0xF0 | (unit >> 18)));
+      put(static_cast<char>(0x80 | ((unit >> 12) & 0x3F)));
+      put(static_cast<char>(0x80 | ((unit >> 6) & 0x3F)));
+      put(static_cast<char>(0x80 | (unit & 0x3F)));
+    } else if (unit < 0x800) {
+      put(static_cast<char>(0xC0 | (unit >> 6)));
+      put(static_cast<char>(0x80 | (unit & 0x3F)));
+    } else {
+      put(static_cast<char>(0xE0 | (unit >> 12)));
+      put(static_cast<char>(0x80 | ((unit >> 6) & 0x3F)));
+      put(static_cast<char>(0x80 | (unit & 0x3F)));
+    }
+  };
+  auto const put_escaped_unit = [&](uint32_t const unit) {
+    // A lone surrogate escape renders as one ASCII `?` (Spark's Reader/JDK conversion), never the
+    // parser's CESU-8 bytes.
+    if (unit >= 0xD800 && unit <= 0xDFFF) {
+      put('?');
+      return;
+    }
+    if (unit < 0x80) {
+      put(static_cast<char>(unit));
+    } else {
+      put_utf8(unit);
+    }
+  };
+
+  auto pos = begin + 1;
+  while (pos < end) {
+    auto const remaining = static_cast<std::size_t>(end - pos);
+    if (remaining >= 8) {
+      int const misalign = static_cast<int>(reinterpret_cast<uintptr_t>(json + pos) & 7);
+      uint64_t const w   = swar_masked_head64(json + pos);
+      int const stop_off = plain_run_stop_offset(w, quote);
+      int const run      = stop_off - misalign;
+      if (run > 0) {
+        if (out != nullptr) { memcpy(out + size, json + pos, run); }
+        pos += run;
+        size += run;
+      }
+      if (stop_off != 8) { break; }
+      continue;
+    }
+    if (remaining >= 4) {
+      int const misalign = static_cast<int>(reinterpret_cast<uintptr_t>(json + pos) & 3);
+      uint32_t const w   = swar_masked_head32(json + pos);
+      int const stop_off = plain_run_stop_offset32(w, quote);
+      int const run      = stop_off - misalign;
+      if (run > 0) {
+        if (out != nullptr) { memcpy(out + size, json + pos, run); }
+        pos += run;
+        size += run;
+      }
+      if (stop_off != 4) { break; }
+      continue;
+    }
+    unsigned char const c = static_cast<unsigned char>(json[pos]);
+    if (c == static_cast<unsigned char>(quote) || c == 0x5C || c < 0x20) { break; }
+    if (out != nullptr) { out[size] = json[pos]; }
+    ++pos;
+    ++size;
+  }
+
+  while (pos < end) {
+    unsigned char const c = static_cast<unsigned char>(json[pos]);
+    if (c == static_cast<unsigned char>(quote)) { return size; }
+    if (c == 0x5C) {
+      auto const esc = pos + 1 < end ? json[pos + 1] : '\0';
+      switch (esc) {
+        case '"':
+        case '\'':
+        case '\\':
+        case '/':
+          put(esc);
+          pos += 2;
+          break;
+        case 'b':
+          put('\b');
+          pos += 2;
+          break;
+        case 'f':
+          put('\f');
+          pos += 2;
+          break;
+        case 'n':
+          put('\n');
+          pos += 2;
+          break;
+        case 'r':
+          put('\r');
+          pos += 2;
+          break;
+        case 't':
+          put('\t');
+          pos += 2;
+          break;
+        case 'u': {
+          if (pos + 6 > end) { return size; }  // validated input keeps this unreachable
+          uint32_t const unit = (json_parser::hex_value(json[pos + 2]) << 12) |
+                                (json_parser::hex_value(json[pos + 3]) << 8) |
+                                (json_parser::hex_value(json[pos + 4]) << 4) |
+                                json_parser::hex_value(json[pos + 5]);
+          pos += 6;
+          if (unit >= 0xD800 && unit <= 0xDBFF) {
+            // Pair only with an immediately following valid low escape, reading the raw escape
+            // tokens -- never the parser's decoded bytes, which are CESU-8 for a lone unit.
+            if (pos + 6 <= end && json[pos] == '\\' && json[pos + 1] == 'u' &&
+                json_parser::is_hex_digit(json[pos + 2]) &&
+                json_parser::is_hex_digit(json[pos + 3]) &&
+                json_parser::is_hex_digit(json[pos + 4]) &&
+                json_parser::is_hex_digit(json[pos + 5])) {
+              uint32_t const low = (json_parser::hex_value(json[pos + 2]) << 12) |
+                                   (json_parser::hex_value(json[pos + 3]) << 8) |
+                                   (json_parser::hex_value(json[pos + 4]) << 4) |
+                                   json_parser::hex_value(json[pos + 5]);
+              if (low >= 0xDC00 && low <= 0xDFFF) {
+                put_utf8(0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00));
+                pos += 6;
+                break;
+              }
+            }
+            put('?');
+          } else {
+            put_escaped_unit(unit);
+          }
+          break;
+        }
+        default: return size;  // validated input keeps this unreachable; mirror the shared stop
+      }
+      continue;
+    }
+    // A raw C0 control inside the span stays its raw byte, as the UNESCAPED writer emits it.
+    if (out != nullptr) { out[size] = json[pos]; }
+    ++pos;
+    ++size;
+  }
+  // No closing quote: a validated token cannot end here, but stay consistent with the shared
+  // writer's tolerance and return the partial size so both passes agree.
+  return size;
 }
 
 // Range and category are fused into one pass because classifying re-reads the same token and the
@@ -804,7 +977,9 @@ struct render_node_fn {
         if (out != nullptr) { memcpy(out, json + range.first, size); }
         break;
       case token_category::string_unescape:
-        size = render_unescaped_string(json, range.first, range.second, out);
+        // `render_unescaped_string` requires the quoted-inclusive span (its contract reads
+        // `json[begin]` as the delimiter), so widen the de-quoted range by one byte per side.
+        size = render_unescaped_string(json, range.first - 1, range.second + 1, out);
         break;
     }
     if (out == nullptr) { d_sizes[idx] = size; }
