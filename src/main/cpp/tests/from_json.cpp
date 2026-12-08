@@ -671,6 +671,26 @@ TEST_F(FromJsonTest, RawMapOpt_Render_FloatOverflow)
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
 }
 
+// Exact Java `Double.toString` parity for the map float arm: the minimum subnormal `5e-324`
+// renders `4.9E-324` (the JDK's legacy `FloatingDecimal` digits, not the Ryu shortest form) and
+// subnormals near it render through the shared path unchanged. All vectors dumped from a real JVM
+// (`Double.parseDouble` + `Double.toString`; JDK 11 and JDK 25 agree).
+TEST_F(FromJsonTest, RawMapOpt_Render_FloatJavaParity)
+{
+  auto const input_col = cudf::test::strings_column_wrapper{
+    R"({"a":5e-324,"b":2.5e-320,"c":1e-320,"d":-5e-324,"e":1e7,"f":0.001})"};
+  auto const input = cudf::strings_column_view{input_col};
+
+  auto const expected = make_expected_raw_map({{{"a", "4.9E-324"},
+                                                {"b", "2.5E-320"},
+                                                {"c", "1.0E-320"},
+                                                {"d", "-4.9E-324"},
+                                                {"e", "1.0E7"},
+                                                {"f", "0.001"}}},
+                                              all_valid(1));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
+}
+
 // Integer leading zeros (`allow_leading_zeros`) and `-0` are stripped textually, so digit runs far
 // beyond int64 range keep every significant digit (matching Jackson's BigInteger re-render).
 TEST_F(FromJsonTest, RawMapOpt_Render_IntLeadingZeros)
@@ -882,6 +902,25 @@ TEST_F(FromJsonTest, RawMapOpt_Reject_RadixWithoutDigit)
     EXPECT_TRUE(row_is_null(result->view(), row));
   }
   EXPECT_FALSE(row_is_null(result->view(), 4));
+}
+
+// Two rejected nodes in ONE row fold into the same `should_be_nullified` bool (the fold starts one
+// work item per node), so concurrent same-value stores race on a plain write. Aliases both sink
+// shapes the fold can reach: two `1.e2`-style radix rejects as scalar values, and a rejected value
+// alongside a distinct rejected spelling.
+TEST_F(FromJsonTest, RawMapOpt_Reject_AliasedRowFlagWrites)
+{
+  auto const input_col = cudf::test::strings_column_wrapper{
+    R"({"a":1.e2,"b":0.e0})", R"({"a":1.e2,"b":1.E+5})", R"({"ok":1.e2,"b":false})"};
+  auto const input = cudf::strings_column_view{input_col};
+
+  auto const expected = make_expected_raw_map({{}, {}, {}}, {false, false, false});
+  auto const result   = raw_map(input);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*result, *expected);
+  for (cudf::size_type row = 0; row < 3; ++row) {
+    SCOPED_TRACE(std::format("row={}", row));
+    EXPECT_TRUE(row_is_null(result->view(), row));
+  }
 }
 
 // All six tokenizer-accepted non-numeric spellings (`allow_nonnumeric_numbers`) render as their
@@ -1842,6 +1881,25 @@ TEST_F(FromJsonTest, RawMapArray_Reject_ElementRadixWithoutDigit)
     EXPECT_TRUE(row_is_null(result->view(), row));
   }
   EXPECT_FALSE(row_is_null(result->view(), 3));
+}
+
+// Two nodes of one row can reach the SAME array-path sink bool: two refused (`1.e2`-style)
+// elements aliasing the element-reject store, and a rejected element aliasing a hard type-mismatch
+// value's store. Both stores fold into one `should_be_nullified` bool per row, so the concurrent
+// same-value writes race unless they are atomic.
+TEST_F(FromJsonTest, RawMapArray_Reject_AliasedRowFlagWrites)
+{
+  auto const input_col = cudf::test::strings_column_wrapper{
+    R"({"a":[1.e2,0.e0],"b":false})", R"({"a":["x"],"b":1.e2})", R"({"ok":[1.e2],"clean":["y"]})"};
+  auto const input = cudf::strings_column_view{input_col};
+
+  auto const expected = make_expected_raw_map_array({{}, {}, {}}, {false, false, false});
+  auto const result   = raw_map_array(input);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*result, *expected);
+  for (cudf::size_type row = 0; row < 3; ++row) {
+    SCOPED_TRACE(std::format("row={}", row));
+    EXPECT_TRUE(row_is_null(result->view(), row));
+  }
 }
 
 // Whitespace around values: insignificant whitespace is not part of the element bytes. The

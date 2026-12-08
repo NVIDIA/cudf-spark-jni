@@ -1475,6 +1475,15 @@ __device__ inline cudf::size_type row_of_node(NodeIndexT const* line_begin,
     thrust::upper_bound(thrust::seq, line_begin, line_begin + num_rows, node_id) - line_begin - 1);
 }
 
+// Publishes a sticky bad-record row flag. Several reject/type-mismatch nodes can fold into the
+// same row, so concurrent writers may address the same bool; the device-scope relaxed atomic store
+// keeps those same-value writes race-free (matching the precedent in `protobuf_kernels.cu`).
+__device__ inline void nullify_row_flag(bool* should_be_nullified, cudf::size_type const row_idx)
+{
+  cuda::atomic_ref<bool, cuda::thread_scope_device> ref{should_be_nullified[row_idx]};
+  ref.store(true, cuda::memory_order_relaxed);
+}
+
 std::pair<cuda::device_buffer<cudf::bitmask_type>, cudf::size_type> create_null_mask(
   cudf::size_type num_rows,
   std::unique_ptr<cudf::column> const& should_be_nullified,
@@ -1747,7 +1756,7 @@ std::unique_ptr<cudf::column> from_json_to_raw_map(cudf::strings_column_view con
             node_categories[node_id] != token_category::rejected) {
           return;
         }
-        should_be_nullified[row_of_node(line_begin_indices, num_rows, node_id)] = true;
+        nullify_row_flag(should_be_nullified, row_of_node(line_begin_indices, num_rows, node_id));
       });
   }
 
@@ -2045,7 +2054,7 @@ std::unique_ptr<cudf::column> from_json_to_raw_map_array_values(
         // predicted branch on the far more common input that rejects no number at all.
         if (any_rejected && is_element_node(element_flag[node_id]) &&
             element_categories[node_id] == token_category::rejected) {
-          should_be_nullified[row_of_node(line_begin_indices, num_rows, node_id)] = true;
+          nullify_row_flag(should_be_nullified, row_of_node(line_begin_indices, num_rows, node_id));
         }
         if (!is_value_node(key_or_value[node_id])) { return; }
         auto const token = tokens[node_token_ids[node_id]];
@@ -2059,7 +2068,7 @@ std::unique_ptr<cudf::column> from_json_to_raw_map_array_values(
         }
         // Hard type mismatch (scalar string/number/bool, object, or any non-array, non-null value):
         // nullify the entire row.
-        should_be_nullified[row_of_node(line_begin_indices, num_rows, node_id)] = true;
+        nullify_row_flag(should_be_nullified, row_of_node(line_begin_indices, num_rows, node_id));
       });
   }
 
