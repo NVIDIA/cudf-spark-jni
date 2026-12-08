@@ -19,7 +19,6 @@ package com.nvidia.spark.rapids.jni.fileio;
 import org.apache.hadoop.fs.Path;
 
 import java.io.IOException;
-import java.io.Serializable;
 
 /**
  * An io layer to access different underlying storages such as hdfs, aws s3, etc.
@@ -34,8 +33,9 @@ import java.io.Serializable;
  * must be public and concrete, and must expose a public constructor that takes a
  * {@code java.util.Map<String, String>} of the implementation's string options. The plugin
  * validates the class on the driver, then constructs the instance lazily on the executor, at
- * most once per Spark task, instead of serializing a driver-side instance. Constructors should
- * be inexpensive and defer costly work, such as creating storage clients, until it is needed.</p>
+ * most once per Spark task, instead of serializing a driver-side instance, so implementations do
+ * not need to be serializable. Constructors should be inexpensive and defer costly work, such as
+ * creating storage clients, until it is needed.</p>
  *
  * <p><b>Destruction.</b> {@code RapidsFileIO} extends {@link AutoCloseable} so that
  * implementations can release resources they allocate, such as storage clients, connection
@@ -54,7 +54,7 @@ import java.io.Serializable;
  * is still in progress, so it must be safe to call concurrently with other methods, and
  * implementations may reject calls that start after it.</p>
  */
-public interface RapidsFileIO extends Serializable, AutoCloseable {
+public interface RapidsFileIO extends AutoCloseable {
   /**
    * Creates a new {@link RapidsInputFile} for the given path.
    * @param path The absolute path to the file.
