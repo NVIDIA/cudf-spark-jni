@@ -786,10 +786,10 @@ struct kernel_launcher {
 using path_batch =
   std::vector<cudf::host_span<std::tuple<path_instruction_type, std::string, int32_t> const>>;
 
-// Retain the pinned source and device commands through the batch's error readback.
+// Retain the pageable host source and device commands through the batch's error readback.
 struct path_staging {
   std::vector<cudf::device_span<path_instruction const>> paths;
-  std::optional<cudf::detail::host_vector<std::byte>> host;
+  std::vector<std::byte> host;
   std::optional<cuda::device_buffer<std::byte>> device;
 };
 
@@ -809,9 +809,9 @@ path_staging stage_commands(path_batch const& paths,
   if (num_instructions == 0) { return out; }
   auto const name_begin = num_instructions * sizeof(path_instruction);
   auto const bytes      = name_begin + name_bytes;
-  out.host.emplace(cudf::detail::make_pinned_vector_async<std::byte>(bytes, stream));
+  out.host.resize(bytes);
   out.device.emplace(stream, cudf::get_current_device_resource_ref(), bytes, cuda::no_init);
-  auto* const h           = out.host->data();
+  auto* const h           = out.host.data();
   auto* const d           = out.device->data();
   std::size_t command_pos = 0, name_pos = name_begin;
   for (auto const i : indices) {
@@ -1704,6 +1704,27 @@ std::optional<grouped_upload> launch_grouped(
 
 }  // namespace
 
+using pair_type = cuda::std::pair<char const*, cudf::size_type>;
+
+// Reusable per-batch buffers sized once for the request's maximum batch width.
+struct batch_workspace {
+  cudf::detail::host_vector<int8_t> host_flags;
+  rmm::device_uvector<int8_t> flags;
+  cuda::device_buffer<pair_type> pairs;
+  std::vector<rmm::device_uvector<char>> scratch;
+
+  batch_workspace(std::size_t max_batch,
+                  std::size_t rows,
+                  cuda::stream_ref stream,
+                  rmm::device_async_resource_ref mr)
+    : host_flags(cudf::detail::make_pinned_vector_async<int8_t>(max_batch + 1, stream)),
+      flags(max_batch + 1, stream),
+      pairs(stream, mr, max_batch * rows, cuda::no_init)
+  {
+    scratch.reserve(max_batch);
+  }
+};
+
 std::vector<std::unique_ptr<cudf::column>> get_json_object_batch(
   cudf::column_device_view const& input,
   cudf::detail::input_offsetalator const& offsets,
@@ -1712,6 +1733,7 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object_batch(
   int64_t scratch_size,
   bool use_last_non_null,
   int64_t max_row_size,
+  batch_workspace& workspace,
   cuda::stream_ref stream,
   rmm::device_async_resource_ref mr,
   std::vector<char>* routes_out)
@@ -1723,54 +1745,52 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object_batch(
     CUDF_EXPECTS(path.size() <= MAX_JSON_PATH_DEPTH,
                  "JSON Path has depth exceeds the maximum allowed value.");
   }
-  auto host_flags     = cudf::detail::make_pinned_vector_async<int8_t>(count + 1, stream);
   auto const commands = stage_commands(paths, routes.general, stream);
-  using pair_type     = cuda::std::pair<char const*, cudf::size_type>;
-  cuda::device_buffer<pair_type> pairs(stream, mr, count * rows, cuda::no_init);
-  std::vector<rmm::device_uvector<char>> scratch;
+  while (workspace.scratch.size() < count) {
+    workspace.scratch.emplace_back(scratch_size, stream);
+  }
   std::vector<json_path_processing_data> host_paths;
-  rmm::device_uvector<int8_t> flags(count + 1, stream);
-  scratch.reserve(count);
   host_paths.reserve(count);
   for (std::size_t i = 0; i < count; ++i) {
-    scratch.emplace_back(scratch_size, stream);
     host_paths.push_back({commands.paths[i],
                           offsets,
                           base_offset,
-                          pairs.data() + i * rows,
-                          scratch.back().data(),
-                          flags.data() + i});
+                          workspace.pairs.data() + i * rows,
+                          workspace.scratch[i].data(),
+                          workspace.flags.data() + i});
   }
   // The readback also orders both kernels and their asynchronous host uploads.
-  auto const run_pass = [&](path_batch const& pass_paths,
-                            grouped_routes const& pass_routes,
-                            rmm::device_uvector<int8_t>& errors) {
-    thrust::uninitialized_fill(
+  auto const run_pass = [&](path_batch const& pass_paths, grouped_routes const& pass_routes) {
+    auto const errors_size = pass_paths.size() + 1;
+    thrust::uninitialized_fill_n(
       rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
-      errors.begin(),
-      errors.end(),
-      0);
+      workspace.flags.data(),
+      errors_size,
+      int8_t{0});
     [[maybe_unused]] auto const upload = launch_grouped(input,
                                                         pass_paths,
                                                         pass_routes,
                                                         host_paths,
-                                                        errors.data() + pass_paths.size(),
+                                                        workspace.flags.data() + pass_paths.size(),
                                                         use_last_non_null,
                                                         max_row_size,
                                                         stream);
-    CUDF_CUDA_TRY(cudaMemcpyAsync(
-      host_flags.data(), errors.data(), errors.size(), cudaMemcpyDefault, stream.get()));
+    CUDF_CUDA_TRY(cudaMemcpyAsync(workspace.host_flags.data(),
+                                  workspace.flags.data(),
+                                  errors_size,
+                                  cudaMemcpyDefault,
+                                  stream.get()));
     stream.sync();
-    return cudf::host_span<int8_t const>{host_flags.data(), errors.size()};
+    return cudf::host_span<int8_t const>{workspace.host_flags.data(), errors_size};
   };
-  auto const first = run_pass(paths, routes, flags);
+  auto const first = run_pass(paths, routes);
   if (routes_out != nullptr) { *routes_out = routes.codes; }
   auto const gather = [&](std::vector<std::size_t> const& ids) {
     if (ids.empty()) { return std::vector<std::unique_ptr<cudf::column>>{}; }
     std::vector<cudf::device_span<pair_type const>> views;
     views.reserve(ids.size());
     for (auto const i : ids) {
-      views.emplace_back(pairs.data() + i * rows, rows);
+      views.emplace_back(workspace.pairs.data() + i * rows, rows);
     }
     return cudf::make_strings_column_batch(views, stream, mr);
   };
@@ -1782,15 +1802,16 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object_batch(
   if (ok) { return gather(small); }
   // Flagged scratch may contain overlapping writes; only gather accepted columns.
   auto unmoved = gather(small);
-  scratch.clear();
+  workspace.scratch.clear();
 
   path_batch retry_paths;
   std::vector<char> retry_codes;
   std::vector<std::unique_ptr<cudf::column>> retry_offsets;
-  rmm::device_uvector<int8_t> retry_flags(large.size() + 1, stream);
+  std::vector<rmm::device_uvector<char>> retry_scratch;
+  retry_scratch.reserve(large.size());
   host_paths.clear();
   for (auto const i : large) {
-    auto* const view = pairs.data() + i * rows;
+    auto* const view = workspace.pairs.data() + i * rows;
     // Rows that did not overflow may have discarded writes up to their original slot size.
     auto const sizes = spark_rapids_jni::util::make_counting_transform_iterator(
       cudf::size_type{0},
@@ -1800,20 +1821,19 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object_batch(
       }));
     auto [col, bytes] =
       cudf::strings::detail::make_offsets_child_column(sizes, sizes + input.size(), stream, mr);
-    scratch.emplace_back(bytes, stream, mr);
+    retry_scratch.emplace_back(bytes, stream, mr);
     host_paths.push_back({commands.paths[i],
                           cudf::detail::offsetalator_factory::make_input_iterator(col->view()),
                           0,
                           view,
-                          scratch.back().data(),
-                          retry_flags.data() + retry_paths.size()});
+                          retry_scratch.back().data(),
+                          workspace.flags.data() + retry_paths.size()});
     retry_offsets.emplace_back(std::move(col));
     retry_paths.emplace_back(paths[i]);
     retry_codes.push_back(routes.codes[i]);
   }
-  CUDF_EXPECTS(
-    check_error(run_pass(retry_paths, retry_routes(std::move(retry_codes)), retry_flags)),
-    "Unexpected out-of-bound write in get_json_object kernel.");
+  CUDF_EXPECTS(check_error(run_pass(retry_paths, retry_routes(std::move(retry_codes)))),
+               "Unexpected out-of-bound write in get_json_object kernel.");
   // Retry offsets are capacities, not committed lengths; gather from the rewritten pairs.
   auto retried = gather(large);
   std::vector<std::unique_ptr<cudf::column>> out(count);
@@ -1856,10 +1876,12 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
   auto const device_input                = cudf::column_device_view::create(
     input.parent(), stream, cudf::get_current_device_resource_ref());
   // A budget charges each path after accepting it, even if a single path exceeds the budget.
-  auto const width = parallel_override > 0 ? static_cast<std::size_t>(parallel_override)
-                     : (memory_budget_bytes <= 0 || scratch_size == 0)
-                       ? count
-                       : static_cast<std::size_t>(1 + (memory_budget_bytes - 1) / scratch_size);
+  auto const width     = parallel_override > 0 ? static_cast<std::size_t>(parallel_override)
+                         : (memory_budget_bytes <= 0 || scratch_size == 0)
+                           ? count
+                           : static_cast<std::size_t>(1 + (memory_budget_bytes - 1) / scratch_size);
+  auto const max_batch = std::min(width, count);
+  batch_workspace workspace(max_batch, static_cast<std::size_t>(input.size()), stream, mr);
   path_batch batch;
   std::vector<char> batch_routes;
   for (std::size_t begin = 0; begin < count; begin += width) {
@@ -1875,6 +1897,7 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
                                       scratch_size,
                                       use_last_non_null,
                                       max_row_size,
+                                      workspace,
                                       stream,
                                       mr,
                                       routes_out == nullptr ? nullptr : &batch_routes);

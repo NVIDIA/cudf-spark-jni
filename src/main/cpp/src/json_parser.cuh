@@ -22,6 +22,7 @@
 #include <cudf/types.hpp>
 
 #include <cuda/std/tuple>
+#include <cuda/std/type_traits>
 #include <cuda/std/utility>
 
 #include <cstring>
@@ -289,12 +290,12 @@ class json_parser_impl {
 
   __device__ inline void parse_first_token_in_value_and_set_current()
   {
-    current_token_start_pos = curr_pos;
     if (eof()) {
       set_current_error();
       return;
     }
-    char c = chars[curr_pos];
+    current_token_start_pos = curr_pos;
+    char c                  = chars[curr_pos];
     switch (c) {
       case '{':
       case '[': {
@@ -309,40 +310,56 @@ class json_parser_impl {
         break;
       }
       case '"':
-      case '\'': parse_string_token(char_range::null(), json_token::VALUE_STRING); break;
+      case '\'': parse_string_token<true>(); break;
       case 't':
+        curr_pos++;
+        parse_literal<'r', 'u', 'e'>(json_token::VALUE_TRUE);
+        break;
       case 'f':
+        curr_pos++;
+        parse_literal<'a', 'l', 's', 'e'>(json_token::VALUE_FALSE);
+        break;
       case 'n':
         curr_pos++;
-        parse_literal(c == 't'   ? "rue"
-                      : c == 'f' ? "alse"
-                                 : "ull",
-                      c == 't'   ? json_token::VALUE_TRUE
-                      : c == 'f' ? json_token::VALUE_FALSE
-                                 : json_token::VALUE_NULL);
+        parse_literal<'u', 'l', 'l'>(json_token::VALUE_NULL);
         break;
       default: parse_number_and_set_current(); break;
     }
   }
 
-  __device__ inline bool parse_string_token(char_range to_match, json_token token)
+  template <bool IsValueString>
+  __device__ inline bool parse_string_token(char_range to_match = char_range::null())
   {
-    bool escaped = false;
-    auto const [success, matched, end] =
-      try_parse_string(char_range_reader{chars.slice(curr_pos, chars.size() - curr_pos)},
-                       char_range_reader{to_match},
-                       &escaped,
-                       _coop_lane,
-                       _coop_width,
-                       _coop_mask);
-    if (!success) {
-      set_current_error();
-      return false;
+    auto const str_reader = char_range_reader{chars.slice(curr_pos, chars.size() - curr_pos)};
+    if constexpr (CoopSkip) {
+      bool escaped = false;
+      auto const [success, matched, end] =
+        try_parse_string(str_reader,
+                         char_range_reader{IsValueString ? char_range::null() : to_match},
+                         &escaped,
+                         coop.lane,
+                         coop.width,
+                         coop.mask);
+      if (!success) {
+        set_current_error();
+        return false;
+      }
+      curr_pos                 = static_cast<cudf::size_type>(end - chars.data());
+      current_token            = IsValueString ? json_token::VALUE_STRING : json_token::FIELD_NAME;
+      coop.token_has_backslash = escaped;
+      return matched;
+    } else {
+      auto const [success, matched, end] =
+        IsValueString ? try_parse_string(str_reader)
+                      : try_parse_string(str_reader, char_range_reader{to_match});
+      if (!success) {
+        set_current_error();
+        return false;
+      }
+      curr_pos      = static_cast<cudf::size_type>(end - chars.data());
+      current_token = IsValueString ? json_token::VALUE_STRING : json_token::FIELD_NAME;
+      return matched;
     }
-    curr_pos      = static_cast<cudf::size_type>(end - chars.data());
-    current_token = token;
-    if constexpr (CoopSkip) { token_has_backslash = escaped; }
-    return matched;
   }
 
   // Requires a control byte below 32: NUL becomes \u0000; a null output only counts bytes.
@@ -597,7 +614,9 @@ class json_parser_impl {
         str.next();
         continue;
       } else if ('\\' == c) {
-        if (has_backslash != nullptr) { *has_backslash = true; }
+        if constexpr (CoopSkip) {
+          if (has_backslash != nullptr) { *has_backslash = true; }
+        }
         str.next();
 
         char* copy_dest_nullptr = nullptr;
@@ -1083,22 +1102,21 @@ class json_parser_impl {
     return try_skip_one_or_more_digits(number_digits_length);
   }
 
-  __device__ inline void parse_literal(char const* rest, json_token token)
+  template <char... Chars>
+  __device__ inline void parse_literal(json_token token)
   {
-    for (; *rest != '\0'; ++rest) {
-      if (!try_skip(curr_pos, *rest)) {
-        set_current_error();
-        return;
-      }
+    if ((try_skip(curr_pos, Chars) && ...)) {
+      current_token = token;
+    } else {
+      set_current_error();
     }
-    current_token = token;
   }
 
   __device__ inline void parse_field_name_and_set_current(
     bool& matched_field_name, char_range to_match_field_name = char_range::null())
   {
     current_token_start_pos = curr_pos;
-    matched_field_name      = parse_string_token(to_match_field_name, json_token::FIELD_NAME);
+    matched_field_name      = parse_string_token<false>(to_match_field_name);
   }
 
   // Inspecting callers zero separator; this only sets ':' or ','. Matching is FIELD_NAME-only.
@@ -1189,9 +1207,11 @@ class json_parser_impl {
    */
   __device__ inline void enable_warp_cooperative_skip(int lane, int width, unsigned mask)
   {
-    _coop_lane  = lane % width;
-    _coop_width = width;
-    _coop_mask  = mask;
+    if constexpr (CoopSkip) {
+      coop.lane  = lane % width;
+      coop.width = width;
+      coop.mask  = mask;
+    }
   }
 
   // ERROR and SUCCESS end the token stream even before input ends; SUCCESS ignores trailing bytes.
@@ -1224,11 +1244,19 @@ class json_parser_impl {
   __device__ json_token get_current_token() const { return current_token; }
 
   // Requires CoopSkip=true and VALUE_STRING; reports raw backslashes, not decoded-byte changes.
-  __device__ inline bool current_token_is_escaped_string() const { return token_has_backslash; }
+  __device__ inline bool current_token_is_escaped_string() const
+  {
+    if constexpr (CoopSkip) { return coop.token_has_backslash; }
+    return false;
+  }
 
   // Requires CoopSkip=true and FIELD_NAME; false permits raw-byte comparison and length
   // buckets.
-  __device__ inline bool current_token_is_escaped_field_name() const { return token_has_backslash; }
+  __device__ inline bool current_token_is_escaped_field_name() const
+  {
+    if constexpr (CoopSkip) { return coop.token_has_backslash; }
+    return false;
+  }
 
   // Raw string and field-name ranges include both quotes and retain escapes.
   __device__ inline char_range current_range() const
@@ -1392,6 +1420,16 @@ class json_parser_impl {
   __device__ inline bool max_nesting_depth_exceeded() const { return max_depth_exceeded; }
 
  private:
+  struct coop_state {
+    // Tracks raw backslashes in the last string token; populated only with CoopSkip=true.
+    bool token_has_backslash = false;
+    // Only the merged walk arms cooperative skip; -1 selects serial SWAR elsewhere.
+    int lane      = -1;
+    int width     = 0;
+    unsigned mask = 0u;
+  };
+  struct empty_coop_state {};
+
   char_range const chars;
   cudf::size_type curr_pos;
   // One bit per nesting level: 1 for object, 0 for array.
@@ -1400,14 +1438,8 @@ class json_parser_impl {
   cudf::size_type current_token_start_pos;
   json_token current_token;
 
-  // Tracks raw backslashes in the last string token; populated only with CoopSkip=true.
-  bool token_has_backslash = false;
-
   bool max_depth_exceeded;
-  // Only the merged walk arms cooperative skip; -1 selects serial SWAR elsewhere.
-  int _coop_lane      = -1;
-  int _coop_width     = 0;
-  unsigned _coop_mask = 0u;
+  [[no_unique_address]] cuda::std::conditional_t<CoopSkip, coop_state, empty_coop_state> coop{};
 };
 
 // General evaluation uses the serial specialization.
