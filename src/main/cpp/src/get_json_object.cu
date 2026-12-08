@@ -864,6 +864,8 @@ constexpr int64_t k_request_credit           = 128;
 constexpr int64_t k_request_member_cost      = 395;
 constexpr int64_t k_request_width_scale      = 57;
 constexpr int64_t k_request_margin           = 88;
+constexpr int32_t k_request_bucket_free      = static_cast<int32_t>(warp_size);
+constexpr int64_t k_request_probe_scale      = k_merged_max_paths;
 constexpr int k_request_sample_bytes         = 12'288;
 constexpr int k_exact_scan_threads           = 64;
 
@@ -881,10 +883,17 @@ __host__ __device__ int64_t request_width_cost(int64_t avg)
   return k_request_member_cost * avg / 5'800;
 }
 
-// Price count and credit from the same row, using the selected-view average.
-__device__ int64_t request_score(int64_t m, int64_t avg, int64_t u)
+__host__ __device__ int64_t request_probe_cost(int64_t avg, int32_t bucket)
 {
-  return avg + k_request_member_cost * m +
+  return bucket > k_request_bucket_free
+           ? (bucket - k_request_bucket_free) * avg / k_request_probe_scale
+           : int64_t{0};
+}
+
+// Price count and credit from the same row, using the selected-view average.
+__device__ int64_t request_score(int64_t m, int64_t avg, int64_t u, int64_t member_cost)
+{
+  return avg + member_cost * m +
          cuda::std::min(request_width_cost(avg) * m,
                         k_request_member_cost * cuda::std::min(avg, u) / k_request_width_scale);
 }
@@ -901,26 +910,28 @@ __device__ int32_t request_threshold(int64_t score, int64_t avg)
 
 struct request_limit {
   int64_t avg;
+  int64_t allowance;
+  int64_t member_cost;
   int64_t min_members;
-  int64_t min_credit_units;
 
   __device__ bool denies(int64_t m, int64_t u) const
   {
-    return m >= min_members &&
-           k_request_width_scale * m + cuda::std::min(avg, u) >= min_credit_units;
+    return m >= min_members && member_cost * m + k_request_member_cost * cuda::std::min(avg, u) /
+                                                   k_request_width_scale >
+                                 allowance;
   }
 };
 
-// Both sides of the minimum must exceed the budget. Invert each once; equality admits.
-__host__ __device__ request_limit make_request_limit(int64_t avg, int64_t eligible)
+// Both sides of the minimum must exceed the budget; equality admits.
+__host__ __device__ request_limit make_request_limit(int64_t avg,
+                                                     int64_t eligible,
+                                                     int32_t max_bucket)
 {
   auto const allowance   = k_request_margin * eligible * avg / 100 - avg;
-  auto const min_members = 1 + allowance / (k_request_member_cost + request_width_cost(avg));
-  // Invert floor(395 * (57 * m + min(avg, u)) / 57) without multiplying the full allowance.
-  auto const tail             = k_request_width_scale * (allowance % k_request_member_cost + 1);
-  auto const min_credit_units = k_request_width_scale * (allowance / k_request_member_cost) +
-                                (tail + k_request_member_cost - 1) / k_request_member_cost;
-  return {avg, min_members, min_credit_units};
+  auto const bucket      = static_cast<int32_t>(cuda::std::min<int64_t>(max_bucket, eligible));
+  auto const member_cost = k_request_member_cost + request_probe_cost(avg, bucket);
+  auto const min_members = 1 + allowance / (member_cost + request_width_cost(avg));
+  return {avg, allowance, member_cost, min_members};
 }
 
 struct request_prefix {
@@ -1141,6 +1152,8 @@ __global__ void scan_request_kernel(cudf::detail::input_offsetalator offsets,
                                     int64_t budget,
                                     int32_t parallel_override,
                                     int32_t eligible_upper,
+                                    int32_t max_bucket,
+                                    bool partitioned_cap,
                                     request_scan* out)
 {
   int64_t longest   = 0;
@@ -1158,17 +1171,16 @@ __global__ void scan_request_kernel(cudf::detail::input_offsetalator offsets,
     auto const base = rows > 0 ? offsets[0] : int64_t{0};
     *out            = {longest, rows > 0 ? offsets[rows] - base : int64_t{0}, base, k_request_deny};
   }
-  // At the merged-record cap the member/credit cutoffs fire long before rows are counted, so
-  // the walk prices counts only and lets the caller treat cap saturation as its limit signal.
-  // The cutoff-free limit prices the full-cap design point on purpose: the cost model's
-  // width-linear extrapolation is invalid there. Saturation is not automatically an admit:
-  // the caller re-prices narrow budget-clamped batches with the exact walk, and fully flat
-  // censuses keep the deny outright.
-  bool const cap_saturated = sample_members && eligible_upper == k_merged_max_paths;
+  // At the merged-record cap, a partitioned rooted census fires member/credit cutoffs long
+  // before rows are counted, so the walk prices completeness only and lets the caller treat
+  // cap saturation as its limit signal. Unpartitioned cap-sized censuses keep the bucket-priced
+  // model directly.
+  bool const cap_saturated = sample_members && partitioned_cap;
   if constexpr (sample_members) {
     __shared__ int64_t eligible;
     __shared__ request_limit limit;
     __shared__ request_members samples[8];
+    __shared__ bool sample_non_empty[8];
     if (tid == 0) {
       eligible         = 0;
       auto const bytes = out->selected_chars;
@@ -1181,35 +1193,65 @@ __global__ void scan_request_kernel(cudf::detail::input_offsetalator offsets,
                                                    : eligible_upper;
         eligible           = cuda::std::min<int64_t>(eligible_upper, cap);
         if (eligible >= k_merged_min_paths) {
-          limit = cap_saturated ? request_limit{avg, INT64_MAX, INT64_MAX}
-                                : make_request_limit(avg, eligible);
+          limit = cap_saturated ? request_limit{avg, INT64_MAX, k_request_member_cost, INT64_MAX}
+                                : make_request_limit(avg, eligible, max_bucket);
         }
       }
     }
     __syncthreads();
     if (eligible < k_merged_min_paths) { return; }
-    auto const slot   = tid / warp_size;
-    auto const r      = static_cast<cudf::size_type>(static_cast<int64_t>(slot) * (rows - 1) / 7);
+    auto const slot = tid / warp_size;
+    auto const lane = tid % warp_size;
+    auto const r0   = static_cast<cudf::size_type>(static_cast<int64_t>(slot) * (rows - 1) / 7);
+    auto const next_r0 =
+      slot < 7 ? static_cast<cudf::size_type>(static_cast<int64_t>(slot + 1) * (rows - 1) / 7)
+               : rows;
+    auto r   = r0;
+    auto len = offsets[r + 1] - offsets[r];
+    if (len == 0) {
+      constexpr cudf::size_type k_sample_probe_rows = 64;
+      auto const probe_limit = cuda::std::min(next_r0 - r0, k_sample_probe_rows + 1);
+      for (cudf::size_type off = 1; off < probe_limit;
+           off += static_cast<cudf::size_type>(warp_size)) {
+        auto const step = off + static_cast<cudf::size_type>(lane);
+        auto const mask = __ballot_sync(
+          0xffffffffu, step < probe_limit && offsets[r0 + step + 1] > offsets[r0 + step]);
+        if (mask != 0) {
+          r   = r0 + off + __ffs(mask) - 1;
+          len = offsets[r + 1] - offsets[r];
+          break;
+        }
+      }
+    }
     auto const begin  = offsets[r];
-    auto const len    = offsets[r + 1] - begin;
     auto const* row   = chars + begin;
     auto const prefix = flat_request_prefix(row, len, limit);
-    if (tid % warp_size == 0) { samples[slot] = walk_request_row<true>(row, len, limit, prefix); }
+    if (lane == 0) {
+      sample_non_empty[slot] = len > 0;
+      samples[slot]          = walk_request_row<true>(row, len, limit, prefix);
+    }
     __syncthreads();
     if (tid == 0) {
-      int64_t max_m = 0;
-      bool complete = true;
-      for (auto const& s : samples) {
+      int64_t max_m      = 0;
+      bool complete      = true;
+      bool any_non_empty = false;
+      for (int i = 0; i < 8; ++i) {
+        auto const& s = samples[i];
         if (s.state == request_walk_state::deny || limit.denies(s.count, s.credit)) { return; }
         max_m = cuda::std::max(max_m, s.count);
         complete &= s.state == request_walk_state::complete;
+        any_non_empty |= sample_non_empty[i];
+      }
+      if (!any_non_empty) {
+        out->min_eligible = 0;
+        return;
       }
       if (cap_saturated) {
         if (complete) { out->min_eligible = k_merged_max_paths; }
         return;
       }
-      auto const upper =
-        request_threshold(request_score(max_m, limit.avg, k_request_credit * max_m), limit.avg);
+      auto const upper = request_threshold(
+        request_score(max_m, limit.avg, k_request_credit * max_m, limit.member_cost), limit.avg);
       out->min_eligible = complete && upper <= eligible ? upper : 0;
     }
   }
@@ -1233,7 +1275,8 @@ __global__ void scan_exact_admission(cudf::detail::input_offsetalator offsets,
       score = INT64_MAX;
       break;
     }
-    score = cuda::std::max(score, request_score(row.count, limit.avg, row.credit));
+    score =
+      cuda::std::max(score, request_score(row.count, limit.avg, row.credit, limit.member_cost));
   }
   using reduce = cub::BlockReduce<int64_t, k_exact_scan_threads>;
   __shared__ typename reduce::TempStorage storage;
@@ -2105,17 +2148,47 @@ CUDF_KERNEL void measure_output(output_segment* cols, int64_t tiles, int rows, i
 
 // Reusable per-batch buffers sized once for the request's maximum batch width.
 struct batch_workspace {
+  cuda::stream_ref stream;
+  bool needs_sync;
   cudf::detail::host_vector<int8_t> host_flags;
   rmm::device_uvector<int8_t> flags;
   cuda::device_buffer<row_pair> pairs;
   std::vector<cuda::device_buffer<char>> scratch;
+  cudf::detail::host_vector<output_segment> segment_host;
+  rmm::device_uvector<output_segment> segment_device;
 
-  batch_workspace(std::size_t max_batch, std::size_t rows, cuda::stream_ref stream)
-    : host_flags(cudf::detail::make_pinned_vector_async<int8_t>(max_batch + 1, stream)),
+  batch_workspace(std::size_t max_batch,
+                  std::size_t rows,
+                  bool use_segmented_gather,
+                  cuda::stream_ref stream)
+    : stream(stream),
+      needs_sync(use_segmented_gather),
+      host_flags(cudf::detail::make_pinned_vector_async<int8_t>(max_batch + 1, stream)),
       flags(max_batch + 1, stream),
-      pairs(stream, cudf::get_current_device_resource_ref(), max_batch * rows, cuda::no_init)
+      pairs(stream, cudf::get_current_device_resource_ref(), max_batch * rows, cuda::no_init),
+      segment_host(cudf::detail::make_pinned_vector_async<output_segment>(
+        use_segmented_gather ? max_batch : 0, stream)),
+      segment_device(use_segmented_gather ? max_batch : 0, stream)
   {
     scratch.reserve(max_batch);
+  }
+
+  batch_workspace(batch_workspace const&)            = delete;
+  batch_workspace& operator=(batch_workspace const&) = delete;
+
+  // Intermediate gathers are ordered by the next run_pass sync; fence once before teardown so
+  // any final or in-flight async descriptor upload finishes before segment_host frees.
+  void sync()
+  {
+    if (needs_sync) {
+      needs_sync = false;
+      stream.sync();
+    }
+  }
+
+  ~batch_workspace() noexcept
+  {
+    if (needs_sync) { (void)cudaStreamSynchronize(stream.get()); }
   }
 };
 
@@ -2198,9 +2271,9 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
     }
     auto const n       = static_cast<int64_t>(ids.size());
     auto const temp_mr = cudf::get_current_device_resource_ref();
-    auto host          = cudf::detail::make_pinned_vector_async<output_segment>(n, stream);
-    cuda::device_buffer<output_segment> d(stream, temp_mr, n, cuda::no_init);
-    auto const bytes = host.size() * sizeof(output_segment);
+    auto& host         = workspace.segment_host;
+    auto& d            = workspace.segment_device;
+    auto const bytes   = static_cast<std::size_t>(n) * sizeof(output_segment);
     std::vector<cuda::device_buffer<cudf::bitmask_type>> masks;
     masks.reserve(n);
     for (int64_t p = 0; p < n; ++p) {
@@ -2219,7 +2292,7 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
     auto const limit = static_cast<unsigned long long>(cudf::strings::get_offset64_threshold());
     auto const wide  = [limit](output_segment const& col) { return col.bytes >= limit; };
     CUDF_EXPECTS(rows < INT32_MAX && (cudf::strings::is_large_strings_enabled() ||
-                                      std::none_of(host.begin(), host.end(), wide)),
+                                      std::none_of(host.begin(), host.begin() + n, wide)),
                  "Size of output exceeds the column size limit",
                  std::overflow_error);
     for (int64_t p = 0; p < n; ++p) {
@@ -2238,9 +2311,8 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
 
     // Zero-byte columns still need offsets, but have no destination buffer for CUB.
     auto const end =
-      std::partition(host.begin(), host.end(), [](auto const& c) { return c.bytes; });
+      std::partition(host.begin(), host.begin() + n, [](auto const& c) { return c.bytes; });
     CUDF_CUDA_TRY(cudaMemcpyAsync(d.data(), host.data(), bytes, cudaMemcpyDefault, stream.get()));
-    stream.sync();  // The descriptor upload borrows the host table.
     auto const* cols  = d.data();
     auto const idx    = cuda::counting_iterator<int64_t>{0};
     auto const stride = cuda::fast_mod_div<int64_t>{rows};
@@ -2351,34 +2423,98 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
     cudf::detail::offsetalator_factory::make_input_iterator(input.offsets(), input.offset());
   auto const rows  = input.size();
   auto const chars = input.chars_begin(stream);
-  int32_t eligible = 0, rooted = 0;
+  int32_t eligible = 0, rooted = 0, max_bucket = 0, max_parent_paths = 0;
   if (!use_last_non_null && rows >= k_min_rows_per_family && count >= k_merged_min_paths &&
       (parallel_override <= 0 || parallel_override >= k_merged_min_paths)) {
-    int32_t shallow = 0, deep = 0;
-    for (auto const& path : paths) {
-      auto const depth = named_depth(path);
+    std::vector<std::size_t> shallow_ids, deep_ids;
+    for (std::size_t i = 0; i < count; ++i) {
+      auto const depth = named_depth(paths[i]);
       if (depth > k_merged_max_depth) {
-        if (deep < k_merged_max_paths) { ++deep; }
-      } else if (depth != 0 && shallow < k_merged_max_paths) {
-        ++shallow;
+        if (static_cast<int32_t>(deep_ids.size()) < k_merged_max_paths) { deep_ids.push_back(i); }
+      } else if (depth != 0 && static_cast<int32_t>(shallow_ids.size()) < k_merged_max_paths) {
+        shallow_ids.push_back(i);
         if (depth == k_merged_max_depth) { ++rooted; }
       }
     }
-    if (deep < k_deep_merged_min_paths ||
-        (parallel_override > 0 && parallel_override < k_deep_merged_min_paths)) {
-      deep = 0;
+    auto const shallow = static_cast<int32_t>(shallow_ids.size());
+    auto const deep    = static_cast<int32_t>(deep_ids.size()) >= k_deep_merged_min_paths &&
+                          (parallel_override <= 0 || parallel_override >= k_deep_merged_min_paths)
+                           ? static_cast<int32_t>(deep_ids.size())
+                           : 0;
+    eligible           = std::max(shallow, deep);
+    if (eligible >= k_merged_min_paths) {
+      struct edge_key {
+        std::array<std::string_view, k_merged_deep_max_depth - 1> parent{};
+        uint8_t depth;
+        std::string_view name;
+      };
+      auto const& winner = shallow >= deep ? shallow_ids : deep_ids;
+      std::vector<edge_key> edges;
+      edges.reserve(winner.size() * k_merged_deep_max_depth);
+      for (auto const idx : winner) {
+        auto const& path = paths[idx];
+        std::array<std::string_view, k_merged_deep_max_depth - 1> prefix{};
+        for (std::size_t d = 0; d < path.size(); ++d) {
+          std::string_view const name = std::get<1>(path[d]);
+          edges.push_back({prefix, static_cast<uint8_t>(d), name});
+          if (d + 1 < path.size()) { prefix[d] = name; }
+        }
+      }
+      auto const same_parent = [](edge_key const& a, edge_key const& b) {
+        return a.depth == b.depth && a.parent == b.parent;
+      };
+      std::sort(edges.begin(), edges.end(), [](edge_key const& a, edge_key const& b) {
+        if (a.depth != b.depth) { return a.depth < b.depth; }
+        if (a.parent != b.parent) { return a.parent < b.parent; }
+        if (a.name.size() != b.name.size()) { return a.name.size() < b.name.size(); }
+        return a.name < b.name;
+      });
+      edges.erase(std::unique(edges.begin(),
+                              edges.end(),
+                              [&](edge_key const& a, edge_key const& b) {
+                                return same_parent(a, b) && a.name == b.name;
+                              }),
+                  edges.end());
+      int32_t run = 0;
+      for (std::size_t i = 0; i < edges.size(); ++i) {
+        bool const same_bucket = i > 0 && same_parent(edges[i - 1], edges[i]) &&
+                                 edges[i - 1].name.size() == edges[i].name.size();
+        run        = same_bucket ? run + 1 : 1;
+        max_bucket = std::max(max_bucket, run);
+      }
+      if (eligible == k_merged_max_paths && rooted == k_merged_max_paths) {
+        std::vector<std::string_view> roots;
+        roots.reserve(shallow_ids.size());
+        for (auto const idx : shallow_ids) {
+          roots.emplace_back(std::get<1>(paths[idx][0]));
+        }
+        std::sort(roots.begin(), roots.end());
+        int32_t root_run = 0;
+        for (std::size_t i = 0; i < roots.size(); ++i) {
+          root_run         = i > 0 && roots[i - 1] == roots[i] ? root_run + 1 : 1;
+          max_parent_paths = std::max(max_parent_paths, root_run);
+        }
+      }
     }
-    eligible = std::max(shallow, deep);
   }
+  bool const partitioned_cap = eligible == k_merged_max_paths && rooted == k_merged_max_paths &&
+                               max_parent_paths <= k_merged_max_paths / 2;
   auto h_scan = cudf::detail::make_pinned_vector_async<request_scan>(1, stream);
   rmm::device_uvector<request_scan> d_scan(1, stream);
   if (eligible >= k_merged_min_paths) {
-    scan_request_kernel<true><<<1, 256, 0, stream.get()>>>(
-      offsets, chars, rows, memory_budget_bytes, parallel_override, eligible, d_scan.data());
+    scan_request_kernel<true><<<1, 256, 0, stream.get()>>>(offsets,
+                                                           chars,
+                                                           rows,
+                                                           memory_budget_bytes,
+                                                           parallel_override,
+                                                           eligible,
+                                                           max_bucket,
+                                                           partitioned_cap,
+                                                           d_scan.data());
     if (scan_mode != nullptr) { *scan_mode = gjo_scan_mode::sampled; }
   } else {
     scan_request_kernel<false><<<1, 256, 0, stream.get()>>>(
-      offsets, nullptr, rows, memory_budget_bytes, parallel_override, 0, d_scan.data());
+      offsets, nullptr, rows, memory_budget_bytes, parallel_override, 0, 0, false, d_scan.data());
   }
   CUDF_CUDA_TRY(cudaPeekAtLastError());
   CUDF_CUDA_TRY(cudaMemcpyAsync(
@@ -2394,20 +2530,14 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
                      : (memory_budget_bytes <= 0 || scratch_size == 0)
                        ? count
                        : static_cast<std::size_t>(1 + (memory_budget_bytes - 1) / scratch_size);
-  // Cap saturation is the cost model's validity limit: the model's linear width extrapolation
-  // cannot price the general route's per-path work, so sampled completeness evidence admits the
-  // request at its design point. The design points re-admit from the merged minimum: full-width
-  // execution of a census with rooted paths, or a fully rooted census whose budget split is wide
-  // enough to amortize its subtree skipping. A census with no rooted paths has no design point:
-  // unsplit, its walk visits every root sibling of every row and the deny stands; a split routes
-  // general long before saturating, so narrower saturated batches re-price through the exact walk.
-  bool const cap_admit = scan.min_eligible == k_merged_max_paths && eligible == k_merged_max_paths;
+  // Cap saturation applies only to partitioned rooted censuses, where lexicographic batches
+  // descend only their own roots and skip other subtrees. Full-width execution and wide budget
+  // splits re-admit from the merged minimum; narrower splits re-price through the exact walk.
+  bool const cap_admit = scan.min_eligible == k_merged_max_paths && partitioned_cap;
   bool const cap_remapped =
-    rooted != 0 &&
-    (width >= static_cast<std::size_t>(k_merged_max_paths) ||
-     (parallel_override <= 0 && rooted == k_merged_max_paths && width >= k_cap_rooted_min_width));
-  bool const cap_denied = rooted == 0 && width >= static_cast<std::size_t>(k_merged_max_paths);
-  if (scan.min_eligible == 0 || (cap_admit && !cap_remapped && !cap_denied)) {
+    partitioned_cap && (width >= static_cast<std::size_t>(k_merged_max_paths) ||
+                        (parallel_override <= 0 && width >= k_cap_rooted_min_width));
+  if (scan.min_eligible == 0 || (cap_admit && !cap_remapped)) {
     if (scan.min_eligible != 0) {
       // scan_exact_admission accumulates via atomic fetch_max; a saturated scan leaves
       // min_eligible at the cap, which would clamp every re-priced threshold to the cap.
@@ -2418,8 +2548,8 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
     CUDF_CUDA_TRY(cudaGetDevice(&device));
     CUDF_CUDA_TRY(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
     auto const blocks = std::min(1 + (rows - 1) / k_exact_scan_threads, 8 * sms);
-    auto const limit =
-      make_request_limit(scan.selected_chars / rows, std::min<std::size_t>(width, eligible));
+    auto const limit  = make_request_limit(
+      scan.selected_chars / rows, std::min<std::size_t>(width, eligible), max_bucket);
     scan_exact_admission<<<blocks, k_exact_scan_threads, 0, stream.get()>>>(
       offsets, chars, rows, limit, d_scan.data());
     CUDF_CUDA_TRY(cudaPeekAtLastError());
@@ -2432,23 +2562,18 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
     scan.min_eligible = h_scan[0].min_eligible;
     if (scan_mode != nullptr) { *scan_mode = gjo_scan_mode::exact; }
   } else if (cap_admit) {
-    if (cap_denied) {
-      // plan_routes compares the executing chunk's merged count against min_eligible; a full-cap
-      // chunk would still admit from the cap, so push past k_request_deny to deny every chunk.
-      scan.min_eligible = k_request_deny;
-    } else {
-      scan.min_eligible = k_merged_min_paths;
-    }
+    scan.min_eligible = k_merged_min_paths;
   }
-  auto const device    = cudf::column_device_view::create(
+  auto const device = cudf::column_device_view::create(
     input.parent(), stream, cudf::get_current_device_resource_ref());
   auto const max_batch = std::min(width, count);
-  batch_workspace workspace(max_batch, static_cast<std::size_t>(rows), stream);
+  // Keep singleton tails and retries of wider requests on the segmented gather.
+  auto const use_segmented_gather = max_batch > 1;
+  batch_workspace workspace(
+    max_batch, static_cast<std::size_t>(rows), use_segmented_gather, stream);
   path_batch batch;
   std::vector<char> batch_routes;
   auto* const observed = routes_out == nullptr ? nullptr : &batch_routes;
-  // Keep singleton tails and retries of wider requests on the segmented gather.
-  auto const use_segmented_gather = std::min(count, width) > 1;
   for (std::size_t begin = 0; begin < count; begin += width) {
     auto const size = std::min(width, count - begin);
     batch.clear();
@@ -2473,6 +2598,7 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
       if (routes_out != nullptr) { (*routes_out)[id] = batch_routes[i]; }
     }
   }
+  workspace.sync();
   return out;
 }
 }  // namespace detail
