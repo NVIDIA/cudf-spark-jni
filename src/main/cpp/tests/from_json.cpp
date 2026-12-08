@@ -1774,20 +1774,21 @@ TEST_F(FromJsonTest, RawMapOpt_SlicedInput)
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
 }
 
-// The nested renderer's size accumulator saturates instead of wrapping: at the representability
-// boundary the checked add returns the saturation value (which the strings builder's own
-// column-size-limit check then rejects), and below it the exact sum. Pure host arithmetic -- the
+// The nested renderer's size accumulates in 64 bits and is clamped once at the return: at the
+// representability boundary the clamp yields the saturation value (which the strings builder's
+// own column-size-limit check then rejects), below it the exact sum. Pure host arithmetic -- the
 // boundary is exercised without allocating any oversized data.
 TEST_F(FromJsonTest, RawMapOpt_Render_CheckedSizeBoundary)
 {
-  using spark_rapids_jni::detail::checked_add_render_size;
-  auto const max = cuda::std::numeric_limits<cudf::size_type>::max();
-  EXPECT_EQ(checked_add_render_size(0, 0), 0);
-  EXPECT_EQ(checked_add_render_size(12, 1), 13);          // a 4-byte scalar nested re-render
-  EXPECT_EQ(checked_add_render_size(max - 12, 12), max);  // exact at the boundary: representable
-  EXPECT_EQ(checked_add_render_size(max - 11, 12), max);  // first add past the boundary: saturates
-  EXPECT_EQ(checked_add_render_size(max, 0), max);
-  EXPECT_EQ(checked_add_render_size(max - 1, 1), max);
+  using spark_rapids_jni::detail::clamp_render_size;
+  auto const max  = cuda::std::numeric_limits<cudf::size_type>::max();
+  auto const i64m = cuda::std::numeric_limits<int64_t>::max();
+  EXPECT_EQ(clamp_render_size(0), 0);
+  EXPECT_EQ(clamp_render_size(12), 12);    // a 4-byte scalar nested re-render
+  EXPECT_EQ(clamp_render_size(max), max);  // exact at the boundary: representable
+  EXPECT_EQ(clamp_render_size(static_cast<int64_t>(max) + 1), max);  // first past: saturates
+  EXPECT_EQ(clamp_render_size(i64m), max);         // a ~720MB-string worst case stays non-negative
+  EXPECT_EQ(clamp_render_size(max - 1), max - 1);  // just below the boundary stays exact
 }
 
 // The decimal-overflow pre-gate trips at dec_exp > 309 (a nonzero value is `0.<digits> *

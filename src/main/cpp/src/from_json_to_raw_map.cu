@@ -1132,15 +1132,18 @@ __device__ inline int escaped_run_stop_offset32(uint32_t const w, char const quo
 // surrogate escape pair, and a lone unit keeps its own `\uXXXX`. A null `out` only sizes; the
 // two passes walk identical byte dispatches, so sizes and writes always agree. The span is a
 // validated quoted token: `json[begin]` is the delimiter and `json[end - 1]` the matching close.
-__device__ cudf::size_type render_escaped_json_string(char const* json,
-                                                      SymbolOffsetT const begin,
-                                                      SymbolOffsetT const end,
-                                                      char* out)
+// The size accumulates in 64 bits: one span can re-escape past the 32-bit range (a ~720MB
+// 4-byte-UTF-8 string re-escapes to ~2.16GB), so a 32-bit accumulator would overflow -- wrap
+// negative before the caller's clamp ever sees it. Callers clamp via `clamp_render_size`.
+__device__ int64_t render_escaped_json_string(char const* json,
+                                              SymbolOffsetT const begin,
+                                              SymbolOffsetT const end,
+                                              char* out)
 {
   if (begin >= end) { return 0; }
-  char const quote     = json[begin];
-  cudf::size_type size = 0;
-  auto const emit      = [&](char const c) {
+  char const quote = json[begin];
+  int64_t size     = 0;
+  auto const emit  = [&](char const c) {
     if (out != nullptr) { out[size] = c; }
     ++size;
   };
@@ -1403,18 +1406,20 @@ __device__ cudf::size_type render_nested(cudf::device_span<PdaTokenT const> toke
                                          NodeIndexT const begin_token_idx,
                                          char* out)
 {
-  cudf::size_type size = 0;
-  auto const emit      = [&](char const c) {
+  // 64-bit accumulator: every structural token emits a byte (the closing `}`/`]` is guaranteed),
+  // so once a string contribution saturates the 32-bit range a 32-bit `emit`'s `++size` would
+  // wrap past INT32_MAX (UB, negative) and defeat the strings builder's size-limit check. The
+  // single clamp at the return keeps all in-range sums exact.
+  int64_t size    = 0;
+  auto const emit = [&](char const c) {
     if (out != nullptr) { out[size] = c; }
     ++size;
   };
   // Write a quoted key or string value re-escaped, via a root-scalar parse of its quoted bytes.
   auto const emit_escaped_string = [&](SymbolOffsetT const quoted_begin,
                                        SymbolOffsetT const quoted_end) {
-    size = spark_rapids_jni::detail::checked_add_render_size(
-      size,
-      render_escaped_json_string(
-        json, quoted_begin, quoted_end, out != nullptr ? out + size : nullptr));
+    size += render_escaped_json_string(
+      json, quoted_begin, quoted_end, out != nullptr ? out + size : nullptr);
   };
 
   // A just-closed value makes a following sibling need a ',' separator.
@@ -1457,12 +1462,8 @@ __device__ cudf::size_type render_nested(cudf::device_span<PdaTokenT const> toke
       case token_t::ValueBegin:
         if (prev_closed_value) { emit(','); }
         // The partner `ValueEnd` position is one past the scalar's last byte.
-        size = spark_rapids_jni::detail::checked_add_render_size(
-          size,
-          render_scalar(json,
-                        token_positions[i],
-                        token_positions[i + 1],
-                        out != nullptr ? out + size : nullptr));
+        size += render_scalar(
+          json, token_positions[i], token_positions[i + 1], out != nullptr ? out + size : nullptr);
         prev_closed_value = true;
         ++i;  // skip the ValueEnd partner
         break;
@@ -1470,7 +1471,7 @@ __device__ cudf::size_type render_nested(cudf::device_span<PdaTokenT const> toke
     }
     if (depth == 0) { break; }  // the matching close was just emitted
   }
-  return size;
+  return spark_rapids_jni::detail::clamp_render_size(size);
 }
 
 // Convert token positions to node ranges and rendering categories for each valid node, fused in
@@ -1634,9 +1635,9 @@ struct transform_fn {
       // passes, and never invoke the parser on bytes it already rejected.
       case token_category::rejected: break;
       case token_category::nested:
-        // `render_nested` saturates its accumulator at `size_type::max()` instead of wrapping, so
-        // an oversized cell makes the strings builder's own size-limit check throw before any
-        // buffer is allocated or written.
+        // `render_nested` accumulates in 64 bits and clamps its returned size at
+        // `size_type::max()`, so an oversized cell makes the strings builder's own size-limit
+        // check throw before any buffer is allocated or written.
         size = render_nested(tokens, token_positions, json, d_token_ids[idx], out);
         break;
       case token_category::null_value: break;  // SQL NULL: empty span, write nothing
