@@ -1800,7 +1800,7 @@ TEST_F(GetJsonObjectTest, MergedRouteCooperativeBucketScanParity)
 
   // Partitioned-cap wide buckets (2x384 and 3x256, 768 paths): admitted on sampled scan with
   // exact parity on first, middle, last, absent, and extra same-length unmatched keys.
-  for (auto const [parents, per_parent] : std::array{std::pair{2, 384}, std::pair{3, 256}}) {
+  for (auto const& [parents, per_parent] : std::array{std::pair{2, 384}, std::pair{3, 256}}) {
     SCOPED_TRACE(parents);
     multi_paths paths;
     paths.reserve(768);
