@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -31,10 +31,12 @@
 
 #include <rmm/exec_policy.hpp>
 
-#include <cuco/detail/hash_functions/murmurhash3.cuh>
+#include <cuda/functional>
 #include <cuda/std/array>
 #include <cuda/std/bit>
+#include <cuda/std/cstddef>
 #include <cuda/std/limits>
+#include <cuda/std/span>
 #include <cuda/stream>
 #include <thrust/tabulate.h>
 
@@ -54,7 +56,7 @@ constexpr int32_t INT_MAX_VALUE = cuda::std::numeric_limits<int32_t>::max();
  * - com.google.common.hash.Murmur3_32HashFunction (Guava)
  * - org.apache.iceberg.transforms.Bucket
  *
- * The core byte hashing is delegated to cuco::detail::MurmurHash3_32, which implements the
+ * The core byte hashing is delegated to CCCL's cuda::hash (murmurhash3_32), which implements the
  * standard MurmurHash3_32 algorithm. This class adds Iceberg-specific type handling on top:
  * - hash_int: promotes int32 to int64 then hashes (Iceberg specific behavior)
  * - hash_long: hashes int64 directly as 8 bytes
@@ -63,13 +65,13 @@ constexpr int32_t INT_MAX_VALUE = cuda::std::numeric_limits<int32_t>::max();
 class iceberg_murmur_hash3_32 {
  public:
   /**
-   * @brief Hash a byte array using cuco's MurmurHash3_32 implementation
+   * @brief Hash a byte array using CCCL's MurmurHash3_32 implementation
    */
   __device__ static inline int32_t hash_bytes(uint8_t const* data, int32_t len)
   {
-    cuco::detail::MurmurHash3_32<int> const hasher{0};
-    return static_cast<int32_t>(
-      hasher.compute_hash(reinterpret_cast<cuda::std::byte const*>(data), len));
+    return cuda::hash<cuda::std::byte const, cuda::hash_algorithm::murmurhash3_32>{0}(
+      cuda::std::span{reinterpret_cast<cuda::std::byte const*>(data),
+                      static_cast<cuda::std::size_t>(len)});
   }
 
   /**
