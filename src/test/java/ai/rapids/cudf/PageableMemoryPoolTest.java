@@ -19,6 +19,8 @@ package ai.rapids.cudf;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.concurrent.atomic.AtomicReference;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -65,6 +67,35 @@ public class PageableMemoryPoolTest {
       assertNotNull(whole);
     }
     assertThrows(IllegalArgumentException.class, () -> PageableMemoryPool.tryAllocate(10, 3000));
+  }
+
+  @Test
+  public void shutdownWhileAllocatingAndFreeing() throws InterruptedException {
+    PageableMemoryPool.initialize(64 * 1024 * 1024, 2);
+    assertTrue(PageableMemoryPool.isInitialized());
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    Thread[] workers = new Thread[8];
+    for (int i = 0; i < workers.length; i++) {
+      workers[i] = new Thread(() -> {
+        try {
+          HostMemoryBuffer buffer;
+          while ((buffer = PageableMemoryPool.tryAllocate(4096)) != null) {
+            buffer.close();
+          }
+        } catch (IllegalStateException closed) {
+
+          // An allocate or free that reached the pool after close().
+        } catch (Throwable t) {
+          failure.compareAndSet(null, t);
+        }
+      });
+      workers[i].start();
+    }
+    PageableMemoryPool.shutdown();
+    for (Thread worker : workers) {
+      worker.join();
+    }
+    assertNull(failure.get());
   }
 
   @Test
