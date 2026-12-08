@@ -23,6 +23,7 @@
 #include <cudf_test/column_wrapper.hpp>
 #include <cudf_test/memory_resource_utilities.hpp>
 
+#include <cudf/detail/utilities/buffer_factories.hpp>
 #include <cudf/detail/utilities/vector_factories.hpp>
 #include <cudf/null_mask.hpp>
 #include <cudf/utilities/bit.hpp>
@@ -688,13 +689,13 @@ std::unique_ptr<cudf::column> make_repeated_binary_column(std::vector<uint8_t> c
     h_bytes.insert(h_bytes.end(), row.begin(), row.end());
   }
   h_offsets[num_rows] = static_cast<int32_t>(h_bytes.size());
-  auto d_offsets      = cudf::detail::make_device_uvector(h_offsets, stream, mr);
-  auto d_bytes        = cudf::detail::make_device_uvector(h_bytes, stream, mr);
+  auto d_offsets      = cudf::detail::make_device_buffer(h_offsets, stream, mr);
+  auto d_bytes        = cudf::detail::make_device_buffer(h_bytes, stream, mr);
   auto offsets_col    = protobuf_detail::make_offsets_column(num_rows, std::move(d_offsets));
   auto child_col =
     std::make_unique<cudf::column>(cudf::data_type{cudf::type_id::UINT8},
                                    static_cast<cudf::size_type>(h_bytes.size()),
-                                   d_bytes.release(),
+                                   std::move(d_bytes),
                                    cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED),
                                    0);
   return cudf::make_lists_column(num_rows,
