@@ -1542,9 +1542,14 @@ __device__ __forceinline__ bool certify_raw_subtree(char const* data, int32_t le
 // One member scan uses the parser's matcher for one child, or bucket-filtered exact matching.
 // Advances one object-member token; returns its slot or -1, leaving END_OBJECT/ERROR in the parser.
 // The caller must inspect the token before treating -1 as an unmatched name or reading its value.
+// All width lanes in mask must call uniformly with identical p, trie, and node.
 __device__ inline int32_t merged_scan_member(json_parser_impl<true>& p,
                                              merged_trie_view const& trie,
-                                             int32_t node)
+                                             int32_t node,
+                                             int row_lane,
+                                             int group_base,
+                                             int width,
+                                             unsigned mask)
 {
   int32_t const beg = trie.children_beg[node];
   int32_t const cnt = trie.children_cnt[node];
@@ -1580,12 +1585,22 @@ __device__ inline int32_t merged_scan_member(json_parser_impl<true>& p,
   int32_t const hi   = beg + row[inner + 1];
   if (lo == hi) { return -1; }
 
-  // Signature filters only; full raw-byte comparison decides every match.
-  uint64_t const sig = name_sig(raw.data() + 1, inner);
   if (lo + 1 < hi) {
-    for (int32_t c = lo; c < hi; ++c) {
-      if (trie.flat_name_sig[c] != sig) { continue; }
-      if (signature_match(trie, raw, inner, c)) { return trie.flat_children[c]; }
+    // Signature filters only; full raw-byte comparison decides every match.
+    uint64_t const sig = name_sig(raw.data() + 1, inner);
+    if (hi - lo <= 4) {
+      for (int32_t c = lo; c < hi; ++c) {
+        if (trie.flat_name_sig[c] != sig) { continue; }
+        if (signature_match(trie, raw, inner, c)) { return trie.flat_children[c]; }
+      }
+      return -1;
+    }
+    for (int32_t base = lo; base < hi; base += width) {
+      int32_t const c = base + row_lane;
+      bool const hit =
+        c < hi && trie.flat_name_sig[c] == sig && signature_match(trie, raw, inner, c);
+      unsigned const hits = (__ballot_sync(mask, hit) & mask) >> group_base;
+      if (hits != 0) { return trie.flat_children[base + __ffs(hits) - 1]; }
     }
     return -1;
   }
@@ -1658,7 +1673,8 @@ __launch_bounds__(k_merged_block_size, k_merged_min_blocks_per_sm) CUDF_KERNEL
     frame stack[max_trie_depth];
     int sp = 0, node = 0;
     while (true) {
-      auto const slot  = merged_scan_member(p, trie, node);
+      auto const slot = merged_scan_member(
+        p, trie, node, static_cast<int>(row_lane), static_cast<int>(lane - row_lane), width, mask);
       auto const token = p.get_current_token();
       if (token == json_token::ERROR) {
         valid = false;

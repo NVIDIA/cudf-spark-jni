@@ -802,5 +802,149 @@ inline std::vector<std::string> nested_dense_build_rows(std::mt19937_64& rng,
   return detail::dense_build_rows(rng, num_rows, member_count, num_paths, row_bytes, layout);
 }
 
+/// @brief Four-digit zero-padded key (`k0000`..`k9999`)
+inline std::string k_padded_key(std::size_t index)
+{
+  auto const digits = std::to_string(index);
+  return "k" + std::string(digits.size() < 4 ? 4 - digits.size() : 0, '0') + digits;
+}
+
+/// @brief Ten-byte key sharing identical first/last four bytes for 100% `name_sig` collision
+inline std::string sig_collide_key(std::size_t index)
+{
+  static constexpr char base62[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+  CUDF_EXPECTS(index < 62 * 62, "sig_collide_key index exceeds two-character base62 capacity");
+  std::string key = "aaaa00bbbb";
+  key[4]          = base62[index / 62];
+  key[5]          = base62[index % 62];
+  return key;
+}
+
+/// @brief Depth-two uniform `kNNNN` paths across `num_roots` roots (prefix `num_paths` of `total`)
+inline multi_paths partitioned_cap_build_paths(std::size_t num_paths,
+                                               std::size_t num_roots,
+                                               std::size_t total_members = 768)
+{
+  CUDF_EXPECTS(num_roots > 0 && total_members % num_roots == 0 && num_paths <= total_members,
+               "partitioned-cap shape requires total_members divisible by num_roots");
+  auto const per_root = total_members / num_roots;
+  multi_paths paths;
+  paths.reserve(num_paths);
+  for (std::size_t p = 0; p < num_paths; ++p) {
+    paths.push_back(
+      path_list{path_tuple{instruction_t::NAMED, "f" + std::to_string(p / per_root), -1},
+                path_tuple{instruction_t::NAMED, k_padded_key(p), -1}});
+  }
+  return paths;
+}
+
+/// @brief Unpadded uniform `kNNNN` rows (`< 12 KiB` so sampled admission does not clip)
+inline std::vector<std::string> partitioned_cap_build_rows(std::size_t num_rows,
+                                                           std::size_t num_roots,
+                                                           std::size_t total_members = 768)
+{
+  CUDF_EXPECTS(num_roots > 0 && total_members % num_roots == 0,
+               "partitioned-cap shape requires total_members divisible by num_roots");
+  auto const per_root = total_members / num_roots;
+  std::string row     = "{";
+  for (std::size_t r = 0; r < num_roots; ++r) {
+    if (r > 0) { row += ','; }
+    row += "\"f" + std::to_string(r) + "\":{";
+    for (std::size_t c = 0; c < per_root; ++c) {
+      if (c > 0) { row += ','; }
+      row += "\"" + k_padded_key(r * per_root + c) + "\":\"x\"";
+    }
+    row += '}';
+  }
+  row += '}';
+  return std::vector<std::string>(num_rows, std::move(row));
+}
+
+/// @brief Two-root 768-path shape where all 384 children per root collide on `name_sig`
+inline multi_paths sig_collide_2r_build_paths()
+{
+  constexpr std::size_t num_roots = 2;
+  constexpr std::size_t per_root  = 384;
+  multi_paths paths;
+  paths.reserve(num_roots * per_root);
+  for (std::size_t r = 0; r < num_roots; ++r) {
+    for (std::size_t c = 0; c < per_root; ++c) {
+      paths.push_back(
+        path_list{path_tuple{instruction_t::NAMED, "f" + std::to_string(r), -1},
+                  path_tuple{instruction_t::NAMED, sig_collide_key(r * per_root + c), -1}});
+    }
+  }
+  return paths;
+}
+
+/// @brief Unpadded `name_sig`-collision rows using 1-byte scalar values (`11,535 B < 12,288 B`)
+inline std::vector<std::string> sig_collide_2r_build_rows(std::size_t num_rows)
+{
+  constexpr std::size_t num_roots = 2;
+  constexpr std::size_t per_root  = 384;
+  std::string row                 = "{";
+  for (std::size_t r = 0; r < num_roots; ++r) {
+    if (r > 0) { row += ','; }
+    row += "\"f" + std::to_string(r) + "\":{";
+    for (std::size_t c = 0; c < per_root; ++c) {
+      if (c > 0) { row += ','; }
+      // One-byte scalar value keeps 768 ten-byte keys below the 12,288 B sample window.
+      row += "\"" + sig_collide_key(r * per_root + c) + "\":1";
+    }
+    row += '}';
+  }
+  row += '}';
+  return std::vector<std::string>(num_rows, std::move(row));
+}
+
+/// @brief 256 top-level paths with embedded quotes to exercise escaped-key admission pricing
+inline multi_paths escaped_keys_256_build_paths()
+{
+  constexpr std::size_t count = 256;
+  multi_paths paths;
+  paths.reserve(count);
+  for (std::size_t i = 0; i < count; ++i) {
+    auto const digits = std::to_string(i);
+    std::string key = "k\"" + std::string(digits.size() < 4 ? 4 - digits.size() : 0, '0') + digits;
+    paths.push_back(path_list{path_tuple{instruction_t::NAMED, std::move(key), -1}});
+  }
+  return paths;
+}
+
+/// @brief Unpadded rows with 256 escaped field names (`"k\"NNNN":"x"`)
+inline std::vector<std::string> escaped_keys_256_build_rows(std::size_t num_rows)
+{
+  constexpr std::size_t count = 256;
+  std::string row             = "{";
+  for (std::size_t i = 0; i < count; ++i) {
+    if (i > 0) { row += ','; }
+    auto const digits = std::to_string(i);
+    row +=
+      R"("k\")" + std::string(digits.size() < 4 ? 4 - digits.size() : 0, '0') + digits + R"(":"x")";
+  }
+  row += '}';
+  return std::vector<std::string>(num_rows, std::move(row));
+}
+
+/// @brief 90% null rows interleaved with 10% dense 600-member rows
+inline std::pair<std::vector<std::string>, std::vector<std::uint8_t>> mostly_null_wide_build_rows(
+  std::mt19937_64& rng, std::size_t num_rows, std::size_t num_paths)
+{
+  constexpr std::size_t dense_members = 600;
+  auto const valid_count              = (num_rows + 9) / 10;
+  auto dense_rows                     = sibling_rich_build_rows(
+    rng, valid_count, dense_members, num_paths, dense_band_row_bytes(dense_members));
+  std::vector<std::string> vals(num_rows);
+  std::vector<std::uint8_t> valid(num_rows, 0);
+  std::size_t dense_idx = 0;
+  for (std::size_t r = 0; r < num_rows; ++r) {
+    if (r % 10 == 0) {
+      vals[r]  = std::move(dense_rows[dense_idx++]);
+      valid[r] = 1;
+    }
+  }
+  return {std::move(vals), std::move(valid)};
+}
+
 }  // namespace gjo_scenarios
 }  // namespace spark_rapids_jni

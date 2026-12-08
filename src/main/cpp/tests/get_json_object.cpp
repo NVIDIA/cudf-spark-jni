@@ -1790,3 +1790,132 @@ TEST_F(GetJsonObjectTest, MergedRouteEscapedKeyPricing)
     }
   }
 }
+
+TEST_F(GetJsonObjectTest, MergedRouteCooperativeBucketScanParity)
+{
+  auto const k_name = [](int p) {
+    auto const s = std::to_string(p);
+    return "k" + std::string(4 - s.size(), '0') + s;
+  };
+
+  // Partitioned-cap wide buckets (2x384 and 3x256, 768 paths): admitted on sampled scan with
+  // exact parity on first, middle, last, absent, and extra same-length unmatched keys.
+  for (auto const [parents, per_parent] : std::array{std::pair{2, 384}, std::pair{3, 256}}) {
+    SCOPED_TRACE(parents);
+    multi_paths paths;
+    paths.reserve(768);
+    for (int r = 0; r < parents; ++r) {
+      for (int c = 0; c < per_parent; ++c) {
+        paths.push_back(named({"f" + std::to_string(r), k_name(c)}));
+      }
+    }
+    auto const make_row = [&](int skip_idx) {
+      std::string row = "{";
+      for (int r = 0; r < parents; ++r) {
+        if (r > 0) { row += ","; }
+        row += R"("f)" + std::to_string(r) + R"(":{)";
+        bool first = true;
+        for (int c = 0; c < per_parent; ++c) {
+          if (c == skip_idx) { continue; }
+          if (!first) { row += ","; }
+          first        = false;
+          char const v = static_cast<char>('a' + (r * 7 + c) % 26);
+          row += '"' + k_name(c) + R"(":")" + std::string(1, v) + '"';
+        }
+        row += R"(,"k9999":"m"})";
+      }
+      return row + "}";
+    };
+    std::vector<std::string> rows(32);
+    for (int i = 0; i < 32; ++i) {
+      rows[i] = make_row(i % 2 == 0 ? per_parent - 2 : 1);
+    }
+    auto const col   = col_from(rows);
+    auto const input = cudf::strings_column_view{col};
+    auto const out   = routed(input, paths, std::vector<char>(768, 1), gjo_scan_mode::sampled);
+    for (int r = 0; r < parents; ++r) {
+      int const base = r * per_parent;
+      for (int off : {0, 1, per_parent / 2, per_parent - 2, per_parent - 1}) {
+        auto const oracle = spark_rapids_jni::get_json_object(input, paths[base + off]);
+        CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*oracle, *out[base + off]);
+      }
+    }
+  }
+
+  // 100% name_sig-collision bucket (40 keys sharing identical first 4 + last 4 bytes) under 2
+  // roots: spans two 32-lane cooperative chunks and exercises full byte comparison on every lane.
+  {
+    auto const coll_key = [](int i) {
+      auto const s = std::to_string(i);
+      return "aaaa" + std::string(2 - s.size(), '0') + s + "bbbb";
+    };
+    multi_paths paths;
+    paths.reserve(80);
+    for (int r = 0; r < 2; ++r) {
+      for (int i = 0; i < 40; ++i) {
+        paths.push_back(named({"r" + std::to_string(r), coll_key(i)}));
+      }
+    }
+    std::string row = "{";
+    for (int r = 0; r < 2; ++r) {
+      if (r > 0) { row += ","; }
+      row += R"("r)" + std::to_string(r) + R"(":{)";
+      bool first = true;
+      for (int idx : {0, 15, 16, 31, 32, 39}) {
+        if (!first) { row += ","; }
+        first = false;
+        row +=
+          '"' + coll_key(idx) + R"(":"v)" + std::to_string(r) + "_" + std::to_string(idx) + '"';
+      }
+      row += R"(,"aaaa99bbbb":"miss"})";
+    }
+    row += "}";
+    auto const col   = col_from(same_rows(32, row));
+    auto const input = cudf::strings_column_view{col};
+    auto const out   = routed(input, paths, std::vector<char>(80, 1), gjo_scan_mode::sampled);
+    for (int r = 0; r < 2; ++r) {
+      int const base = r * 40;
+      for (int idx : {0, 10, 15, 16, 31, 32, 39}) {
+        auto const oracle = spark_rapids_jni::get_json_object(input, paths[base + idx]);
+        CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*oracle, *out[base + idx]);
+      }
+    }
+  }
+
+  // R=2 (width=16) half-warp coverage: rows > sms * 32 triggers both group_base=0 (even rows) and
+  // group_base=16 (odd rows) across both a small serial bucket (3) and a wide bucket (40, 3
+  // chunks).
+  {
+    int device = 0, sms = 0;
+    CUDF_CUDA_TRY(cudaGetDevice(&device));
+    CUDF_CUDA_TRY(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
+    int const n = std::max(64, sms * 32 + 32);
+    multi_paths paths;
+    paths.reserve(43);
+    for (int i = 0; i < 3; ++i) {
+      paths.push_back(named({"s", "s" + std::to_string(i)}));
+    }
+    for (int i = 0; i < 40; ++i) {
+      paths.push_back(named({"w", k_name(i)}));
+    }
+    auto const pad = std::string(150, 'p');
+    auto const even_row =
+      R"({"s":{"s0":"e0","s2":"e2","sx":"m"},"w":{"k0000":"e0","k0015":"e15","k0032":"e32","k9999":"m"},"pad":")" +
+      pad + R"("})";
+    auto const odd_row =
+      R"({"s":{"s1":"o1","sx":"m"},"w":{"k0016":"o16","k0031":"o31","k0039":"o39","k9999":"m"},"pad":")" +
+      pad + R"("})";
+    std::vector<std::string> rows(n);
+    for (int i = 0; i < n; ++i) {
+      rows[i] = (i % 2 == 0) ? even_row : odd_row;
+    }
+    auto const col   = col_from(rows);
+    auto const input = cudf::strings_column_view{col};
+    auto const out   = routed(
+      input, paths, std::vector<char>(paths.size(), 1), gjo_scan_mode::sampled, -1, false, 2);
+    for (int idx : {0, 1, 2, 3, 3 + 7, 3 + 15, 3 + 16, 3 + 31, 3 + 32, 3 + 39}) {
+      auto const oracle = spark_rapids_jni::get_json_object(input, paths[idx]);
+      CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*oracle, *out[idx]);
+    }
+  }
+}
