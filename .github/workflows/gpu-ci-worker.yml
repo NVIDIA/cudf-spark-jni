@@ -204,56 +204,28 @@ jobs:
             fi
             echo "baseline=$baseline-"
           } >> "$GITHUB_OUTPUT"
-      # Actions exhausts a branch's restore keys before trying main. Look up the
-      # exact baseline separately so a partial PR archive cannot hide a later warmup.
-      - name: Restore trusted native baseline for this cuDF commit
-        id: pinned-baseline
-        if: env.JNI_MODE == 'test'
-        uses: actions/cache/restore@v6.1.0
-        continue-on-error: true
-        timeout-minutes: 5
-        env:
-          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '2'
-        with:
-          path: &native-cache-paths |
-            ${{ runner.temp }}/jni-home/.ccache
-            ${{ runner.temp }}/jni-home/.cache/cpm
-          key: ${{ steps.native-keys.outputs.baseline-pin }}${{ inputs.source-sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ${{ steps.native-keys.outputs.baseline-pin }}
       - name: Restore native compilation and dependency sources
         id: native-cache
-        if: steps.pinned-baseline.outputs.cache-matched-key == ''
         uses: actions/cache/restore@v6.1.0
         continue-on-error: true
         timeout-minutes: 5
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: '2'
         with:
-          path: *native-cache-paths
+          path: |
+            ${{ runner.temp }}/jni-home/.ccache
+            ${{ runner.temp }}/jni-home/.cache/cpm
           key: ${{ steps.native-keys.outputs.primary }}-${{ inputs.source-sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ${{ steps.native-keys.outputs.primary }}-
             ${{ steps.native-keys.outputs.baseline-pin }}
             ${{ steps.native-keys.outputs.baseline }}
             ${{ steps.native-keys.outputs.legacy }}
-      - name: Record restored compiler results
-        id: restored-results
-        shell: bash
-        if: >-
-          env.JNI_MODE == 'test' && steps.native-cache.outputs.cache-primary-key != '' &&
-          !startsWith(steps.native-cache.outputs.cache-matched-key, steps.native-keys.outputs.baseline-pin)
-        continue-on-error: true
-        timeout-minutes: 1
-        env:
-          LC_ALL: C
-        run: |
-          cache="$RUNNER_TEMP/jni-home/.ccache"
-          mkdir -p "$cache"
-          find "$cache" -type f -name '*R' -print | sort > "$RUNNER_TEMP/jni-restored-results"
       - name: Run JNI workload
         id: tests
         env:
           JNI_IMAGE: ${{ steps.toolchain.outputs.image }}
+          CCACHE_STATSLOG: ${{ env.JNI_MODE == 'test' && format('/home/ci/pr-native-{0}-{1}.log', github.run_id, github.run_attempt) || '' }}
           # Read-only job token, scoped to this guarded worker step, never a PAT.
           GITHUB_DOWNLOAD_TOKEN: ${{ github.token }}
         run: bash .github/scripts/gpu-ci/run.sh
@@ -281,7 +253,7 @@ jobs:
           IMAGE_ID: ${{ steps.toolchain.outputs.image }}
           IMAGE_RECIPE: ${{ steps.image.outputs.recipe }}
           MAVEN_CACHE_KEY: ${{ steps.maven-cache.outputs.cache-matched-key }}
-          NATIVE_CACHE_KEY: ${{ steps.pinned-baseline.outputs.cache-matched-key || steps.native-cache.outputs.cache-matched-key }}
+          NATIVE_CACHE_KEY: ${{ steps.native-cache.outputs.cache-matched-key }}
           EVIDENCE_URL: ${{ steps.evidence.outputs.artifact-url }}
         working-directory: target/gha-evidence
         run: python3 "$GITHUB_WORKSPACE/.github/scripts/gpu-ci/report.py"
@@ -301,27 +273,31 @@ jobs:
         id: pr-progress
         shell: bash
         if: >-
-          !cancelled() && steps.tests.outputs.publish-safe == 'true' &&
-          steps.restored-results.outcome == 'success'
+          !cancelled() && env.JNI_MODE == 'test' && steps.tests.outputs.publish-safe == 'true' &&
+          steps.native-cache.outputs.cache-primary-key != '' && steps.native-cache.outputs.cache-hit != 'true'
         continue-on-error: true
         timeout-minutes: 1
-        env:
-          LC_ALL: C
         run: |
-          # Configure probes can populate ccache before the first libcudf object.
-          objects=target/libcudf/cmake-build/CMakeFiles/cudf.dir
-          if [[ ! -d "$objects" || -z "$(find "$objects" -type f -name '*.o' -print -quit)" ]]; then
-            echo 'Skipping PR native cache: no libcudf object was built.'
+          log="$RUNNER_TEMP/jni-home/pr-native-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.log"
+          if [[ ! -s "$log" ]]; then
+            echo 'Skipping PR native cache: no compiler events were recorded.'
             exit 0
           fi
-          # ccache 4 result entries end in R. Hits touch timestamps, so compare
-          # names, not mtimes, total bytes, or counters inherited from the seed.
-          find "$RUNNER_TEMP/jni-home/.ccache" -type f -name '*R' -print | sort > "$RUNNER_TEMP/jni-current-results"
-          comm -13 "$RUNNER_TEMP/jni-restored-results" "$RUNNER_TEMP/jni-current-results" > "$RUNNER_TEMP/jni-new-results"
-          if [[ -s "$RUNNER_TEMP/jni-new-results" ]]; then
+          # ccache writes one record per compiler invocation. Ignore CMake probes,
+          # hits, and compiler failures even when other objects exist in the build tree.
+          if awk '
+            /^# / {
+              native = /(^# |\/)(thirdparty\/cudf\/(cpp|java\/src\/main\/native)|src\/main\/cpp|\.cache\/cpm)\// && !/\/CMakeFiles\//
+              miss = wrote = 0
+            }
+            $0 == "cache_miss" { miss = 1 }
+            $0 == "local_storage_write" { wrote = 1 }
+            native && miss && wrote { found = 1; exit }
+            END { exit !found }
+          ' "$log"; then
             echo 'save=true' >> "$GITHUB_OUTPUT"
           else
-            echo 'Skipping PR native cache: no new compiler results.'
+            echo 'Skipping PR native cache: no new native compilation was cached.'
           fi
       - name: Save native compilation and dependency sources
         if: >-
@@ -332,5 +308,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 5
         with:
-          path: *native-cache-paths
+          path: |
+            ${{ runner.temp }}/jni-home/.ccache
+            ${{ runner.temp }}/jni-home/.cache/cpm
           key: ${{ steps.native-cache.outputs.cache-primary-key }}
