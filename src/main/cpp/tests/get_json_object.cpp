@@ -689,7 +689,8 @@ TEST_F(GetJsonObjectTest, MergedRouteDepthFloors)
   auto valid      = std::vector<bool>(32, true);
   valid[1]        = false;
   auto const five = expected_column(same_rows(32, "five"), valid);
-  for (auto const [shallow, deep] : std::array{std::pair{7, 0}, std::pair{8, 7}, std::pair{1, 8}}) {
+  for (auto const& [shallow, deep] :
+       std::array{std::pair{7, 0}, std::pair{8, 7}, std::pair{1, 8}}) {
     SCOPED_TRACE(shallow);
     multi_paths paths(shallow, named({"s", "v"}));
     paths.insert(paths.end(), deep, named({"d", "e", "f", "g", "h"}));
@@ -741,7 +742,7 @@ TEST_F(GetJsonObjectTest, MergedRouteDeadPathDepthErrorDoesNotThrow)
   }
   auto const routes = std::vector<char>(16, 1);
   auto const out    = routed(cudf::strings_column_view{dead_col}, paths, routes);
-  auto const nulls = expected_column(same_rows(32, ""), std::vector<bool>(32, false));
+  auto const nulls  = expected_column(same_rows(32, ""), std::vector<bool>(32, false));
   for (auto const& col : out) {
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(nulls, *col);
   }
@@ -755,7 +756,7 @@ TEST_F(GetJsonObjectTest, LastNonNullWideNamedBatches)
   auto const col   = col_from(same_rows(32, row));
   auto const input = cudf::strings_column_view{col};
   multi_paths paths(40, named({"k"}));
-  paths[0] = named({"e"});
+  paths[0]         = named({"e"});
   auto const out   = routed(input, paths, std::vector<char>(40, 0), true);
   auto const last  = col_from(same_rows(32, "last"));
   auto const empty = col_from(same_rows(32, ""));
