@@ -51,15 +51,13 @@ public class PageableMemoryPoolTest {
     PageableMemoryPool.initialize(poolSize, 2);
 
     // Push the next free block off a 4 KiB boundary.
-    try (HostMemoryBuffer small = PageableMemoryPool.tryAllocate(256)) {
-      HostMemoryBuffer a = PageableMemoryPool.tryAllocate(5000, 4096);
-      HostMemoryBuffer b = PageableMemoryPool.tryAllocate(8192, 4096);
+    try (HostMemoryBuffer small = PageableMemoryPool.tryAllocate(256);
+         HostMemoryBuffer a = PageableMemoryPool.tryAllocate(5000, 4096);
+         HostMemoryBuffer b = PageableMemoryPool.tryAllocate(8192, 4096)) {
       assertNotNull(a);
       assertNotNull(b);
       assertEquals(0, a.getAddress() % 4096);
       assertEquals(0, b.getAddress() % 4096);
-      a.close();
-      b.close();
     }
 
     // Everything was returned, padding included.
