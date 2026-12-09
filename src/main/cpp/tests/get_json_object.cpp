@@ -20,18 +20,25 @@
 #include <cudf_test/column_utilities.hpp>
 #include <cudf_test/column_wrapper.hpp>
 #include <cudf_test/cudf_gtest.hpp>
+#include <cudf_test/memory_resource_utilities.hpp>
 
 #include <cudf/column/column.hpp>
-#include <cudf/column/column_view.hpp>
 #include <cudf/copying.hpp>
 #include <cudf/strings/strings_column_view.hpp>
 #include <cudf/types.hpp>
 #include <cudf/utilities/default_stream.hpp>
 #include <cudf/utilities/error.hpp>
+#include <cudf/utilities/memory_resource.hpp>
+
+#include <rmm/cuda_stream.hpp>
+#include <rmm/mr/statistics_resource_adaptor.hpp>
+
+#include <cuda_runtime_api.h>
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <tuple>
@@ -535,42 +542,69 @@ using spark_rapids_jni::path_instruction_type;
 
 namespace {
 
-using path_tuple  = std::tuple<path_instruction_type, std::string, int32_t>;
-using path_list   = std::vector<path_tuple>;
-using multi_paths = std::vector<path_list>;
+using path_list     = std::vector<path_spec>;
+using multi_paths   = std::vector<path_list>;
+using multi_outputs = std::vector<std::unique_ptr<cudf::column>>;
 
-std::vector<std::unique_ptr<cudf::column>> run_fused(cudf::strings_column_view const& input,
-                                                     multi_paths const& paths)
+path_list named(std::initializer_list<std::string> keys)
 {
-  return spark_rapids_jni::get_json_object_multiple_paths(input, paths, -1, -1);
+  path_list path;
+  for (auto const& key : keys) {
+    path.push_back(named_path(key));
+  }
+  return path;
 }
 
-cudf::test::strings_column_wrapper col_from(std::vector<std::string> const& rows)
+auto col_from(std::vector<std::string> const& rows)
 {
   return cudf::test::strings_column_wrapper(rows.begin(), rows.end());
 }
 
-/// Alternate explicit even/odd rows; use `same_rows` when they are identical.
-std::vector<std::string> alt_rows(int n, std::string even, std::string odd)
-{
-  std::vector<std::string> rows;
-  rows.reserve(n);
-  for (int i = 0; i < n; ++i) {
-    rows.push_back(i % 2 == 0 ? even : odd);
-  }
-  return rows;
-}
+auto same_rows(int n, std::string const& row) { return std::vector<std::string>(n, row); }
 
-std::vector<std::string> same_rows(int n, std::string row) { return alt_rows(n, row, row); }
+multi_outputs run_fused(cudf::strings_column_view const& input, multi_paths const& paths)
+{
+  return spark_rapids_jni::get_json_object_multiple_paths(input, paths, -1, -1);
+}
 
 void expect_rows_eq(cudf::column const& col, std::string const& expected, bool all_valid)
 {
   if (all_valid) { ASSERT_EQ(col.null_count(), 0); }
-  auto const vals = std::get<0>(cudf::test::to_host<std::string>(col.view()));
-  ASSERT_EQ(vals.size(), 64u);
-  for (int r = 0; r < 64; ++r) {
-    EXPECT_EQ(vals[r], expected) << "row " << r;
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from(same_rows(64, expected)), col);
+}
+
+// The hook observes first-pass routes in caller order, without changing admission.
+multi_outputs routed(cudf::strings_column_view const& input,
+                     multi_paths const& paths,
+                     std::vector<char> const& expected,
+                     bool last = false)
+{
+  std::vector<char> routes;
+  auto const stream = cudf::get_default_stream();
+  auto const mr     = cudf::get_current_device_resource_ref();
+  auto out =
+    spark_rapids_jni::detail::get_json_object(input, paths, -1, -1, last, stream, mr, &routes);
+  EXPECT_EQ(routes, expected);
+  EXPECT_EQ(out.size(), paths.size());
+  return out;
+}
+
+void expect_uniform(multi_outputs const& out, int rows, std::string const& value)
+{
+  auto const expected = col_from(same_rows(rows, value));
+  for (auto const& col : out) {
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *col);
   }
+}
+
+// Each raw double quote in a single-quoted value adds one byte when serialized.
+std::string quote_bomb(int n, bool escaped = false)
+{
+  std::string out = escaped ? R"({"a":")" : R"({"a":')";
+  for (int i = 0; i < n; ++i) {
+    out += escaped ? R"(\")" : "\"";
+  }
+  return out + (escaped ? "\"}" : "'}");
 }
 
 }  // namespace
@@ -601,4 +635,243 @@ TEST_F(GetJsonObjectTest, GeneralGroupMoreThan32Paths)
     auto const expected = "v" + std::to_string(col);
     ASSERT_NO_FATAL_FAILURE(expect_rows_eq(*out[col], expected, true));
   }
+}
+
+TEST_F(GetJsonObjectTest, MergedRouteValueKindParity)
+{
+  // Spark's unquoted-key parsing turns 1231 into "23".
+  auto const row =
+    std::string{
+      R"({"r":{"sameA":"first","sameA":"later","sameB":"q\"","SameA":"case","\u0065sc":"\uD83D\uDE00",)"
+      R"("\uD83D\uDE00":"surrogate","n":null,"n":{"v":"late"},"v":{"b":[1,true,null]},)"
+      R"("z": {"b" : -0,"s":"http:\/\/x",1231:2},"":"","f":0.0003,"zero":-0,"i":-42,"flag":true},"pad":")"} +
+    std::string(1024, 'p') + "\"}";
+  auto const col   = col_from(same_rows(32, row));
+  auto const input = cudf::strings_column_view{col};
+  using entry      = std::pair<char const*, char const*>;
+  std::array const cases{entry{"z", R"({"b":0,"s":"http://x","23":2})"},
+                         entry{"sameA", "first"},
+                         entry{"SameA", "case"},
+                         entry{"sameB", "q\""},
+                         entry{"sameC", nullptr},
+                         entry{"esc", "\xF0\x9F\x98\x80"},
+                         entry{"\xF0\x9F\x98\x80", "surrogate"},
+                         entry{"n", nullptr},
+                         entry{"v", R"({"b":[1,true,null]})"},
+                         entry{"", ""},
+                         entry{"f", "3.0E-4"},
+                         entry{"zero", "0"},
+                         entry{"i", "-42"},
+                         entry{"flag", "true"}};
+  multi_paths paths{named({"r"})};
+  for (auto const& c : cases) {
+    paths.push_back(named({"r", c.first}));
+  }
+  paths.resize(16, named({"r", "sameA"}));
+  auto const out    = routed(input, paths, std::vector<char>(16, 1));
+  auto const parent = spark_rapids_jni::get_json_object(input, paths.front());
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*parent, *out.at(0));
+  auto const nulls = expected_column(same_rows(32, ""), std::vector<bool>(32, false));
+  for (std::size_t i = 1; i < out.size(); ++i) {
+    auto const* want = i <= cases.size() ? cases[i - 1].second : "first";
+    if (want == nullptr) {
+      CUDF_TEST_EXPECT_COLUMNS_EQUAL(nulls, *out[i]);
+    } else {
+      CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from(same_rows(32, want)), *out[i]);
+    }
+  }
+}
+
+TEST_F(GetJsonObjectTest, MergedRouteDepthFloors)
+{
+  auto const row =
+    R"({"d":{"e":{"f":{"g":{"h":"five"}}}},"s":{"v":"two"},"p":")" + std::string(2048, 'x') + "\"}";
+  auto rows = same_rows(32, row);
+  rows[1].insert(row.find("\"f\""), R"("f":null,)");
+  auto const col  = col_from(rows);
+  auto const two  = col_from(same_rows(32, "two"));
+  auto valid      = std::vector<bool>(32, true);
+  valid[1]        = false;
+  auto const five = expected_column(same_rows(32, "five"), valid);
+  for (auto const& [shallow, deep] :
+       std::array{std::pair{7, 0}, std::pair{8, 7}, std::pair{1, 8}}) {
+    SCOPED_TRACE(shallow);
+    multi_paths paths(shallow, named({"s", "v"}));
+    paths.insert(paths.end(), deep, named({"d", "e", "f", "g", "h"}));
+    std::vector<char> routes(shallow, shallow >= 8 || deep == 8 ? 1 : 0);
+    routes.insert(routes.end(), deep, deep == 8 ? 2 : 0);
+    auto const out = routed(cudf::strings_column_view{col}, paths, routes);
+    for (int i = 0; i < shallow + deep; ++i) {
+      CUDF_TEST_EXPECT_COLUMNS_EQUAL(i < shallow ? two : five, *out.at(i));
+    }
+  }
+}
+
+TEST_F(GetJsonObjectTest, MergedRouteMixedDepthCapParity)
+{
+  auto const row = R"({"a":[1,2],"d":{"e":{"f":{"g":{"h":{"i":"six"}}}}},)"
+                   R"("s":"S","t":"T","z":"Z","p":")" +
+                   std::string(2048, 'p') + "\"}";
+  auto const col = col_from(same_rows(32, row));
+  multi_paths paths{named({"z"}),
+                    named({"t"}),
+                    {named_path("a"), wildcard_path()},
+                    {named_path("a"), {path_instruction_type::INDEX, "", 1}},
+                    named({"d", "e", "f", "g", "h", "i"})};
+  paths.insert(paths.end(), 760, named({"s"}));
+  paths.insert(paths.end(), 8, named({"d", "e", "f", "g", "h"}));
+  std::vector<char> routes(5, 0);
+  routes.insert(routes.end(), 760, 1);
+  routes.insert(routes.end(), 8, 2);
+  auto const out = routed(cudf::strings_column_view{col}, paths, routes);
+  std::array const values{"Z", "T", "[1,2]", "2", "six", "S", R"({"i":"six"})"};
+  std::vector<cudf::test::strings_column_wrapper> expected;
+  for (auto const* value : values) {
+    expected.push_back(col_from(same_rows(32, value)));
+  }
+  for (std::size_t i = 0; i < out.size(); ++i) {
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected[i < 5 ? i : i < 765 ? 5 : 6], *out[i]);
+  }
+}
+
+TEST_F(GetJsonObjectTest, MergedRouteDeadPathDepthErrorDoesNotThrow)
+{
+  // A scalar first match kills all descendants; the live control still throws.
+  auto const nested   = R"({"v":)" + std::string(65, '[') + '0' + std::string(65, ']') + '}';
+  auto const dead_col = col_from(same_rows(32, R"({"a":1,"a":)" + nested + '}'));
+  auto const live_col = col_from(same_rows(32, R"({"a":)" + nested + '}'));
+  multi_paths paths{named({"a", "v"})};
+  for (int i = 1; i < 16; ++i) {
+    paths.push_back(named({"a", "missing" + std::to_string(i)}));
+  }
+  auto const routes = std::vector<char>(16, 1);
+  auto const out    = routed(cudf::strings_column_view{dead_col}, paths, routes);
+  auto const nulls  = expected_column(same_rows(32, ""), std::vector<bool>(32, false));
+  for (auto const& col : out) {
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(nulls, *col);
+  }
+  EXPECT_THROW(routed(cudf::strings_column_view{live_col}, paths, routes), cudf::logic_error);
+}
+
+TEST_F(GetJsonObjectTest, LastNonNullWideNamedBatches)
+{
+  auto const row =
+    R"({"k":"first","k":"last","k":null,"e":"old","e":"","pad":")" + std::string(512, 'x') + "\"}";
+  auto const col   = col_from(same_rows(32, row));
+  auto const input = cudf::strings_column_view{col};
+  multi_paths paths(40, named({"k"}));
+  paths[0]         = named({"e"});
+  auto const out   = routed(input, paths, std::vector<char>(40, 0), true);
+  auto const last  = col_from(same_rows(32, "last"));
+  auto const empty = col_from(same_rows(32, ""));
+  for (std::size_t i = 0; i < out.size(); ++i) {
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(i == 0 ? empty : last, *out[i]);
+  }
+}
+
+TEST_F(GetJsonObjectTest, MergedRouteR2RowsParity)
+{
+  int device = 0, sms = 0;
+  CUDF_CUDA_TRY(cudaGetDevice(&device));
+  CUDF_CUDA_TRY(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
+  // A partial warp after one R=1 walk round; leave row 3 empty but outside the eight samples.
+  int const n = sms * 32 + 1;
+  std::vector<std::string> rows(n + 2), k(n), u(n);
+  auto const pad = R"(,"pad":")" + std::string(512, 'p') + "\"}";
+  for (int i = 0; i < n; ++i) {
+    k[i]        = std::string(i % 2 == 0 ? 1 : 257, 's') + std::to_string(i);
+    u[i]        = i % 2 == 0 ? "U" : "odd";
+    rows[i + 1] = R"({"k":")" + k[i] + R"(","u":{"v":")" + u[i] + R"("},"e":"")" + pad;
+  }
+  rows.front() = R"({'outside':1})";
+  rows.back()  = R"({"outside":)";
+  // Different rows and write extents force two independent retry offset columns.
+  rows[1] = R"({"k":)" + quote_bomb(60) + R"(,"u":{"v":"U"},"e":""})";
+  rows[2] = R"({"k":"other","u":{"v":)" + quote_bomb(40) + R"(},"e":""})";
+  rows[n] = rows[1].substr(0, rows[1].size() - 1) + R"(,"z":x})";
+  rows[4].clear();
+  k[0] = quote_bomb(60, true);
+  k[1] = "other";
+  u[1] = quote_bomb(40, true);
+  ASSERT_GT(k[0].size(), rows[1].size());
+  ASSERT_GT(u[1].size(), rows[2].size());
+  std::vector<bool> mask(n + 2, true), valid(n, true);
+  mask[5] = valid[4] = false;  // Nonempty masked row.
+  valid[3] = valid.back() = false;
+  auto const col          = make_nonempty_nulls(rows, mask);
+  auto const input        = cudf::strings_column_view{cudf::slice(*col, {1, n + 1}).front()};
+  multi_paths paths{named({"u", "v"}), named({"k"}), named({"e"})};
+  for (int i = 3; i < 18; ++i) {
+    paths.push_back(named({"k", "missing" + std::to_string(i)}));
+  }
+  auto const out = routed(input, paths, std::vector<char>(18, 1));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected_column(u, valid), *out.at(0));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected_column(k, valid), *out.at(1));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected_column(same_rows(n, ""), valid), *out.at(2));
+  auto const nulls = expected_column(same_rows(n, ""), std::vector<bool>(n, false));
+  for (std::size_t i = 3; i < out.size(); ++i) {
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(nulls, *out[i]);
+  }
+}
+
+TEST_F(GetJsonObjectTest, MergedRetryDeepRouteAfterMatch)
+{
+  auto const big = std::string(1024, 's');
+  auto rows      = same_rows(33, R"({"d":{"e":{"f":")" + big + R"("}},"g":"G"})");
+  rows[0]        = R"({"d":{"e":{"f":)" + quote_bomb(80) + R"(}},"g":"G"})";
+  auto const col = col_from(rows);
+  multi_paths paths(8, named({"d", "e", "missing"}));
+  paths[0] = named({"d", "e", "f"});
+  paths.push_back(named({"g"}));
+  std::vector<char> routes(8, 2);
+  routes.push_back(1);
+  auto expected = same_rows(33, big);
+  expected[0]   = quote_bomb(80, true);
+  ASSERT_GT(expected[0].size(), rows[0].size());
+  auto const out = routed(cudf::strings_column_view{col}, paths, routes);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from(expected), *out.at(0));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from(same_rows(33, "G")), *out.at(8));
+}
+
+TEST_F(GetJsonObjectTest, MergedRouteRowFloorDenyBoundary)
+{
+  multi_paths const paths(8, named({"k", "v"}));
+  for (int n : {31, 32}) {
+    auto const col = col_from(same_rows(n, R"({"k":{"v":"A"}})"));
+    expect_uniform(
+      routed(cudf::strings_column_view{col}, paths, std::vector<char>(8, n == 32)), n, "A");
+  }
+}
+
+TEST_F(GetJsonObjectTest, MultiBatchTailNonDefaultStreamAndResources)
+{
+  auto const expanded = quote_bomb(60, true);
+  std::vector<std::string> const rows{
+    R"({"a":"A","b":"B","c":"C","d":"D","e":)" + quote_bomb(60) + "}",
+    R"({"a":"A","b":"B","c":"C","d":"D","e":"E"})"};
+  ASSERT_GT(expanded.size(), rows[0].size());
+  auto const col = col_from(rows);
+  multi_paths const paths{named({"a"}), named({"b"}), named({"c"}), named({"d"}), named({"e"})};
+  rmm::cuda_stream stream{rmm::cuda_stream::flags::non_blocking};
+  auto output_mr    = rmm::mr::statistics_resource_adaptor{mr()};
+  auto temporary_mr = rmm::mr::statistics_resource_adaptor{mr()};
+  cudf::get_default_stream().sync();
+  multi_outputs out;
+  {
+    auto current = cudf::test::scoped_current_device_resource{temporary_mr};
+    out          = spark_rapids_jni::get_json_object_multiple_paths(
+      cudf::strings_column_view{col}, paths, -1, 4, stream, output_mr);
+    stream.synchronize();
+  }
+  EXPECT_GT(output_mr.get_bytes_counter().value, 0);
+  EXPECT_GT(temporary_mr.get_bytes_counter().total, 0);
+  EXPECT_EQ(temporary_mr.get_bytes_counter().value, 0);
+  std::array<std::string, 4> const healthy{"A", "B", "C", "D"};
+  for (std::size_t i = 0; i < healthy.size(); ++i) {
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from({healthy[i], healthy[i]}), *out.at(i));
+  }
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from({expanded, "E"}), *out.at(4));
+  out.clear();
+  stream.synchronize();
+  EXPECT_EQ(output_mr.get_bytes_counter().value, 0);
 }
