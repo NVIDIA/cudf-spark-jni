@@ -16,9 +16,10 @@
 
 #pragma once
 
+#include "indexed_free_list.hpp"
+
 #include <rmm/aligned.hpp>
 #include <rmm/detail/error.hpp>
-#include <rmm/mr/detail/coalescing_free_list.hpp>
 #include <rmm/resource_ref.hpp>
 
 #include <cuda/cmath>
@@ -28,6 +29,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <limits>
@@ -101,9 +103,9 @@ static_assert(
 // page-fault cost, so DtoH copies into pool-allocated buffers reach near-pinned
 // bandwidth rather than incurring per-page faults at copy time.
 //
-// Fragmentation: known limitation inherited from the underlying coalescing free
-// list — same behavior as rmm::pool_memory_resource. Unlike the pinned pool, this
-// pool is not growable; supporting growth would require multiple backing buffers
+// Fragmentation: the indexed free list uses the same best-fit allocation decisions
+// as the original coalescing list. Unlike the pinned pool, this pool cannot grow;
+// supporting growth would require multiple backing buffers
 // plus per-buffer lifetime, pretouch, and coalescing-boundary bookkeeping.
 // ---------------------------------------------------------------------------
 class pageable_pool_resource : public cuda::mr::memory_resource_base<pageable_pool_resource> {
@@ -120,16 +122,18 @@ class pageable_pool_resource : public cuda::mr::memory_resource_base<pageable_po
    */
   pageable_pool_resource(cuda::mr::any_synchronous_resource<cuda::mr::host_accessible> upstream,
                          std::size_t size,
-                         int pretouch_threads)
+                         int pretouch_threads,
+                         bool use_indexed_free_list = true)
     : upstream_(std::move(upstream)),
       pool_size_(size),
-      base_(upstream_.allocate_sync(size, system_page_size()))
+      base_(upstream_.allocate_sync(size, system_page_size())),
+      use_indexed_free_list_(use_indexed_free_list)
   {
     try {
       pretouch_parallel(base_, pool_size_, pretouch_threads);
       // is_head=false: all sub-blocks live within one contiguous upstream
       // allocation and may coalesce freely across their boundaries.
-      free_list_.insert(rmm::mr::detail::block{static_cast<char*>(base_), pool_size_, false});
+      insert_free_block(rmm::mr::detail::block{static_cast<char*>(base_), pool_size_, false});
     } catch (...) {
       upstream_.deallocate_sync(base_, pool_size_, system_page_size());
       throw;
@@ -144,28 +148,40 @@ class pageable_pool_resource : public cuda::mr::memory_resource_base<pageable_po
   pageable_pool_resource& operator=(pageable_pool_resource&&)      = delete;
 
   /**
-   * @brief Allocate @p bytes from the pool (best-fit).
+   * @brief Allocate @p bytes from the pool (best-fit), aligned to @p alignment.
    *
-   * Like rmm::mr::pool_memory_resource, this pool uses a fixed allocation
-   * granularity and does not honor larger per-call alignment requests. Returned
-   * pointers are at least rmm::CUDA_ALLOCATION_ALIGNMENT aligned.
+   * Sizes are rounded up to rmm::CUDA_ALLOCATION_ALIGNMENT, and returned pointers are at least
+   * that aligned. A larger power-of-two @p alignment takes a free block with room for the
+   * padding, returns the padding in front of the aligned start and the unused tail to the pool,
+   * and returns the aligned start. Free the allocation with the returned pointer and @p bytes.
    *
    * Throws pageable_pool_exhausted if no free block is large enough.
    */
-  [[nodiscard]] void* allocate_sync(std::size_t bytes,
-                                    std::size_t = cuda::mr::default_cuda_malloc_host_alignment)
+  [[nodiscard]] void* allocate_sync(
+    std::size_t bytes, std::size_t alignment = cuda::mr::default_cuda_malloc_host_alignment)
   {
     if (bytes == 0) { return nullptr; }
     if (bytes > pool_size_) { throw pageable_pool_exhausted{}; }
     bytes = align_up(bytes);
     if (bytes == 0 || bytes > pool_size_) { throw pageable_pool_exhausted{}; }
+    RMM_EXPECTS(is_power_of_two(alignment), "alignment must be a power of two", rmm::logic_error);
+
+    // Free blocks start at a multiple of the granularity, so an aligned start is at most
+    // alignment - granularity bytes in.
+    std::size_t const pad_max =
+      alignment > rmm::CUDA_ALLOCATION_ALIGNMENT ? alignment - rmm::CUDA_ALLOCATION_ALIGNMENT : 0;
+    if (bytes + pad_max > pool_size_) { throw pageable_pool_exhausted{}; }
     std::lock_guard<std::mutex> lock(mtx_);
-    auto blk = free_list_.get_block(bytes);
+    auto blk = get_free_block(bytes + pad_max);
     if (!blk.is_valid()) { throw pageable_pool_exhausted{}; }
-    if (blk.size() > bytes) {
-      free_list_.insert(rmm::mr::detail::block{blk.pointer() + bytes, blk.size() - bytes, false});
-    }
-    return blk.pointer();
+    char* const start = blk.pointer();
+    char* const aligned =
+      reinterpret_cast<char*>(rmm::align_up(reinterpret_cast<std::uintptr_t>(start), alignment));
+    std::size_t const front = static_cast<std::size_t>(aligned - start);
+    if (front > 0) { insert_free_block(rmm::mr::detail::block{start, front, false}); }
+    std::size_t const rest = blk.size() - front - bytes;
+    if (rest > 0) { insert_free_block(rmm::mr::detail::block{aligned + bytes, rest, false}); }
+    return aligned;
   }
 
   /**
@@ -178,7 +194,7 @@ class pageable_pool_resource : public cuda::mr::memory_resource_base<pageable_po
   {
     if (bytes == 0) { return; }
     std::lock_guard<std::mutex> lock(mtx_);
-    free_list_.insert(rmm::mr::detail::block{static_cast<char*>(ptr), align_up(bytes), false});
+    insert_free_block(rmm::mr::detail::block{static_cast<char*>(ptr), align_up(bytes), false});
   }
 
   bool operator==(pageable_pool_resource const& other) const noexcept { return this == &other; }
@@ -191,6 +207,21 @@ class pageable_pool_resource : public cuda::mr::memory_resource_base<pageable_po
   std::size_t pool_size() const noexcept { return pool_size_; }
 
  private:
+  void insert_free_block(rmm::mr::detail::block const& block)
+  {
+    if (use_indexed_free_list_) {
+      indexed_free_list_.insert(block);
+    } else {
+      linear_free_list_.insert(block);
+    }
+  }
+
+  rmm::mr::detail::block get_free_block(std::size_t bytes)
+  {
+    return use_indexed_free_list_ ? indexed_free_list_.get_block(bytes)
+                                  : linear_free_list_.get_block(bytes);
+  }
+
   static void pretouch_parallel(void* base, std::size_t bytes, int threads)
   {
     std::size_t const page_size  = system_page_size();
@@ -250,7 +281,9 @@ class pageable_pool_resource : public cuda::mr::memory_resource_base<pageable_po
   std::size_t pool_size_;
   void* base_;
   std::mutex mtx_;
-  rmm::mr::detail::coalescing_free_list free_list_;
+  bool use_indexed_free_list_;
+  detail::indexed_free_list indexed_free_list_;
+  rmm::mr::detail::coalescing_free_list linear_free_list_;
 };
 
 static_assert(

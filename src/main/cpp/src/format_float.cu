@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2023-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -26,6 +26,7 @@
 
 #include <rmm/exec_policy.hpp>
 
+#include <cuda/std/concepts>
 #include <cuda/std/type_traits>
 #include <cuda/stream>
 
@@ -77,7 +78,7 @@ struct format_float_fn {
  * The template function declaration ensures only float types are allowed.
  */
 struct dispatch_format_float_fn {
-  template <typename FloatType, CUDF_ENABLE_IF(cuda::std::is_floating_point_v<FloatType>)>
+  template <cuda::std::floating_point FloatType>
   std::unique_ptr<cudf::column> operator()(cudf::column_view const& floats,
                                            int const digits,
                                            cuda::stream_ref stream,
@@ -94,13 +95,14 @@ struct dispatch_format_float_fn {
 
     return cudf::make_strings_column(strings_count,
                                      std::move(offsets),
-                                     chars.release(),
+                                     std::move(chars),
                                      floats.null_count(),
                                      cudf::copy_bitmask(floats, stream, mr));
   }
 
   // non-float types throw an exception
-  template <typename T, CUDF_ENABLE_IF(not cuda::std::is_floating_point_v<T>)>
+  template <typename T>
+    requires(not cuda::std::floating_point<T>)
   std::unique_ptr<cudf::column> operator()(cudf::column_view const&,
                                            int const,
                                            cuda::stream_ref,

@@ -20,7 +20,9 @@
 
 #include <cuda/memory_resource>
 
+#include <cstdlib>
 #include <memory>
+#include <string_view>
 
 #define CATCH_PAGEABLE_POOL_EXHAUSTED(env, ret_val)                        \
   JNI_CATCH_BEGIN(env, ret_val)                                            \
@@ -38,11 +40,15 @@ JNIEXPORT jlong JNICALL Java_ai_rapids_cudf_PageableMemoryPool_newPageablePoolMe
 {
   JNI_TRY
   {
-    auto pool = std::make_unique<spark_rapids_jni::pageable_pool_resource>(
+    // Internal comparison switch; the indexed free list remains the default.
+    auto const* strategy   = std::getenv("CUDF_SPARK_PAGEABLE_FREE_LIST");
+    bool const use_indexed = strategy == nullptr || std::string_view{strategy} != "linear";
+    auto pool              = std::make_unique<spark_rapids_jni::pageable_pool_resource>(
       cuda::mr::any_synchronous_resource<cuda::mr::host_accessible>(
         spark_rapids_jni::pageable_memory_resource{}),
       static_cast<std::size_t>(pool_size),
-      static_cast<int>(pretouch_threads));
+      static_cast<int>(pretouch_threads),
+      use_indexed);
     return reinterpret_cast<jlong>(pool.release());
   }
   JNI_CATCH(env, 0);
@@ -55,15 +61,19 @@ JNIEXPORT void JNICALL Java_ai_rapids_cudf_PageableMemoryPool_releasePageablePoo
   JNI_CATCH(env, );
 }
 
-JNIEXPORT jlong JNICALL Java_ai_rapids_cudf_PageableMemoryPool_allocFromPageablePool(JNIEnv* env,
-                                                                                     jclass,
-                                                                                     jlong pool_ptr,
-                                                                                     jlong size)
+JNIEXPORT jlong JNICALL Java_ai_rapids_cudf_PageableMemoryPool_getPoolAlignment(JNIEnv*, jclass)
+{
+  return static_cast<jlong>(rmm::CUDA_ALLOCATION_ALIGNMENT);
+}
+
+JNIEXPORT jlong JNICALL Java_ai_rapids_cudf_PageableMemoryPool_allocFromPageablePool(
+  JNIEnv* env, jclass, jlong pool_ptr, jlong size, jlong alignment)
 {
   JNI_TRY
   {
     auto* pool = reinterpret_cast<spark_rapids_jni::pageable_pool_resource*>(pool_ptr);
-    void* ret  = pool->allocate_sync(static_cast<std::size_t>(size));
+    void* ret =
+      pool->allocate_sync(static_cast<std::size_t>(size), static_cast<std::size_t>(alignment));
     return reinterpret_cast<jlong>(ret);
   }
   CATCH_PAGEABLE_POOL_EXHAUSTED(env, 0);
