@@ -35,9 +35,12 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <memory>
 #include <random>
 #include <span>
+#include <string>
 #include <utility>
+#include <vector>
 
 using namespace spark_rapids_jni::gjo_scenarios;
 
@@ -111,6 +114,196 @@ auto* pool_guard = [] {
   cudf::set_current_device_resource(pool_mr);
   return &pool_mr;
 }();
+
+bool is_valid_member_count(scenario_id scenario, std::size_t member_count)
+{
+  // Only dense families and the mixed-16 layout consume nonzero member counts.
+  switch (scenario) {
+    case scenario_id::FLAT_MIXED_16: return member_count == 50 || member_count == 150;
+    case scenario_id::SIBLING_RICH:
+    case scenario_id::NESTED_DENSE: return member_count != 0;
+    default: return member_count == 0;
+  }
+}
+
+bool validate_scenario_axes(nvbench::state& state,
+                            scenario_id scenario,
+                            std::size_t member_count,
+                            int64_t nested_dense_deep)
+{
+  auto const consumed = scenario_num_paths(scenario);
+  if (std::find(consumed.begin(), consumed.end(), state.get_int64("num_paths")) == consumed.end()) {
+    state.skip("num_paths value does not apply to this scenario");
+    return false;
+  }
+  if (!is_valid_member_count(scenario, member_count)) {
+    state.skip("member_count value does not apply to this scenario");
+    return false;
+  }
+  // Skip unused depth values to avoid duplicate cells.
+  if (scenario != scenario_id::NESTED_DENSE && nested_dense_deep != 0) {
+    state.skip("nested_dense_deep value does not apply to this scenario");
+    return false;
+  }
+  return true;
+}
+
+std::pair<std::size_t, std::size_t> rooted_layout(scenario_id scenario)
+{
+  switch (scenario) {
+    case scenario_id::FLAT_WIDE_150: return {1, 150};
+    case scenario_id::FLAT_WIDE_600: return {1, 600};
+    case scenario_id::FLAT_WIDE_2R: return {2, 150};
+    case scenario_id::FLAT_WIDE_768: return {4, 200};
+    default: return {};
+  }
+}
+
+// Unpadded regression shapes size row counts from natural byte width so rows stay below the
+// 12,288 B sample window without diluting key density.
+std::size_t natural_row_bytes_for(scenario_id scenario)
+{
+  switch (scenario) {
+    case scenario_id::PARTITIONED_CAP_2R: return 9'231;
+    case scenario_id::PARTITIONED_CAP_3R: return 9'238;
+    case scenario_id::SINGLE_ROOT_768: return 9'224;
+    case scenario_id::SIG_COLLIDE_2R: return 11'535;
+    case scenario_id::ESCAPED_KEYS_256: return 3'585;
+    case scenario_id::MOSTLY_NULL_WIDE: return dense_band_row_bytes(600) / 10;
+    default: return 0;
+  }
+}
+
+multi_paths tile_nested_paths(scenario_id scenario, std::size_t num_paths)
+{
+  auto const is_135     = scenario == scenario_id::NESTED_135;
+  auto const& table     = is_135 ? nested_table_135() : nested_table_33();
+  auto const base_paths = nested_build_paths(table, is_135 ? 135 : 33);
+  multi_paths tiled;
+  tiled.reserve(num_paths);
+  for (std::size_t i = 0; i < num_paths; ++i) {
+    tiled.push_back(base_paths[i % base_paths.size()]);
+  }
+  return tiled;
+}
+
+std::pair<multi_paths, std::size_t> build_scenario_paths(scenario_id scenario,
+                                                         std::size_t num_paths,
+                                                         std::size_t member_count,
+                                                         bool deep)
+{
+  switch (scenario) {
+    case scenario_id::NESTED_135:
+    case scenario_id::NESTED_33: return {tile_nested_paths(scenario, num_paths), 0};
+    case scenario_id::FLAT_MIXED_16: return {flat_mixed_build_paths(), member_count};
+    case scenario_id::FLAT_WIDE_124: return {flat_wide_124_build_paths(), 0};
+    case scenario_id::VALUE_KINDS: return {value_kinds_build_paths(), 0};
+    case scenario_id::FLAT_MIXED_64: return {flat_mixed_64_build_paths(), 150};
+    case scenario_id::FLAT_600: return {flat_600_build_paths(), 600};
+    case scenario_id::FLAT_WIDE_150:
+    case scenario_id::FLAT_WIDE_600:
+    case scenario_id::FLAT_WIDE_2R:
+    case scenario_id::FLAT_WIDE_768: {
+      auto const [num_roots, rooted_members] = rooted_layout(scenario);
+      return {flat_wide_rooted_build_paths(num_paths, num_roots), rooted_members};
+    }
+    case scenario_id::PARTITIONED_CAP_2R: return {partitioned_cap_build_paths(num_paths, 2), 0};
+    case scenario_id::PARTITIONED_CAP_3R: return {partitioned_cap_build_paths(num_paths, 3), 0};
+    case scenario_id::SINGLE_ROOT_768: return {partitioned_cap_build_paths(num_paths, 1), 0};
+    case scenario_id::SIG_COLLIDE_2R: return {sig_collide_2r_build_paths(), 0};
+    case scenario_id::ESCAPED_KEYS_256: return {escaped_keys_256_build_paths(), 0};
+    case scenario_id::SIBLING_RICH:
+    case scenario_id::MOSTLY_NULL_WIDE: return {sibling_rich_build_paths(num_paths), 0};
+    case scenario_id::NESTED_DENSE: return {nested_dense_build_paths(num_paths, deep), 0};
+  }
+  CUDF_FAIL("unhandled scenario");
+}
+
+// Cache flavor identifies row variants: rooted widths by path count, dense widths by member
+// and path counts (plus depth for NESTED_DENSE), and other layouts by member count.
+std::size_t cache_flavor_for(scenario_id scenario,
+                             std::size_t member_count,
+                             std::size_t num_paths,
+                             std::size_t members,
+                             bool deep)
+{
+  switch (scenario) {
+    case scenario_id::SIBLING_RICH: return member_count * 1024 + num_paths;
+    case scenario_id::NESTED_DENSE:
+      return member_count * 2048 + num_paths * 2 + static_cast<std::size_t>(deep);
+    case scenario_id::MOSTLY_NULL_WIDE:
+    case scenario_id::FLAT_WIDE_150:
+    case scenario_id::FLAT_WIDE_600:
+    case scenario_id::FLAT_WIDE_2R:
+    case scenario_id::FLAT_WIDE_768: return num_paths;
+    default: return members;
+  }
+}
+
+std::vector<std::string> build_scenario_rows(scenario_id scenario,
+                                             std::mt19937_64& rng,
+                                             std::uint64_t seed,
+                                             std::size_t num_rows,
+                                             std::size_t row_bytes,
+                                             std::size_t member_count,
+                                             std::size_t members,
+                                             std::size_t num_paths,
+                                             bool deep,
+                                             multi_paths const& tiled)
+{
+  switch (scenario) {
+    case scenario_id::NESTED_135:
+      return nested_build_rows(rng, nested_table_135(), num_rows, row_bytes, seed);
+    case scenario_id::NESTED_33:
+      return nested_build_rows(rng, nested_table_33(), num_rows, row_bytes, seed);
+    case scenario_id::FLAT_MIXED_16:
+      return flat_mixed_build_rows(rng, num_rows, members, row_bytes, seed);
+    case scenario_id::FLAT_WIDE_124:
+      return flat_wide_124_build_rows(rng, num_rows, row_bytes, seed);
+    case scenario_id::VALUE_KINDS: return value_kinds_build_rows(rng, num_rows, row_bytes, seed);
+    case scenario_id::FLAT_MIXED_64:
+      return flat_mixed_64_build_rows(rng, num_rows, members, row_bytes, seed);
+    case scenario_id::FLAT_600: return flat_600_build_rows(rng, num_rows, members, row_bytes, seed);
+    case scenario_id::FLAT_WIDE_150:
+    case scenario_id::FLAT_WIDE_600:
+    case scenario_id::FLAT_WIDE_2R:
+    case scenario_id::FLAT_WIDE_768:
+      return flat_wide_rooted_build_rows(
+        rng, num_rows, members, rooted_layout(scenario).first, tiled, row_bytes);
+    case scenario_id::PARTITIONED_CAP_2R: return partitioned_cap_build_rows(num_rows, 2);
+    case scenario_id::PARTITIONED_CAP_3R: return partitioned_cap_build_rows(num_rows, 3);
+    case scenario_id::SINGLE_ROOT_768: return partitioned_cap_build_rows(num_rows, 1);
+    case scenario_id::SIG_COLLIDE_2R: return sig_collide_2r_build_rows(num_rows);
+    case scenario_id::ESCAPED_KEYS_256: return escaped_keys_256_build_rows(num_rows);
+    case scenario_id::SIBLING_RICH:
+      return sibling_rich_build_rows(rng, num_rows, member_count, num_paths, row_bytes);
+    case scenario_id::NESTED_DENSE:
+      return nested_dense_build_rows(rng, num_rows, member_count, num_paths, row_bytes, deep);
+    case scenario_id::MOSTLY_NULL_WIDE: CUDF_FAIL("handled by build_scenario_input");
+  }
+  CUDF_FAIL("unhandled scenario");
+}
+
+std::unique_ptr<cudf::column> build_scenario_input(scenario_id scenario,
+                                                   std::uint64_t seed,
+                                                   std::size_t num_rows,
+                                                   std::size_t row_bytes,
+                                                   std::size_t member_count,
+                                                   std::size_t members,
+                                                   std::size_t num_paths,
+                                                   bool deep,
+                                                   multi_paths const& tiled)
+{
+  std::mt19937_64 rng{seed};
+  if (scenario == scenario_id::MOSTLY_NULL_WIDE) {
+    auto [vals, valid] = mostly_null_wide_build_rows(rng, num_rows, num_paths);
+    return cudf::test::strings_column_wrapper(vals.begin(), vals.end(), valid.begin()).release();
+  }
+  auto const rows = build_scenario_rows(
+    scenario, rng, seed, num_rows, row_bytes, member_count, members, num_paths, deep, tiled);
+  return cudf::test::strings_column_wrapper(rows.begin(), rows.end()).release();
+}
+
 }  // namespace
 
 void BM_get_json_object_multiple_paths(nvbench::state& state)
@@ -124,91 +317,13 @@ void BM_get_json_object_multiple_paths(nvbench::state& state)
   auto const member_count      = static_cast<std::size_t>(state.get_int64("member_count"));
   auto const nested_dense_deep = state.get_int64("nested_dense_deep");
 
-  auto const consumed = scenario_num_paths(scenario);
-  if (std::find(consumed.begin(), consumed.end(), state.get_int64("num_paths")) == consumed.end()) {
-    state.skip("num_paths value does not apply to this scenario");
-    return;
-  }
-  auto const mixed = scenario == scenario_id::FLAT_MIXED_16;
+  if (!validate_scenario_axes(state, scenario, member_count, nested_dense_deep)) { return; }
+
   auto const dense = scenario == scenario_id::SIBLING_RICH || scenario == scenario_id::NESTED_DENSE;
-  // Only dense families and the two mixed layouts consume nonzero member counts.
-  auto const valid_members = mixed   ? member_count == 50 || member_count == 150
-                             : dense ? member_count != 0
-                                     : member_count == 0;
-  if (!valid_members) {
-    state.skip("member_count value does not apply to this scenario");
-    return;
-  }
-  // Skip unused depth values to avoid duplicate cells.
-  if (scenario != scenario_id::NESTED_DENSE && nested_dense_deep != 0) {
-    state.skip("nested_dense_deep value does not apply to this scenario");
-    return;
-  }
+  auto const deep  = scenario == scenario_id::NESTED_DENSE && nested_dense_deep != 0;
+  auto const [tiled, members] = build_scenario_paths(scenario, num_paths, member_count, deep);
 
-  auto const& table = scenario == scenario_id::NESTED_135 ? nested_table_135() : nested_table_33();
-  auto const deep   = scenario == scenario_id::NESTED_DENSE && nested_dense_deep != 0;
-  auto const [num_roots, rooted_members] = [scenario]() -> std::pair<std::size_t, std::size_t> {
-    switch (scenario) {
-      case scenario_id::FLAT_WIDE_150: return {1, 150};
-      case scenario_id::FLAT_WIDE_600: return {1, 600};
-      case scenario_id::FLAT_WIDE_2R: return {2, 150};
-      case scenario_id::FLAT_WIDE_768: return {4, 200};
-      default: return {};
-    }
-  }();
-  multi_paths tiled;
-  std::size_t members = rooted_members;
-  if (mixed) {
-    tiled   = flat_mixed_build_paths();
-    members = member_count;
-  } else if (scenario == scenario_id::FLAT_WIDE_124) {
-    tiled = flat_wide_124_build_paths();
-  } else if (scenario == scenario_id::VALUE_KINDS) {
-    tiled = value_kinds_build_paths();
-  } else if (scenario == scenario_id::FLAT_MIXED_64) {
-    tiled   = flat_mixed_64_build_paths();
-    members = 150;
-  } else if (scenario == scenario_id::FLAT_600) {
-    tiled   = flat_600_build_paths();
-    members = 600;
-  } else if (num_roots != 0) {
-    tiled = flat_wide_rooted_build_paths(num_paths, num_roots);
-  } else if (scenario == scenario_id::PARTITIONED_CAP_2R) {
-    tiled = partitioned_cap_build_paths(num_paths, 2);
-  } else if (scenario == scenario_id::PARTITIONED_CAP_3R) {
-    tiled = partitioned_cap_build_paths(num_paths, 3);
-  } else if (scenario == scenario_id::SINGLE_ROOT_768) {
-    tiled = partitioned_cap_build_paths(num_paths, 1);
-  } else if (scenario == scenario_id::SIG_COLLIDE_2R) {
-    tiled = sig_collide_2r_build_paths();
-  } else if (scenario == scenario_id::ESCAPED_KEYS_256) {
-    tiled = escaped_keys_256_build_paths();
-  } else if (scenario == scenario_id::SIBLING_RICH || scenario == scenario_id::MOSTLY_NULL_WIDE) {
-    tiled = sibling_rich_build_paths(num_paths);
-  } else if (scenario == scenario_id::NESTED_DENSE) {
-    tiled = nested_dense_build_paths(num_paths, deep);
-  } else {
-    auto const base_paths =
-      nested_build_paths(table, scenario == scenario_id::NESTED_135 ? 135 : 33);
-    tiled.reserve(num_paths);
-    for (std::size_t i = 0; i < num_paths; ++i) {
-      tiled.push_back(base_paths[i % base_paths.size()]);
-    }
-  }
-
-  // Unpadded regression shapes size row counts from natural byte width so rows stay below the
-  // 12,288 B sample window without diluting key density.
-  auto const natural_row_bytes = [scenario]() -> std::size_t {
-    switch (scenario) {
-      case scenario_id::PARTITIONED_CAP_2R: return 9'231;
-      case scenario_id::PARTITIONED_CAP_3R: return 9'238;
-      case scenario_id::SINGLE_ROOT_768: return 9'224;
-      case scenario_id::SIG_COLLIDE_2R: return 11'535;
-      case scenario_id::ESCAPED_KEYS_256: return 3'585;
-      case scenario_id::MOSTLY_NULL_WIDE: return dense_band_row_bytes(600) / 10;
-      default: return 0;
-    }
-  }();
+  auto const natural_row_bytes = natural_row_bytes_for(scenario);
   // Dense bands size by member count: padding to ~10 KiB could admit rows meant to deny.
   // For other shapes, keep small requests parseable with minimum row count and width.
   auto const num_rows = natural_row_bytes != 0
@@ -218,46 +333,13 @@ void BM_get_json_object_multiple_paths(nvbench::state& state)
     dense ? dense_band_row_bytes(member_count) : std::max<std::size_t>(size_bytes / num_rows, 16);
   if (dense) { expect_dense_band_row_bytes(member_count, row_bytes); }
 
-  // Cache flavor identifies row variants: rooted widths by path count, dense widths by member
-  // and path counts (plus depth for NESTED_DENSE), and other layouts by member count.
-  auto const flavor =
-    scenario == scenario_id::SIBLING_RICH   ? member_count * 1024 + num_paths
-    : scenario == scenario_id::NESTED_DENSE ? member_count * 2048 + num_paths * 2 + (deep ? 1 : 0)
-    : scenario == scenario_id::MOSTLY_NULL_WIDE ? num_paths
-                                                : (num_roots != 0 ? num_paths : members);
-  auto const input = spark_rapids_jni::bench::get_or_generate_input(
+  auto const flavor = cache_flavor_for(scenario, member_count, num_paths, members, deep);
+  auto const input  = spark_rapids_jni::bench::get_or_generate_input(
     spark_rapids_jni::bench::make_input_cache_key(
       static_cast<std::uint64_t>(scenario), size_bytes, seed, flavor),
     [&] {
-      std::mt19937_64 rng{seed};
-      if (scenario == scenario_id::MOSTLY_NULL_WIDE) {
-        auto [vals, valid] = mostly_null_wide_build_rows(rng, num_rows, num_paths);
-        return cudf::test::strings_column_wrapper(vals.begin(), vals.end(), valid.begin())
-          .release();
-      }
-      auto rows =
-        mixed ? flat_mixed_build_rows(rng, num_rows, members, row_bytes, seed)
-        : scenario == scenario_id::FLAT_WIDE_124
-          ? flat_wide_124_build_rows(rng, num_rows, row_bytes, seed)
-        : scenario == scenario_id::FLAT_MIXED_64
-          ? flat_mixed_64_build_rows(rng, num_rows, members, row_bytes, seed)
-        : scenario == scenario_id::FLAT_600
-          ? flat_600_build_rows(rng, num_rows, members, row_bytes, seed)
-        : num_roots != 0
-          ? flat_wide_rooted_build_rows(rng, num_rows, members, num_roots, tiled, row_bytes)
-        : scenario == scenario_id::PARTITIONED_CAP_2R ? partitioned_cap_build_rows(num_rows, 2)
-        : scenario == scenario_id::PARTITIONED_CAP_3R ? partitioned_cap_build_rows(num_rows, 3)
-        : scenario == scenario_id::SINGLE_ROOT_768    ? partitioned_cap_build_rows(num_rows, 1)
-        : scenario == scenario_id::SIG_COLLIDE_2R     ? sig_collide_2r_build_rows(num_rows)
-        : scenario == scenario_id::ESCAPED_KEYS_256   ? escaped_keys_256_build_rows(num_rows)
-        : scenario == scenario_id::SIBLING_RICH
-          ? sibling_rich_build_rows(rng, num_rows, member_count, num_paths, row_bytes)
-        : scenario == scenario_id::NESTED_DENSE
-          ? nested_dense_build_rows(rng, num_rows, member_count, num_paths, row_bytes, deep)
-        : scenario == scenario_id::VALUE_KINDS
-          ? value_kinds_build_rows(rng, num_rows, row_bytes, seed)
-          : nested_build_rows(rng, table, num_rows, row_bytes, seed);
-      return cudf::test::strings_column_wrapper(rows.begin(), rows.end()).release();
+      return build_scenario_input(
+        scenario, seed, num_rows, row_bytes, member_count, members, num_paths, deep, tiled);
     });
   // Natural row widths can exceed the sizing target.
   auto const input_bytes = cudf::strings_column_view{input}.chars_size(cudf::get_default_stream());

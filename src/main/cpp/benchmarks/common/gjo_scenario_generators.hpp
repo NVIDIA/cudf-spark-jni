@@ -517,6 +517,69 @@ inline multi_paths flat_wide_rooted_build_paths(std::size_t num_paths, std::size
   return paths;
 }
 
+namespace detail {
+
+inline std::size_t find_root_index(std::string_view root_name, std::size_t num_roots)
+{
+  for (std::size_t r = 0; r < num_roots; ++r) {
+    if (root_name == "f" + std::to_string(r)) { return r; }
+  }
+  return num_roots;
+}
+
+inline std::vector<std::vector<std::string>> group_rooted_children(multi_paths const& paths,
+                                                                   std::size_t num_roots)
+{
+  std::vector<std::vector<std::string>> children(num_roots);
+  for (auto const& path : paths) {
+    auto const r = find_root_index(std::get<1>(path[0]), num_roots);
+    if (r < num_roots) { children[r].push_back(std::get<1>(path[1])); }
+  }
+  return children;
+}
+
+inline std::size_t estimate_rooted_row_bytes(std::vector<std::vector<std::string>> const& children)
+{
+  std::size_t rooted_bytes = 2;
+  for (std::size_t r = 0; r < children.size(); ++r) {
+    rooted_bytes += 6 + 2 * std::to_string(r).size() + children[r].size() * 9;
+    for (auto const& child : children[r]) {
+      rooted_bytes += child.size();
+    }
+  }
+  return rooted_bytes;
+}
+
+inline void append_rooted_object(std::string& row,
+                                 std::size_t root_idx,
+                                 std::vector<std::string> const& root_children)
+{
+  row += "\"f" + std::to_string(root_idx) + "\":{";
+  for (std::size_t c = 0; c < root_children.size(); ++c) {
+    if (c > 0) { row += ','; }
+    row += "\"" + root_children[c] + "\":\"x\"";
+  }
+  row += '}';
+}
+
+inline std::string build_rooted_row(std::size_t member_count,
+                                    std::vector<std::vector<std::string>> const& children)
+{
+  std::string row = "{";
+  for (std::size_t m = 0; m < member_count; ++m) {
+    if (m > 0) { row += ','; }
+    if (m < children.size()) {
+      append_rooted_object(row, m, children[m]);
+    } else {
+      row += "\"fill_m" + std::to_string(m) + "\":\"x\"";
+    }
+  }
+  row += '}';
+  return row;
+}
+
+}  // namespace detail
+
 /// @brief Rooted rows emit children in path order; each path names a root and a child
 inline std::vector<std::string> flat_wide_rooted_build_rows(std::mt19937_64& rng,
                                                             std::size_t num_rows,
@@ -527,44 +590,15 @@ inline std::vector<std::string> flat_wide_rooted_build_rows(std::mt19937_64& rng
 {
   CUDF_EXPECTS(member_count >= num_roots, "rows must carry every rooted path's parent member");
   // Preserve query order within each root; child names are unique by path index.
-  std::vector<std::vector<std::string>> children(num_roots);
-  for (auto const& path : paths) {
-    for (std::size_t r = 0; r < num_roots; ++r) {
-      if (std::get<1>(path[0]) == "f" + std::to_string(r)) {
-        children[r].push_back(std::get<1>(path[1]));
-        break;
-      }
-    }
-  }
+  auto const children = detail::group_rooted_children(paths, num_roots);
   // One-byte fillers limit overshoot; the 600-member and 768-path rows still exceed 10 KiB.
-  std::size_t rooted_bytes = 2;
-  for (std::size_t r = 0; r < num_roots; ++r) {
-    rooted_bytes += 6 + 2 * std::to_string(r).size() + children[r].size() * 9;
-    for (auto const& child : children[r]) {
-      rooted_bytes += child.size();
-    }
-  }
+  auto const rooted_bytes = detail::estimate_rooted_row_bytes(children);
   CUDF_EXPECTS(rooted_bytes < 2 * row_bytes,
                "rooted children exceed the row budget; widen row_bytes or trim members");
   std::vector<std::string> rows;
   rows.reserve(num_rows);
   for (std::size_t r = 0; r < num_rows; ++r) {
-    std::string row = "{";
-    for (std::size_t m = 0; m < member_count; ++m) {
-      if (m > 0) { row += ','; }
-      if (m < num_roots) {
-        row += "\"f" + std::to_string(m) + "\":{";
-        for (std::size_t c = 0; c < children[m].size(); ++c) {
-          if (c > 0) { row += ','; }
-          row += "\"" + children[m][c] + "\":\"x\"";
-        }
-        row += '}';
-      } else {
-        row += "\"fill_m" + std::to_string(m) + "\":\"x\"";
-      }
-    }
-    row += '}';
-    rows.push_back(pad_row_to(rng, std::move(row), row_bytes));
+    rows.push_back(pad_row_to(rng, detail::build_rooted_row(member_count, children), row_bytes));
   }
   return rows;
 }
@@ -591,6 +625,44 @@ inline std::vector<std::string> flat_wide_124_build_rows(std::mt19937_64& rng,
   return rows;
 }
 
+namespace detail {
+
+inline void append_mixed_64_root(std::string& row,
+                                 std::size_t root_idx,
+                                 std::size_t paths_per_root,
+                                 std::uint64_t value_id)
+{
+  row += "\"f" + std::to_string(root_idx) + "\":{";
+  for (std::size_t c = 0; c < paths_per_root; ++c) {
+    if (c > 0) { row += ','; }
+    row += "\"c" + std::to_string(c) + "\":\"v" + std::to_string(value_id) + "\"";
+  }
+  row += '}';
+}
+
+inline std::string build_mixed_64_row(std::mt19937_64& rng,
+                                      std::size_t member_count,
+                                      std::uint64_t value_id)
+{
+  constexpr std::size_t num_roots      = 2;
+  constexpr std::size_t paths_per_root = 32;
+  std::string row                      = "{";
+  for (std::size_t m = 0; m < member_count; ++m) {
+    if (m > 0) { row += ','; }
+    if (m < num_roots) {
+      append_mixed_64_root(row, m, paths_per_root, value_id);
+    } else if (m == member_count - 1) {
+      row += "\"zz_nested\":{\"x\":\"n" + std::to_string(value_id) + "\"}";
+    } else {
+      row += "\"fill_m" + std::to_string(m) + "\":\"" + random_string(rng, 12) + "\"";
+    }
+  }
+  row += '}';
+  return row;
+}
+
+}  // namespace detail
+
 /// @brief 32 children per queried root; a trailing `zz_nested` if `member_count > 2`
 inline std::vector<std::string> flat_mixed_64_build_rows(std::mt19937_64& rng,
                                                          std::size_t num_rows,
@@ -598,29 +670,11 @@ inline std::vector<std::string> flat_mixed_64_build_rows(std::mt19937_64& rng,
                                                          std::size_t row_bytes,
                                                          std::uint64_t seed)
 {
-  constexpr std::size_t num_roots      = 2;
-  constexpr std::size_t paths_per_root = 32;
-  std::uint64_t const salt             = seed * 0x9E3779B97F4A7C15ULL;
+  std::uint64_t const salt = seed * 0x9E3779B97F4A7C15ULL;
   std::vector<std::string> rows;
   rows.reserve(num_rows);
   for (std::size_t r = 0; r < num_rows; ++r) {
-    std::string row = "{";
-    for (std::size_t m = 0; m < member_count; ++m) {
-      if (m > 0) { row += ','; }
-      if (m < num_roots) {
-        row += "\"f" + std::to_string(m) + "\":{";
-        for (std::size_t c = 0; c < paths_per_root; ++c) {
-          if (c > 0) { row += ','; }
-          row += "\"c" + std::to_string(c) + "\":\"v" + std::to_string((r + salt) % 1000) + "\"";
-        }
-        row += '}';
-      } else if (m == member_count - 1) {
-        row += "\"zz_nested\":{\"x\":\"n" + std::to_string((r + salt) % 1000) + "\"}";
-      } else {
-        row += "\"fill_m" + std::to_string(m) + "\":\"" + random_string(rng, 12) + "\"";
-      }
-    }
-    row += '}';
+    auto row = detail::build_mixed_64_row(rng, member_count, (r + salt) % 1000);
     rows.push_back(pad_row_to(rng, std::move(row), row_bytes));
   }
   return rows;
@@ -694,6 +748,106 @@ namespace detail {
 
 enum class dense_layout { sibling, shallow, deep };
 
+struct dense_layout_spec {
+  std::string_view opening;
+  std::string_view closing;
+  char queried_prefix;
+  bool nested;
+  char const* empty_error;
+  char const* value_error;
+  char const* width_error;
+};
+
+inline dense_layout_spec make_dense_layout_spec(dense_layout layout)
+{
+  switch (layout) {
+    case dense_layout::sibling:
+      return {"{",
+              "}",
+              'q',
+              false,
+              "sibling-rich rows need at least one member",
+              "sibling-rich band leaves no byte for the member values",
+              "sibling-rich row width drifted from the requested dense band"};
+    case dense_layout::shallow:
+      return {R"({"r":{)",
+              "}}",
+              'c',
+              true,
+              "dense nested-parent rows need at least one child",
+              "dense nested-parent band leaves no byte for the member values",
+              "dense nested-parent row width drifted from the requested band"};
+    case dense_layout::deep:
+      return {R"({"r":{"p":{)",
+              "}}}",
+              'c',
+              true,
+              "dense nested-parent rows need at least one child",
+              "dense nested-parent band leaves no byte for the member values",
+              "dense nested-parent row width drifted from the requested band"};
+  }
+  CUDF_FAIL("unhandled dense_layout");
+}
+
+struct dense_row_plan {
+  dense_layout_spec spec;
+  bool fixed_queried;
+  std::size_t value_len;
+  std::size_t remainder;
+};
+
+inline dense_row_plan make_dense_row_plan(std::size_t member_count,
+                                          std::size_t num_paths,
+                                          std::size_t row_bytes,
+                                          dense_layout layout)
+{
+  auto const spec = make_dense_layout_spec(layout);
+  CUDF_EXPECTS(member_count > 0, spec.empty_error);
+  if (spec.nested) {
+    CUDF_EXPECTS(num_paths <= member_count, "dense nested-parent paths exceed the child count");
+  }
+
+  // Quotes and colon cost five bytes per member; commas cost one fewer than the count.
+  auto const fixed =
+    spec.opening.size() + spec.closing.size() + 6 * member_count - 1 + key_sum_for(member_count);
+  auto const queried_count = std::min(member_count, num_paths);
+  auto const filler_count  = member_count - queried_count;
+  auto const value_budget  = row_bytes - fixed;
+  auto const fixed_budget  = queried_count * 4 + filler_count;
+  // Nested rows reserve four bytes per queried child even when all children are queried.
+  if (spec.nested) { CUDF_EXPECTS(value_budget >= fixed_budget, spec.value_error); }
+  auto const fixed_queried = filler_count > 0 && value_budget >= fixed_budget;
+  auto const random_budget =
+    (fixed_queried || spec.nested) ? value_budget - queried_count * 4 : value_budget;
+  auto const random_count = fixed_queried ? filler_count : member_count;
+  if (!fixed_queried) { CUDF_EXPECTS(random_budget >= random_count, spec.value_error); }
+  return {spec, fixed_queried, random_budget / random_count, random_budget % random_count};
+}
+
+inline void append_dense_member(std::string& row,
+                                std::mt19937_64& rng,
+                                dense_row_plan const& plan,
+                                std::size_t row_idx,
+                                std::size_t member_idx,
+                                std::size_t num_paths)
+{
+  if (member_idx > 0) { row += ','; }
+  auto const queried = member_idx < num_paths;
+  row += '"';
+  row += queried ? plan.spec.queried_prefix : 'm';
+  row += std::to_string(member_idx);
+  row += "\":\"";
+  if (plan.fixed_queried && queried) {
+    auto const digits = std::to_string(row_idx % 1000);
+    row += "v" + std::string(3 - digits.size(), '0') + digits;
+  } else {
+    auto const index = plan.fixed_queried ? member_idx - num_paths : member_idx;
+    auto const extra = static_cast<std::size_t>(index < plan.remainder);
+    row += random_string(rng, plan.value_len + extra);
+  }
+  row += '"';
+}
+
 // Spread extra value bytes over the earliest random members without adding padding keys.
 inline std::vector<std::string> dense_build_rows(std::mt19937_64& rng,
                                                  std::size_t num_rows,
@@ -702,60 +856,16 @@ inline std::vector<std::string> dense_build_rows(std::mt19937_64& rng,
                                                  std::size_t row_bytes,
                                                  dense_layout layout)
 {
-  auto const nested = layout != dense_layout::sibling;
-  auto const deep   = layout == dense_layout::deep;
-  CUDF_EXPECTS(member_count > 0,
-               nested ? "dense nested-parent rows need at least one child"
-                      : "sibling-rich rows need at least one member");
-  if (nested) {
-    CUDF_EXPECTS(num_paths <= member_count, "dense nested-parent paths exceed the child count");
-  }
-
-  std::string_view const opening = deep ? R"({"r":{"p":{)" : nested ? R"({"r":{)" : "{";
-  std::string_view const closing = deep ? "}}}" : nested ? "}}" : "}";
-  // Quotes and colon cost five bytes per member; commas cost one fewer than the count.
-  auto const fixed =
-    opening.size() + closing.size() + 6 * member_count - 1 + key_sum_for(member_count);
-  auto const queried_count = std::min(member_count, num_paths);
-  auto const filler_count  = member_count - queried_count;
-  auto const value_budget  = row_bytes - fixed;
-  auto const fixed_budget  = queried_count * 4 + filler_count;
-  auto const value_error = nested ? "dense nested-parent band leaves no byte for the member values"
-                                  : "sibling-rich band leaves no byte for the member values";
-  // Nested rows reserve four bytes per queried child even when all children are queried.
-  if (nested) { CUDF_EXPECTS(value_budget >= fixed_budget, value_error); }
-  auto const fixed_queried = filler_count > 0 && value_budget >= fixed_budget;
-  auto const random_budget =
-    fixed_queried || nested ? value_budget - queried_count * 4 : value_budget;
-  auto const random_count = fixed_queried ? filler_count : member_count;
-  if (!fixed_queried) { CUDF_EXPECTS(random_budget >= random_count, value_error); }
-  auto const value_len = random_budget / random_count;
-  auto const remainder = random_budget % random_count;
-
+  auto const plan = make_dense_row_plan(member_count, num_paths, row_bytes, layout);
   std::vector<std::string> rows;
   rows.reserve(num_rows);
   for (std::size_t r = 0; r < num_rows; ++r) {
-    std::string row{opening};
+    std::string row{plan.spec.opening};
     for (std::size_t m = 0; m < member_count; ++m) {
-      if (m > 0) { row += ','; }
-      auto const queried = m < num_paths;
-      row += '"';
-      row += queried ? (nested ? 'c' : 'q') : 'm';
-      row += std::to_string(m);
-      row += "\":\"";
-      if (fixed_queried && queried) {
-        auto const digits = std::to_string(r % 1000);
-        row += "v" + std::string(3 - digits.size(), '0') + digits;
-      } else {
-        auto const index = fixed_queried ? m - num_paths : m;
-        row += random_string(rng, value_len + (index < remainder ? 1 : 0));
-      }
-      row += '"';
+      append_dense_member(row, rng, plan, r, m, num_paths);
     }
-    row += closing;
-    CUDF_EXPECTS(row.size() == row_bytes,
-                 nested ? "dense nested-parent row width drifted from the requested band"
-                        : "sibling-rich row width drifted from the requested dense band");
+    row += plan.spec.closing;
+    CUDF_EXPECTS(row.size() == row_bytes, plan.spec.width_error);
     rows.push_back(std::move(row));
   }
   return rows;
