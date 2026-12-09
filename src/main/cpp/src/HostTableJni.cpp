@@ -88,6 +88,10 @@ uint8_t* copy_to_host_async(
   void const* src, uint8_t* dest, std::size_t size, uint8_t const* dest_end, cudaStream_t stream)
 {
   if (dest + size > dest_end) { throw std::runtime_error("buffer overflow"); }
+  // The deferred copy stays safe only through the caller contract: the Java
+  // caller drains the stream before any native free on error paths and
+  // synchronizes before freeing the host buffer on the success path. This
+  // wrapper additionally drains on a failed submission.
   CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(dest, src, size, cuda::stream_ref{stream}));
   return dest + size;
 }

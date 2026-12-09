@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2024-2025, NVIDIA CORPORATION.
+ *  Copyright (c) 2024-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -20,6 +20,7 @@ import ai.rapids.cudf.AssertUtils;
 import ai.rapids.cudf.Cuda;
 import ai.rapids.cudf.DType;
 import ai.rapids.cudf.ColumnVector;
+import ai.rapids.cudf.HostMemoryBuffer;
 import ai.rapids.cudf.Table;
 import ai.rapids.cudf.HostColumnVector.BasicType;
 import ai.rapids.cudf.HostColumnVector.DataType;
@@ -27,6 +28,9 @@ import ai.rapids.cudf.HostColumnVector.ListType;
 import ai.rapids.cudf.HostColumnVector.StructData;
 import ai.rapids.cudf.HostColumnVector.StructType;
 import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class HostTableTest {
   @Test
@@ -59,6 +63,70 @@ public class HostTableTest {
   @Test
   public void testRoundTripAsyncEmpty() {
     testRoundTripAsync(buildEmptyTable());
+  }
+
+  /**
+   * Forces the try block of toTableAsync to throw with no in-flight fromTableAsync copies:
+   * the string column's offsets in the host buffer are corrupted so a null row gains
+   * non-zero length, which the ColumnView constructor rejects with an AssertionError (asserts
+   * enabled, as in the default surefire execution). The corrupted offsets reach the device
+   * through toTableAsync's own H2D copy, staged ahead of the per-column kernel in stream
+   * order, so the throw timing is deterministic. The pre-drain cleanup freed views and let
+   * the caller free the host buffer with stream work outstanding, and the pre-ownership-fix
+   * cleanup double-freed the throwing column's view handle (JVM crash); the exception path
+   * deterministically triggered both. After both fixes the original exception must surface
+   * and the cleanup must complete without a tracker violation, with the finally block's
+   * drain covering whatever stream work is outstanding before any free.
+   */
+  @Test
+  public void testToTableAsyncCleanupDrainsStream() {
+    try (Table t = buildTable()) {
+      HostTable ht = HostTable.fromTableAsync(t, Cuda.DEFAULT_STREAM);
+      try {
+        // fromTableAsync's D2H copies may still be in flight; the sync makes the corruption
+        // walk below deterministic instead of racing them.
+        Cuda.DEFAULT_STREAM.sync();
+        // Offsets of the string column produced by buildTable (byte lengths per row).
+        int[] offsets = {0, 1, 2, 3, 4, 4, 11, 12, 13, 14, 15, 16, 17, 18, 18, 19, 21, 23,
+            25, 27, 27, 29};
+        long offStart = findFirstIntPattern(ht.getHostBuffer(), offsets);
+        // Row 4 is null; give its offsets entry a different value than its neighbor so the
+        // non-empty-nulls check fails. The row's bytes are zero, so no out-of-bounds string
+        // data can be read before the assert fires.
+        ht.getHostBuffer().setInt(offStart + 4L * Integer.BYTES, 0);
+        AssertionError err = assertThrows(AssertionError.class,
+            () -> ht.toTableAsync(Cuda.DEFAULT_STREAM));
+        assertTrue(err.getMessage().contains("non-empty nulls"),
+            "unexpected exception: " + err);
+      } finally {
+        ht.close();
+      }
+      // The cleanup and the caller's close must not leave stream work referencing freed
+      // memory; a failed sync here would surface the residual-use hazard the fixes close.
+      Cuda.DEFAULT_STREAM.sync();
+    }
+  }
+
+  /**
+   * Finds the first 4-byte-aligned position in the buffer whose int sequence matches
+   * {@code pattern}, used to locate the plain STRING column's offsets region without
+   * duplicating the native serialized layout accounting. Columns before it hold no offsets
+   * buffers, so the first match is that column's; later list-of-strings columns repeat the
+   * same sequence and must be skipped, so later matches are ignored rather than an error.
+   */
+  private long findFirstIntPattern(HostMemoryBuffer buffer, int[] pattern) {
+    long length = buffer.getLength();
+    long lastStart = length - (long) pattern.length * Integer.BYTES;
+    for (long start = 0; start <= lastStart; start += Integer.BYTES) {
+      boolean matches = true;
+      for (int i = 0; i < pattern.length && matches; i++) {
+        matches = buffer.getInt(start + (long) i * Integer.BYTES) == pattern[i];
+      }
+      if (matches) {
+        return start;
+      }
+    }
+    throw new IllegalStateException("offsets pattern not found in host buffer");
   }
 
   private void testRoundTripAsync(Table expected) {

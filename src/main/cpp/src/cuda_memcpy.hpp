@@ -43,6 +43,14 @@ namespace spark_rapids_jni {
  * (see the note below) does not filter; a null source or destination there
  * surfaces as the raw error from the corresponding `cudaMemcpyAsync` call.
  *
+ * On failure both paths make a best-effort drain of the stream before returning:
+ * a successful same-stream wait covers all work already submitted to that
+ * stream, but a failed or unsupported sync (e.g. on an invalid or capturing
+ * stream) is not a completion certificate; the drain's own error is swallowed
+ * and the original submission status is still returned. The failure-path drains
+ * are this project's addition and diverge from the cudf upstream wrapper on the
+ * failure path.
+ *
  * @param dsts Host pointer to a list of destination pointers.
  * @param srcs Host pointer to a list of source pointers.
  * @param sizes Host pointer to a list of sizes.

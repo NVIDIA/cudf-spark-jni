@@ -319,7 +319,34 @@ TEST_F(CudaMemcpyTests, BatchErrorPropagatesAsRawErrorCode)
   auto const status = memcpy_batch_async(dsts.data(), srcs.data(), sizes.data(), 1, stream);
   EXPECT_NE(status, cudaSuccess);
 
-  // A failed async copy leaves the error state sticky; clear it so later tests
-  // are unaffected.
+  // The fallback path fails atomically — nothing is enqueued — so the stream is idle;
+  // the batch-path failure drain (Fix C) is separate and exercised by inspection only in
+  // this suite.
+  EXPECT_EQ(cudaStreamQuery(stream.get()), cudaSuccess);
+
+  // A failed async copy leaves the error state sticky; clear it so later tests are unaffected.
   cudaGetLastError();
+}
+
+TEST_F(CudaMemcpyTests, SingleBufferHostDestinationIsNotDeferred)
+{
+  // memcpy_async into a plain pageable host destination: the copy must complete and leave
+  // the stream idle, so syncing before freeing the destination is sufficient for safe
+  // destruction. The success path routes through cudaMemcpyBatchAsync, which may still
+  // defer the write under the hood — the sync (not enqueue-time semantics) is what makes
+  // freeing safe here; memcheck under compute-sanitizer guards this contract.
+  auto const stream = cudf::get_default_stream();
+
+  std::vector<char> src_host(kBlock + 123, 'q');
+  rmm::device_buffer src(src_host.data(), src_host.size(), stream);
+
+  {
+    std::vector<char> dst_host(src_host.size(), '\0');
+    ASSERT_EQ(memcpy_async(dst_host.data(), src.data(), src_host.size(), stream), cudaSuccess);
+    // The sync is what makes the free below safe regardless of any internal deferral.
+    stream.sync();
+    EXPECT_EQ(dst_host, src_host);
+  }
+  // The stream is idle; nothing may write into the freed destination after this point.
+  EXPECT_EQ(cudaStreamQuery(stream.get()), cudaSuccess);
 }

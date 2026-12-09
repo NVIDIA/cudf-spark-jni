@@ -91,13 +91,26 @@ cudaError_t memcpy_batch_async(void* const* dsts,
         : cudaMemcpyFlagPreferOverlapWithCompute;
     cudaMemcpyAttributes attrs = {.srcAccessOrder = cudaMemcpySrcAccessOrderStream, .flags = flags};
     std::size_t attrs_idx      = 0;
-    return cudaMemcpyBatchAsync(dsts, srcs, sizes, count, &attrs, &attrs_idx, 1, stream.get());
+    auto const status =
+      cudaMemcpyBatchAsync(dsts, srcs, sizes, count, &attrs, &attrs_idx, 1, stream.get());
+    if (status != cudaSuccess) {
+      // A failed batch submission can leave earlier copies of this batch pending while
+      // the caller unwinds and frees the buffers; drain so no deferred access lands on
+      // freed memory. (Vendoring delta: cudf upstream returns the status without this drain.)
+      static_cast<void>(cudaStreamSynchronize(stream.get()));
+    }
+    return status;
   }
 #endif  // CUDART_VERSION >= 13000
   for (std::size_t i = 0; i < count; ++i) {
     cudaError_t status =
       cudaMemcpyAsync(dsts[i], srcs[i], sizes[i], cudaMemcpyDefault, stream.get());
-    if (status != cudaSuccess) { return status; }
+    if (status != cudaSuccess) {
+      // Earlier copies of this loop are still pending; drain so they cannot
+      // write into buffers the caller frees while unwinding.
+      static_cast<void>(cudaStreamSynchronize(stream.get()));
+      return status;
+    }
   }
   return cudaSuccess;
 }
