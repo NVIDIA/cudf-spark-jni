@@ -1182,35 +1182,43 @@ JAVA_DTO_NOINLINE uint64_t bi_div_round53(bigval const& num, bigval const& den, 
   int const num_bits = bi_bitlen(num);
   int const den_bits = bi_bitlen(den);
   int const skew     = num_bits - den_bits;  // num/den lies in [2^(skew-1), 2^(skew+1))
-  bigval n{};
-  bigval d{};
+  // One aggregate workspace for all simultaneously-live bigints: keeping them
+  // members of a single struct defeats the nvcc 12.9-13.0 stack-coloring bug
+  // that would otherwise alias a returned-shift temporary onto the live `lhs`
+  // and corrupt the midpoint compare (off-by-one-ULP rounds, e.g. `1e-24`).
+  struct {
+    bigval n;
+    bigval d;
+    bigval r;
+    bigval lhs;
+    bigval rhs;
+  } ws{};
   int64_t bexp_div;  // value = (q + r/den) * 2^bexp_div with q = floor(n/d), r
                      // the remainder
   if (skew >= 54) {
-    n        = num;
-    d        = bi_left_shift(den, skew - 54);
+    ws.n     = num;
+    ws.d     = bi_left_shift(den, skew - 54);
     bexp_div = e2 + skew - 54;  // value = q * 2^(e2+skew-54): q = num / (den << (skew-54))
   } else {
-    n        = bi_left_shift(num, 54 - skew);
-    d        = den;
+    ws.n     = bi_left_shift(num, 54 - skew);
+    ws.d     = den;
     bexp_div = e2 + skew - 54;
   }
   // MSB-first restoring division: q = floor(n / d) exactly, r the final
   // remainder.
-  uint64_t q = 0;
-  bigval r{};
-  int const n_bits = bi_bitlen(n);
+  uint64_t q       = 0;
+  int const n_bits = bi_bitlen(ws.n);
   for (int i = n_bits - 1; i >= 0; --i) {
-    r                  = bi_left_shift(r, 1);
-    uint64_t const bit = bi_bit(n, i);
+    ws.r               = bi_left_shift(ws.r, 1);
+    uint64_t const bit = bi_bit(ws.n, i);
     if (bit != 0ull) {
-      r.w[0] |= bit;
-      if (r.n_words == 0) { r.n_words = 1; }
+      ws.r.w[0] |= bit;
+      if (ws.r.n_words == 0) { ws.r.n_words = 1; }
     }
-    bi_trim(r);
-    if (bi_cmp(r, d) >= 0) {
-      r = bi_sub(r, d);
-      q = (q << 1) | 1ull;
+    bi_trim(ws.r);
+    if (bi_cmp(ws.r, ws.d) >= 0) {
+      ws.r = bi_sub(ws.r, ws.d);
+      q    = (q << 1) | 1ull;
     } else {
       q = q << 1;
     }
@@ -1224,14 +1232,14 @@ JAVA_DTO_NOINLINE uint64_t bi_div_round53(bigval const& num, bigval const& den, 
   uint64_t const m       = q >> s;
   uint64_t const dropped = q & ((1ull << s) - 1ull);
   // dropped * den + r  vs  den << (s-1)
-  bigval lhs = r;
+  ws.lhs = ws.r;
   if (dropped != 0ull) {
-    bigval dd = d;
-    bi_mul_add_me(dd, dropped, 0);
-    lhs = bi_add(dd, r);
+    ws.rhs = ws.d;
+    bi_mul_add_me(ws.rhs, dropped, 0);
+    ws.lhs = bi_add(ws.rhs, ws.r);
   }
-  bigval rhs    = bi_left_shift(d, s - 1);
-  int const c   = bi_cmp(lhs, rhs);
+  ws.rhs        = bi_left_shift(ws.d, s - 1);
+  int const c   = bi_cmp(ws.lhs, ws.rhs);
   uint64_t keep = (c > 0) ? (m + 1ull) : (c < 0 ? m : m + (m & 1ull));
   int64_t bexp  = bexp_div + q_bits - 54;
   if (keep >= (1ull << 53)) {  // rounding carry into the next binade
@@ -1245,14 +1253,14 @@ JAVA_DTO_NOINLINE uint64_t bi_div_round53(bigval const& num, bigval const& den, 
   if (bexp + 53 < -1022) {
     int const sh_neg = static_cast<int>(-(bexp_div + 1074));
     assert(sh_neg >= 1 && "subnormal alignment bounds");
-    bigval a = d;
-    bi_mul_add_me(a, q, 0);          // a = q * den
-    a               = bi_add(a, r);  // a = q*den + r: the exact numerator over (den << sh_neg)
-    bigval const bb = bi_left_shift(d, sh_neg);
-    bigval qt       = bi_div_qr(a, bb, &a);  // a becomes the remainder
+    ws.lhs = ws.d;
+    bi_mul_add_me(ws.lhs, q, 0);    // ws.lhs = q * den
+    ws.lhs = bi_add(ws.lhs, ws.r);  // ws.lhs = q*den + r: the exact numerator over (den << sh_neg)
+    bigval const bb = bi_left_shift(ws.d, sh_neg);
+    bigval qt       = bi_div_qr(ws.lhs, bb, &ws.lhs);  // ws.lhs becomes the remainder
     assert(qt.n_words <= 1 && "subnormal mantissa fits one limb");
     uint64_t mant   = qt.n_words == 1 ? qt.w[0] : 0ull;
-    bigval const r2 = bi_left_shift(a, 1);
+    bigval const r2 = bi_left_shift(ws.lhs, 1);
     int const c2    = bi_cmp(r2, bb);
     if (c2 > 0) {
       mant += 1ull;

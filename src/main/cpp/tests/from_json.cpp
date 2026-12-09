@@ -747,12 +747,16 @@ TEST_F(FromJsonTest, RawMapOpt_Render_FloatLeadingZeros)
 // them) and pins the previously-lossy `stod` + shortest-repr path at the boundaries where the two
 // disagreed -- the minimum subnormal `5e-324` (Java prints `4.9E-324`), long mantissas that a
 // double parse re-rounds (`1e-24`), an overflow-boundary lexeme just past `Double.MAX_VALUE`, and
-// subnormals. Both map schemas and a nested object value share the same render path.
+// subnormals. The `1e-25` vectors additionally pin the `dropped != 0` rounding case: the same
+// shift temporary stack-slot aliasing that misrounded `1e-24` (the `dropped == 0` case) also
+// corrupts this path, where the dropped-quotient limb is nonzero. Both map schemas and a nested
+// object value share the same render path.
 TEST_F(FromJsonTest, RawMapOpt_Render_FloatJavaParity)
 {
   auto const input_col = cudf::test::strings_column_wrapper{
     R"({"a":5e-324,"b":1e-24,"c":1.7976931348623158e308,"d":2.5e-320,"e":1e-320,)"
-    R"("f":1e7,"g":0.001,"h":1e-4,"i":-5e-324,"j":-1e-24})"};
+    R"("f":1e7,"g":0.001,"h":1e-4,"i":-5e-324,"j":-1e-24,)"
+    R"("k":1e-25,"l":-1e-25})"};
   auto const input = cudf::strings_column_view{input_col};
 
   auto const expected = make_expected_raw_map({{{"a", "4.9E-324"},
@@ -764,7 +768,9 @@ TEST_F(FromJsonTest, RawMapOpt_Render_FloatJavaParity)
                                                 {"g", "0.001"},
                                                 {"h", "1.0E-4"},
                                                 {"i", "-4.9E-324"},
-                                                {"j", "-1.0E-24"}}},
+                                                {"j", "-1.0E-24"},
+                                                {"k", "1.0E-25"},
+                                                {"l", "-1.0E-25"}}},
                                               all_valid(1));
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
 }
