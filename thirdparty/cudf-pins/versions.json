@@ -51,7 +51,7 @@
     {
       "always_download" : true,
       "git_shallow" : false,
-      "git_tag" : "339db5870a17d7355e37d74fcd8979919b131dd5",
+      "git_tag" : "6e6b8f49f953bf25ef0c833b146d1540299c3581",
       "git_url" : "https://github.com/rapidsai/kvikio.git",
       "source_subdir" : "cpp",
       "version" : "26.12"
@@ -83,7 +83,7 @@
     {
       "always_download" : true,
       "git_shallow" : false,
-      "git_tag" : "8c688befbc49f7bfbd2eebfb8733952f87ff3bfc",
+      "git_tag" : "79ddd07fe27b01b1a8a94e638d927015a5e38d3c",
       "git_url" : "https://github.com/rapidsai/rmm.git",
       "source_subdir" : "cpp",
       "version" : "26.12"
