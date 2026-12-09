@@ -31,15 +31,21 @@ public final class PageableMemoryPool implements AutoCloseable {
   private long poolHandle;
   private long poolSize;
 
+  // Every pool allocation starts on a multiple of this (rmm::CUDA_ALLOCATION_ALIGNMENT).
+  private static final long POOL_ALIGNMENT;
+
   static {
     NativeDepsLoader.loadNativeDeps();
+    POOL_ALIGNMENT = getPoolAlignment();
   }
 
   private static native long newPageablePoolMemoryResource(long poolSize, int pretouchThreads);
 
   private static native void releasePageablePoolMemoryResource(long poolPtr);
 
-  private static native long allocFromPageablePool(long poolPtr, long size);
+  private static native long getPoolAlignment();
+
+  private static native long allocFromPageablePool(long poolPtr, long size, long alignment);
 
   private static native void freeFromPageablePool(long poolPtr, long ptr, long size);
 
@@ -164,12 +170,25 @@ public final class PageableMemoryPool implements AutoCloseable {
    *         (caller should fall back to a regular malloc'd buffer)
    */
   public static HostMemoryBuffer tryAllocate(long bytes) {
+    return tryAllocate(bytes, POOL_ALIGNMENT);
+  }
+
+  /**
+   * As {@link #tryAllocate(long)}, with the buffer's address a multiple of {@code alignment}
+   * (a power of two).
+   *
+   * @return newly created buffer, or null if the pool is uninitialized or exhausted
+   */
+  public static HostMemoryBuffer tryAllocate(long bytes, long alignment) {
     if (bytes <= 0) {
       throw new IllegalArgumentException("bytes must be positive");
     }
+    if (alignment <= 0 || (alignment & (alignment - 1)) != 0) {
+      throw new IllegalArgumentException("alignment must be a power of two: " + alignment);
+    }
     PageableMemoryPool pool = getSingleton();
     if (pool != null) {
-      return pool.tryAllocateInternal(bytes);
+      return pool.tryAllocateInternal(bytes, alignment);
     }
     return null;
   }
@@ -202,11 +221,11 @@ public final class PageableMemoryPool implements AutoCloseable {
    * Attempts to allocate from the pageable pool. Returns null rather than throwing if
    * the pool is exhausted, so callers can fall back gracefully.
    */
-  private synchronized HostMemoryBuffer tryAllocateInternal(long bytes) {
+  private synchronized HostMemoryBuffer tryAllocateInternal(long bytes, long alignment) {
     if (this.poolHandle == -1) {
       throw new IllegalStateException("Pageable memory pool has been closed");
     }
-    long allocated = allocFromPageablePool(this.poolHandle, bytes);
+    long allocated = allocFromPageablePool(this.poolHandle, bytes, alignment);
     if (allocated == -1) {
       return null;
     }

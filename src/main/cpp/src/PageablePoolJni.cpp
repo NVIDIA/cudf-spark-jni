@@ -61,15 +61,19 @@ JNIEXPORT void JNICALL Java_ai_rapids_cudf_PageableMemoryPool_releasePageablePoo
   JNI_CATCH(env, );
 }
 
-JNIEXPORT jlong JNICALL Java_ai_rapids_cudf_PageableMemoryPool_allocFromPageablePool(JNIEnv* env,
-                                                                                     jclass,
-                                                                                     jlong pool_ptr,
-                                                                                     jlong size)
+JNIEXPORT jlong JNICALL Java_ai_rapids_cudf_PageableMemoryPool_getPoolAlignment(JNIEnv*, jclass)
+{
+  return static_cast<jlong>(rmm::CUDA_ALLOCATION_ALIGNMENT);
+}
+
+JNIEXPORT jlong JNICALL Java_ai_rapids_cudf_PageableMemoryPool_allocFromPageablePool(
+  JNIEnv* env, jclass, jlong pool_ptr, jlong size, jlong alignment)
 {
   JNI_TRY
   {
     auto* pool = reinterpret_cast<spark_rapids_jni::pageable_pool_resource*>(pool_ptr);
-    void* ret  = pool->allocate_sync(static_cast<std::size_t>(size));
+    void* ret =
+      pool->allocate_sync(static_cast<std::size_t>(size), static_cast<std::size_t>(alignment));
     return reinterpret_cast<jlong>(ret);
   }
   CATCH_PAGEABLE_POOL_EXHAUSTED(env, 0);

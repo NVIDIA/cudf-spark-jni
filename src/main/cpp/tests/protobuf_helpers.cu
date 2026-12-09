@@ -24,6 +24,7 @@
 #include <cudf_test/column_wrapper.hpp>
 #include <cudf_test/memory_resource_utilities.hpp>
 
+#include <cudf/detail/utilities/buffer_factories.hpp>
 #include <cudf/detail/utilities/vector_factories.hpp>
 #include <cudf/null_mask.hpp>
 #include <cudf/utilities/bit.hpp>
@@ -685,23 +686,13 @@ std::unique_ptr<cudf::column> make_repeated_binary_column(std::vector<uint8_t> c
     h_bytes.insert(h_bytes.end(), row.begin(), row.end());
   }
   h_offsets[num_rows] = static_cast<int32_t>(h_bytes.size());
-  auto d_offsets      = cudf::detail::make_device_uvector(h_offsets, stream, mr);
-  auto d_bytes        = cudf::detail::make_device_uvector(h_bytes, stream, mr);
-  // The new-pin column ctor and `make_offsets_column` take the CCCL `device_buffer` type, so
-  // ship both payloads through H2D copies into `device_buffer`s instead of `rmm::device_uvector`s.
-  cuda::device_buffer<int32_t> offsets_buf(
-    stream, mr, static_cast<std::size_t>(h_offsets.size()), cuda::no_init);
-  CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
-    offsets_buf.data(), d_offsets.data(), d_offsets.size() * sizeof(int32_t), stream));
-  cuda::device_buffer<uint8_t> bytes_buf(
-    stream, mr, static_cast<std::size_t>(h_bytes.size()), cuda::no_init);
-  CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
-    bytes_buf.data(), d_bytes.data(), d_bytes.size() * sizeof(uint8_t), stream));
-  auto offsets_col = protobuf_detail::make_offsets_column(num_rows, std::move(offsets_buf));
+  auto d_offsets      = cudf::detail::make_device_buffer(h_offsets, stream, mr);
+  auto d_bytes        = cudf::detail::make_device_buffer(h_bytes, stream, mr);
+  auto offsets_col    = protobuf_detail::make_offsets_column(num_rows, std::move(d_offsets));
   auto child_col =
     std::make_unique<cudf::column>(cudf::data_type{cudf::type_id::UINT8},
                                    static_cast<cudf::size_type>(h_bytes.size()),
-                                   std::move(bytes_buf),
+                                   std::move(d_bytes),
                                    cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED),
                                    0);
   return cudf::make_lists_column(num_rows,

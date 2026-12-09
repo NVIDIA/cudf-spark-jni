@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <limits>
@@ -147,28 +148,40 @@ class pageable_pool_resource : public cuda::mr::memory_resource_base<pageable_po
   pageable_pool_resource& operator=(pageable_pool_resource&&)      = delete;
 
   /**
-   * @brief Allocate @p bytes from the pool (best-fit).
+   * @brief Allocate @p bytes from the pool (best-fit), aligned to @p alignment.
    *
-   * Like rmm::mr::pool_memory_resource, this pool uses a fixed allocation
-   * granularity and does not honor larger per-call alignment requests. Returned
-   * pointers are at least rmm::CUDA_ALLOCATION_ALIGNMENT aligned.
+   * Sizes are rounded up to rmm::CUDA_ALLOCATION_ALIGNMENT, and returned pointers are at least
+   * that aligned. A larger power-of-two @p alignment takes a free block with room for the
+   * padding, returns the padding in front of the aligned start and the unused tail to the pool,
+   * and returns the aligned start. Free the allocation with the returned pointer and @p bytes.
    *
    * Throws pageable_pool_exhausted if no free block is large enough.
    */
-  [[nodiscard]] void* allocate_sync(std::size_t bytes,
-                                    std::size_t = cuda::mr::default_cuda_malloc_host_alignment)
+  [[nodiscard]] void* allocate_sync(
+    std::size_t bytes, std::size_t alignment = cuda::mr::default_cuda_malloc_host_alignment)
   {
     if (bytes == 0) { return nullptr; }
     if (bytes > pool_size_) { throw pageable_pool_exhausted{}; }
     bytes = align_up(bytes);
     if (bytes == 0 || bytes > pool_size_) { throw pageable_pool_exhausted{}; }
+    RMM_EXPECTS(is_power_of_two(alignment), "alignment must be a power of two", rmm::logic_error);
+
+    // Free blocks start at a multiple of the granularity, so an aligned start is at most
+    // alignment - granularity bytes in.
+    std::size_t const pad_max =
+      alignment > rmm::CUDA_ALLOCATION_ALIGNMENT ? alignment - rmm::CUDA_ALLOCATION_ALIGNMENT : 0;
+    if (bytes + pad_max > pool_size_) { throw pageable_pool_exhausted{}; }
     std::lock_guard<std::mutex> lock(mtx_);
-    auto blk = get_free_block(bytes);
+    auto blk = get_free_block(bytes + pad_max);
     if (!blk.is_valid()) { throw pageable_pool_exhausted{}; }
-    if (blk.size() > bytes) {
-      insert_free_block(rmm::mr::detail::block{blk.pointer() + bytes, blk.size() - bytes, false});
-    }
-    return blk.pointer();
+    char* const start = blk.pointer();
+    char* const aligned =
+      reinterpret_cast<char*>(rmm::align_up(reinterpret_cast<std::uintptr_t>(start), alignment));
+    std::size_t const front = static_cast<std::size_t>(aligned - start);
+    if (front > 0) { insert_free_block(rmm::mr::detail::block{start, front, false}); }
+    std::size_t const rest = blk.size() - front - bytes;
+    if (rest > 0) { insert_free_block(rmm::mr::detail::block{aligned + bytes, rest, false}); }
+    return aligned;
   }
 
   /**
