@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "dto_java.cuh"
 #include "from_json_to_raw_map_debug.cuh"
 #include "ftos_converter.cuh"
 #include "json_parser.cuh"
@@ -431,6 +432,7 @@ enum class token_category : int8_t {
   float_norm,       // float: parse and re-render via Java `Double.toString` semantics
   nonnumeric,       // NaN/Infinity spelling: fixed quoted canonical form
   rejected,         // number past the parser's digit cap: renders 0 bytes and nullifies its row
+  nested,           // object/array value or element: compact re-render from tokens
   null_value        // JSON `null` value in the string map: SQL NULL (empty span)
 };
 
@@ -750,10 +752,8 @@ __device__ token_category classify_value_bytes(char const* json,
 }
 
 // Rendering category of a selected node/element from its begin token and de-quoted byte range.
-// A string or key carrying a backslash escape needs JSON-unescaping, and a value's bytes decide
-// whether it needs number canonicalization or SQL NULL (`classify_value_bytes`); everything else --
-// an escape-free string/key, a bool, or a nested object/array -- is `verbatim` and copies its raw
-// byte range unchanged.
+// Escapes, nested values, and a value's own bytes each pick a renderer; an escape-free string or
+// key and a bool stay `verbatim`.
 __device__ inline token_category classify_token(char const* json,
                                                 PdaTokenT const token,
                                                 SymbolOffsetT const range_begin,
@@ -764,9 +764,35 @@ __device__ inline token_category classify_token(char const* json,
     case token_t::FieldNameBegin:
       return contains_backslash(json, range_begin, range_end) ? token_category::string_unescape
                                                               : token_category::verbatim;
+    case token_t::StructBegin:
+    case token_t::ListBegin: return token_category::nested;
     case token_t::ValueBegin: return classify_value_bytes(json, range_begin, range_end);
     default: return token_category::verbatim;
   }
+}
+
+// Does this nested value hold a number the parser refuses? Jackson throws while tokenizing such a
+// number at any depth, so one buried in a nested value makes the record a Spark bad record exactly
+// as a top-level value does. Walks the same token subrange `render_nested` renders, keeping the
+// nesting balance the same way, and stops at the first offender.
+__device__ inline bool nested_has_rejected_scalar(
+  cudf::device_span<PdaTokenT const> tokens,
+  cudf::device_span<SymbolOffsetT const> token_positions,
+  char const* json,
+  NodeIndexT const begin_token_idx)
+{
+  int32_t depth = 0;
+  for (auto i = begin_token_idx; i < static_cast<NodeIndexT>(tokens.size()); ++i) {
+    depth += nested_node_to_value(tokens[i]);
+    // The partner `ValueEnd` position is one past the scalar's last byte, as in `render_nested`.
+    if (tokens[i] == token_t::ValueBegin &&
+        classify_value_bytes(json, token_positions[i], token_positions[i + 1]) ==
+          token_category::rejected) {
+      return true;
+    }
+    if (depth == 0) { break; }  // the matching close was just consumed
+  }
+  return false;
 }
 
 // The two-pass write convention shared by all renderers below (and `make_strings_children`):
@@ -804,10 +830,10 @@ __device__ inline int plain_run_stop_offset32(uint32_t const w, char const quote
 // (a null `out` only sizes) of the already-validated span, with the plain bytes bulk-copied by the
 // same SWAR the copy gate already runs. The span is a validated quoted token: `json[begin]` is the
 // delimiter and `json[end - 1]` the matching close.
-__device__ cudf::size_type render_unescaped_string(char const* json,
-                                                   SymbolOffsetT const begin,
-                                                   SymbolOffsetT const end,
-                                                   char* out)
+__device__ cudf::size_type render_unescaped_json_string(char const* json,
+                                                        SymbolOffsetT const begin,
+                                                        SymbolOffsetT const end,
+                                                        char* out)
 {
   if (begin >= end) { return 0; }
   char const quote     = json[begin];
@@ -985,43 +1011,58 @@ __device__ cudf::size_type render_stripped_int(char const* json,
   return num_digits + (negative ? 1 : 0);
 }
 
-// Re-render a float via the in-tree `json_parser` float path (`stod` + Java `Double.toString`
-// rendering, NaN/Infinity results quoted). The strict parser rejects leading zeros, so those are
-// stripped first (reachable only with `allow_leading_zeros`); a clean float, sign included, parses
-// whole. When zeros were stripped from a NEGATIVE float the sign is re-applied to the rendered
-// text, landing INSIDE the quote for a quoted special (`-007e309` renders `"-Infinity"`).
+// Exact powers of ten for the gated fast float path: 10^k is exactly representable in double
+// up to k = 22, so scaling an exact <= 15-digit mantissa with a table multiply (or an
+// exact-operand divide for negative exponents) rounds once -- Java's correctly rounded parse
+// bits by construction. (The legacy `stod` path is NOT used here: its `exp10` scaling and
+// > 2^53 accumulator are not provably single-rounding.)
+__constant__ double const fast_pow10[23] = {1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,
+                                            1e8,  1e9,  1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+                                            1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+
+// Re-render a float to Java `Double.toString` parity. The shape gate
+// (`dto_java::ftos_fast_path`) routes plain short decimals -- significant mantissa digits
+// <= 15 and scale exponent within [-22, 22] -- to the legacy `ftos_converter` render of a
+// directly-constructed value: `round(M * 10^E)` via one exact table multiply/divide, which is
+// Java's correctly rounded parse bits by construction (the user-ruled fast path; the render
+// divergence left inside the zone, shortest-repr vs legacy dtoa on that class, is accepted and
+// oracle-enumerated). Every other lexeme (deep mantissas, the 1e23-class, the 1e-24-and-below
+// inexact-scale band, subnormal/overflow boundaries) renders via the `dto_java` engine: the
+// decimal lexeme parses exactly (bignum single-rounding, matching `Double.parseDouble`) and
+// renders through the legacy JDK `FloatingDecimal.dtoa` port, so map values match the JVM
+// byte for byte. Overflow renders `"Infinity"`/`"-Infinity"` and NaN inputs render `"NaN"`,
+// all quoted like the non-numeric specials. Leading zeros (`allow_leading_zeros`) need no
+// stripping: the scanner mirrors Java's own zero bookkeeping. `out == nullptr` sizes;
+// specials include their quotes in the returned length.
 __device__ cudf::size_type render_normalized_float(char const* json,
                                                    SymbolOffsetT const begin,
                                                    SymbolOffsetT const end,
                                                    char* out)
 {
-  bool const negative     = json[begin] == '-';
-  auto const digits_begin = begin + (negative ? 1 : 0);
-  auto const pos          = skip_leading_zeros(json, digits_begin, end);
-  if (pos == digits_begin) {
-    json_parser parser(char_range(json + begin, static_cast<cudf::size_type>(end - begin)));
-    parser.next_token();
-    return parser.write_token_text(out, escape_style::UNESCAPED);
+  uint64_t mant = 0;
+  int scale     = 0;
+  if (dto_java::ftos_fast_path(json + begin, json + end, &mant, &scale)) {
+    assert(mant < (1ull << 53) && "zone gate keeps the mantissa exactly representable");
+    bool const negative    = json[begin] == '-';
+    double const magnitude = scale >= 0 ? static_cast<double>(mant) * fast_pow10[scale]
+                                        : static_cast<double>(mant) / fast_pow10[-scale];
+    return ftos_converter::double_normalization(negative ? -magnitude : magnitude, out);
   }
-  json_parser parser(char_range(json + pos, static_cast<cudf::size_type>(end - pos)));
-  parser.next_token();
-  if (!negative) { return parser.write_token_text(out, escape_style::UNESCAPED); }
-  // The parser was handed the digits without their sign, so it renders the POSITIVE value and the
-  // answer is always exactly one byte longer. Sizing therefore only needs the parser's own length,
-  // and writing renders one byte in and fills the prefix -- no staging buffer to bound.
-  if (out == nullptr) { return parser.write_token_text(nullptr, escape_style::UNESCAPED) + 1; }
-  auto const len = parser.write_token_text(out + 1, escape_style::UNESCAPED);
-  // `out[1]` is the parser's first byte; the only quoted special reachable from digits is
-  // `"Infinity"`, whose sign belongs inside the quote. A zero-length render means the parser
-  // refused the token, which `classify_value_bytes` reproduces as `rejected` before it can arrive
-  // here; the guard keeps that drift from reading a byte the parser never wrote.
-  if (len > 0 && out[1] == '"') {
-    out[1] = '-';
-    out[0] = '"';
-  } else {
-    out[0] = '-';
-  }
-  return len + 1;
+  double value      = 0.0;
+  bool const parsed = dto_java::parse_decimal_java(json + begin, json + end, &value);
+  assert(parsed && "tokenizer-validated float lexeme must parse");
+  (void)parsed;
+  return dto_java::dtoa_java_json(value, out);
+}
+
+// Float arm shared by the map-value and nested-element renderers: both go through
+// `render_normalized_float`, so the shape gate routes identically at every depth.
+__device__ cudf::size_type render_float(char const* json,
+                                        SymbolOffsetT const begin,
+                                        SymbolOffsetT const end,
+                                        char* out)
+{
+  return render_normalized_float(json, begin, end, out);
 }
 
 // Render a non-numeric spelling as its fixed quoted canonical form, selected by the first byte:
@@ -1036,6 +1077,403 @@ __device__ cudf::size_type render_nonnumeric(char const* json, SymbolOffsetT con
   return ftos_converter::double_normalization(value, out);
 }
 
+// Render one scalar (`ValueBegin` text) inside a nested value: lenient ints/floats/non-numerics
+// re-render; `true`/`false` and a nested `null` stay their literal bytes (Jackson keeps a nested
+// `null` literal -- only a top-level map value `null` becomes a SQL NULL).
+__device__ cudf::size_type render_scalar(char const* json,
+                                         SymbolOffsetT const begin,
+                                         SymbolOffsetT const end,
+                                         char* out)
+{
+  switch (classify_value_bytes(json, begin, end)) {
+    case token_category::int_strip: return render_stripped_int(json, begin, end, out);
+    case token_category::float_norm: return render_float(json, begin, end, out);
+    case token_category::nonnumeric: return render_nonnumeric(json, begin, out);
+    default: {
+      auto const size = static_cast<cudf::size_type>(end - begin);
+      if (out != nullptr) { memcpy(out, json + begin, size); }
+      return size;
+    }
+  }
+}
+
+// First byte of the bulk plain run in the word: '"', '\\', a C0 control, or an astral UTF-8 lead
+// (0xF8-masked 0xF0, i.e. F0-F7); `quote` is the span's own delimiter, which closes the token.
+__device__ inline int escaped_run_stop_offset(uint64_t const w, char const quote)
+{
+  uint64_t const quote_fill = static_cast<uint8_t>(quote) * 0x0101010101010101ULL;
+  uint64_t const stop       = swar_zero_byte_flags64(w ^ 0x2222222222222222ULL) |
+                        swar_zero_byte_flags64(w ^ 0x5C5C5C5C5C5C5C5CULL) |
+                        swar_zero_byte_flags64(w & 0xE0E0E0E0E0E0E0E0ULL) |
+                        swar_zero_byte_flags64((w & 0xF8F8F8F8F8F8F8F8ULL) ^ 0xF0F0F0F0F0F0F0F0ULL);
+  uint64_t const quote_flags = quote == '"' ? 0ULL : swar_zero_byte_flags64(w ^ quote_fill);
+  uint64_t const all_stop    = stop | quote_flags;
+  return all_stop == 0 ? 8 : swar_lowest_flag_offset64(all_stop);
+}
+
+__device__ inline int escaped_run_stop_offset32(uint32_t const w, char const quote)
+{
+  uint32_t const quote_fill = static_cast<uint8_t>(quote) * 0x01010101u;
+  uint32_t const stop       = swar_zero_byte_flags32(w ^ 0x22222222u) |
+                        swar_zero_byte_flags32(w ^ 0x5C5C5C5Cu) |
+                        swar_zero_byte_flags32(w & 0xE0E0E0E0u) |
+                        swar_zero_byte_flags32((w & 0xF8F8F8F8u) ^ 0xF0F0F0F0u);
+  uint32_t const quote_flags = quote == '"' ? 0u : swar_zero_byte_flags32(w ^ quote_fill);
+  uint32_t const all_stop    = stop | quote_flags;
+  return all_stop == 0 ? 4 : swar_lowest_flag_offset32(all_stop);
+}
+
+// Re-escape one validated QUOTED string/field-name token for nested emission, replacing the shared
+// `ESCAPED` writer here: its Unicode arm decodes escapes without re-escaping, which emits raw
+// quotes/backslashes/controls (invalid JSON) and CESU-8 for lone surrogates (invalid UTF-8). The
+// map-local policy matches Jackson's writer: `"`, `\`, C0 controls and astral code points are
+// escaped; short escapes and `\/` collapse; BMP text and non-escape BMP units stay raw UTF-8;
+// astral code points -- raw UTF-8 or a valid surrogate escape pair -- render as the uppercase
+// surrogate escape pair, and a lone unit keeps its own `\uXXXX`. A null `out` only sizes; the
+// two passes walk identical byte dispatches, so sizes and writes always agree. The span is a
+// validated quoted token: `json[begin]` is the delimiter and `json[end - 1]` the matching close.
+// The size accumulates in 64 bits: one span can re-escape past the 32-bit range (a ~720MB
+// 4-byte-UTF-8 string re-escapes to ~2.16GB), so a 32-bit accumulator would overflow -- wrap
+// negative before the caller's clamp ever sees it. Callers clamp via `clamp_render_size`.
+__device__ int64_t render_escaped_json_string(char const* json,
+                                              SymbolOffsetT const begin,
+                                              SymbolOffsetT const end,
+                                              char* out)
+{
+  if (begin >= end) { return 0; }
+  char const quote = json[begin];
+  int64_t size     = 0;
+  auto const emit  = [&](char const c) {
+    if (out != nullptr) { out[size] = c; }
+    ++size;
+  };
+  auto const emit_u_escape = [&](uint32_t const unit) {
+    constexpr char hex[] = "0123456789ABCDEF";
+    emit('\\');
+    emit('u');
+    emit(hex[(unit >> 12) & 0xF]);
+    emit(hex[(unit >> 8) & 0xF]);
+    emit(hex[(unit >> 4) & 0xF]);
+    emit(hex[unit & 0xF]);
+  };
+  // An astral code point renders as its uppercase surrogate escape pair, not raw UTF-8.
+  auto const emit_surrogate_pair = [&](uint32_t const code_point) {
+    uint32_t const v = code_point - 0x10000;
+    emit_u_escape(0xD800 + (v >> 10));
+    emit_u_escape(0xDC00 + (v & 0x3FF));
+  };
+
+  emit('"');
+  auto pos = begin + 1;
+  while (pos < end) {
+    // Bulk copy of plain bytes (SWAR like the shared writer): stop bytes fall to the dispatch
+    // below, so ASCII runs keep byte-at-a-time work out of the common path.
+    auto const remaining = static_cast<std::size_t>(end - pos);
+    if (remaining >= 8) {
+      int const misalign = static_cast<int>(reinterpret_cast<uintptr_t>(json + pos) & 7);
+      uint64_t const w   = swar_masked_head64(json + pos);
+      int const stop_off = escaped_run_stop_offset(w, quote);
+      int const run      = stop_off - misalign;
+      if (run > 0) {
+        if (out != nullptr) { memcpy(out + size, json + pos, run); }
+        pos += run;
+        size += run;
+      }
+      if (stop_off != 8) { break; }
+      continue;
+    }
+    if (remaining >= 4) {
+      int const misalign = static_cast<int>(reinterpret_cast<uintptr_t>(json + pos) & 3);
+      uint32_t const w   = swar_masked_head32(json + pos);
+      int const stop_off = escaped_run_stop_offset32(w, quote);
+      int const run      = stop_off - misalign;
+      if (run > 0) {
+        if (out != nullptr) { memcpy(out + size, json + pos, run); }
+        pos += run;
+        size += run;
+      }
+      if (stop_off != 4) { break; }
+      continue;
+    }
+    unsigned char const c = static_cast<unsigned char>(json[pos]);
+    if (c == static_cast<unsigned char>(quote) || c == 0x22 || c == 0x5C || c < 0x20 || c >= 0xF0) {
+      break;
+    }
+    if (out != nullptr) { out[size] = json[pos]; }
+    ++pos;
+    ++size;
+  }
+
+  while (pos < end) {
+    unsigned char const c = static_cast<unsigned char>(json[pos]);
+    if (c == static_cast<unsigned char>(quote)) {
+      emit('"');
+      return size;
+    }
+    if (c == 0x22) {  // a double quote inside a single-quoted span still needs escaping
+      emit('\\');
+      emit('"');
+      ++pos;
+      continue;
+    }
+    if (c == 0x5C) {
+      auto const esc = pos + 1 < end ? json[pos + 1] : '\0';
+      switch (esc) {
+        case '"':
+          emit('\\');
+          emit('"');
+          pos += 2;
+          break;
+        case '\\':
+          emit('\\');
+          emit('\\');
+          pos += 2;
+          break;
+        // Jackson decodes `\/` and never re-escapes the slash.
+        case '/':
+          emit('/');
+          pos += 2;
+          break;
+        case 'b':
+          emit('\\');
+          emit('b');
+          pos += 2;
+          break;
+        case 'f':
+          emit('\\');
+          emit('f');
+          pos += 2;
+          break;
+        case 'n':
+          emit('\\');
+          emit('n');
+          pos += 2;
+          break;
+        case 'r':
+          emit('\\');
+          emit('r');
+          pos += 2;
+          break;
+        case 't':
+          emit('\\');
+          emit('t');
+          pos += 2;
+          break;
+        case '\'':
+          emit('\'');
+          pos += 2;
+          break;
+        case 'u': {
+          if (pos + 6 > end) { return size; }  // validated input keeps this unreachable
+          uint32_t const unit = (json_parser::hex_value(json[pos + 2]) << 12) |
+                                (json_parser::hex_value(json[pos + 3]) << 8) |
+                                (json_parser::hex_value(json[pos + 4]) << 4) |
+                                json_parser::hex_value(json[pos + 5]);
+          pos += 6;
+          if (unit >= 0xD800 && unit <= 0xDBFF) {
+            // Pair only with an immediately following valid low escape; otherwise the high unit
+            // stays its own `\uXXXX`, which is valid JSON where decoded CESU-8 is not.
+            if (pos + 6 <= end && json[pos] == '\\' && json[pos + 1] == 'u' &&
+                json_parser::is_hex_digit(json[pos + 2]) &&
+                json_parser::is_hex_digit(json[pos + 3]) &&
+                json_parser::is_hex_digit(json[pos + 4]) &&
+                json_parser::is_hex_digit(json[pos + 5])) {
+              uint32_t const low = (json_parser::hex_value(json[pos + 2]) << 12) |
+                                   (json_parser::hex_value(json[pos + 3]) << 8) |
+                                   (json_parser::hex_value(json[pos + 4]) << 4) |
+                                   json_parser::hex_value(json[pos + 5]);
+              if (low >= 0xDC00 && low <= 0xDFFF) {
+                emit_surrogate_pair(0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00));
+                pos += 6;
+                break;
+              }
+            }
+            emit_u_escape(unit);
+          } else if (unit >= 0xDC00 && unit <= 0xDFFF) {
+            emit_u_escape(unit);
+          } else if (unit < 0x20) {
+            switch (unit) {
+              case 0x08:
+                emit('\\');
+                emit('b');
+                break;
+              case 0x09:
+                emit('\\');
+                emit('t');
+                break;
+              case 0x0A:
+                emit('\\');
+                emit('n');
+                break;
+              case 0x0C:
+                emit('\\');
+                emit('f');
+                break;
+              case 0x0D:
+                emit('\\');
+                emit('r');
+                break;
+              default: emit_u_escape(unit); break;
+            }
+          } else if (unit == 0x22) {
+            emit('\\');
+            emit('"');
+          } else if (unit == 0x5C) {
+            emit('\\');
+            emit('\\');
+          } else if (unit < 0x80) {
+            emit(static_cast<char>(unit));
+          } else {
+            // BMP non-surrogate: raw UTF-8, 2-3 bytes.
+            if (unit < 0x800) {
+              emit(static_cast<char>(0xC0 | (unit >> 6)));
+              emit(static_cast<char>(0x80 | (unit & 0x3F)));
+            } else {
+              emit(static_cast<char>(0xE0 | (unit >> 12)));
+              emit(static_cast<char>(0x80 | ((unit >> 6) & 0x3F)));
+              emit(static_cast<char>(0x80 | (unit & 0x3F)));
+            }
+          }
+          break;
+        }
+        default: return size;  // validated input keeps this unreachable; mirror the shared stop
+      }
+      continue;
+    }
+    if (c < 0x20) {
+      // Same decoded-control decision as the `\uXXXX` arm below: Spark renders the five short
+      // escapes for either spelling, and other C0 bytes keep their uppercase `\uXXXX`.
+      switch (c) {
+        case 0x08:
+          emit('\\');
+          emit('b');
+          break;
+        case 0x09:
+          emit('\\');
+          emit('t');
+          break;
+        case 0x0A:
+          emit('\\');
+          emit('n');
+          break;
+        case 0x0C:
+          emit('\\');
+          emit('f');
+          break;
+        case 0x0D:
+          emit('\\');
+          emit('r');
+          break;
+        default: emit_u_escape(c); break;
+      }
+      ++pos;
+      continue;
+    }
+    // Raw astral lead (F0-F7 stop): decode the 4-byte sequence; F0-F4 well-formed and in range
+    // renders the escape pair, anything else copies the lead raw (validated-input unreachable).
+    if (c >= 0xF0 && c <= 0xF4 && pos + 3 < end) {
+      unsigned char const b1 = static_cast<unsigned char>(json[pos + 1]);
+      unsigned char const b2 = static_cast<unsigned char>(json[pos + 2]);
+      unsigned char const b3 = static_cast<unsigned char>(json[pos + 3]);
+      bool const conts       = (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80;
+      if (conts) {
+        uint32_t const code_point =
+          ((c & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F);
+        if (code_point >= 0x10000 && code_point <= 0x10FFFF) {
+          emit_surrogate_pair(code_point);
+          pos += 4;
+          continue;
+        }
+      }
+    }
+    emit(json[pos]);
+    ++pos;
+  }
+  // No closing quote: a validated token cannot end here, but stay consistent with the shared
+  // writer's tolerance and return the partial size so both passes agree.
+  return size;
+}
+
+// Compact re-render of a nested (object/array) node from its token subrange, matching Jackson's
+// `copyCurrentStructure`: structural bytes come from the tokens (whitespace vanishes by
+// construction), keys and inner strings are re-escaped, scalars re-rendered via `render_scalar`.
+// Walking the lenient libcudf token stream makes lenient scalars correct by construction and
+// imposes no nesting-depth limit (the per-string re-parses are flat root scalars). Begin/end
+// token pairs of terminal tokens are adjacent in the stream, so `i + 1` addresses each partner.
+__device__ cudf::size_type render_nested(cudf::device_span<PdaTokenT const> tokens,
+                                         cudf::device_span<SymbolOffsetT const> token_positions,
+                                         char const* json,
+                                         NodeIndexT const begin_token_idx,
+                                         char* out)
+{
+  // 64-bit accumulator: every structural token emits a byte (the closing `}`/`]` is guaranteed),
+  // so once a string contribution saturates the 32-bit range a 32-bit `emit`'s `++size` would
+  // wrap past INT32_MAX (UB, negative) and defeat the strings builder's size-limit check. The
+  // single clamp at the return keeps all in-range sums exact.
+  int64_t size    = 0;
+  auto const emit = [&](char const c) {
+    if (out != nullptr) { out[size] = c; }
+    ++size;
+  };
+  // Write a quoted key or string value re-escaped, via a root-scalar parse of its quoted bytes.
+  auto const emit_escaped_string = [&](SymbolOffsetT const quoted_begin,
+                                       SymbolOffsetT const quoted_end) {
+    size += render_escaped_json_string(
+      json, quoted_begin, quoted_end, out != nullptr ? out + size : nullptr);
+  };
+
+  // A just-closed value makes a following sibling need a ',' separator.
+  bool prev_closed_value = false;
+  // The render loop keeps the nesting balance itself rather than paying a separate matching-close
+  // pre-scan, which would double the token walk in each of the two passes. The first token is
+  // always an open (only `StructBegin`/`ListBegin` classify `nested`) and every partner token the
+  // loop skips has weight 0, so the balance reaches 0 exactly at the matching close. An unbalanced
+  // stream cannot occur in a validated one; if it did, both passes would render the same partial
+  // text, so their sizes still agree.
+  int32_t depth = 0;
+  for (auto i = begin_token_idx; i < static_cast<NodeIndexT>(tokens.size()); ++i) {
+    depth += nested_node_to_value(tokens[i]);
+    switch (tokens[i]) {
+      case token_t::StructBegin:
+      case token_t::ListBegin:
+        if (prev_closed_value) { emit(','); }
+        emit(tokens[i] == token_t::StructBegin ? '{' : '[');
+        prev_closed_value = false;
+        break;
+      case token_t::StructEnd:
+      case token_t::ListEnd:
+        emit(tokens[i] == token_t::StructEnd ? '}' : ']');
+        prev_closed_value = true;
+        break;
+      case token_t::FieldNameBegin:
+        if (prev_closed_value) { emit(','); }
+        // Quoted key = [pos, partner pos + 1); the partner `FieldNameEnd` sits on the close quote.
+        emit_escaped_string(token_positions[i], token_positions[i + 1] + 1);
+        emit(':');
+        prev_closed_value = false;
+        ++i;  // skip the FieldNameEnd partner
+        break;
+      case token_t::StringBegin:
+        if (prev_closed_value) { emit(','); }
+        emit_escaped_string(token_positions[i], token_positions[i + 1] + 1);
+        prev_closed_value = true;
+        ++i;  // skip the StringEnd partner
+        break;
+      case token_t::ValueBegin:
+        if (prev_closed_value) { emit(','); }
+        // The partner `ValueEnd` position is one past the scalar's last byte.
+        size += render_scalar(
+          json, token_positions[i], token_positions[i + 1], out != nullptr ? out + size : nullptr);
+        prev_closed_value = true;
+        ++i;  // skip the ValueEnd partner
+        break;
+      default: break;  // StructMemberBegin/StructMemberEnd contribute no bytes
+    }
+    if (depth == 0) { break; }  // the matching close was just emitted
+  }
+  return spark_rapids_jni::detail::clamp_render_size(size);
+}
+
 // Convert token positions to node ranges and rendering categories for each valid node, fused in
 // one pass (the category classification reads the same token and, for strings/scalars, scans the
 // just-computed byte range). Unselected nodes stay `{0, 0}`/`verbatim` and are never scanned.
@@ -1045,6 +1483,10 @@ struct node_classify_fn {
   cudf::device_span<SymbolOffsetT const> token_positions;
   cudf::device_span<NodeIndexT const> node_token_ids;
   cudf::device_span<node_kind const> key_or_value;
+  // Only the map path folds a value node's category into the row-null decision. The array path
+  // reads these categories for keys alone and catches a refused number through its own element
+  // classifier, so walking every array value's subtree there would be pure waste.
+  bool classify_nested_reject;
 
   cuda::std::pair<SymbolOffsetT, SymbolOffsetT>* node_ranges;
   token_category* node_categories;
@@ -1075,6 +1517,13 @@ struct node_classify_fn {
 
       range    = compute_token_range(tokens, token_positions, token_idx, include_quote_char);
       category = classify_token(input_json.data(), tokens[token_idx], range.first, range.second);
+      // A refused number anywhere inside a nested value nullifies the row just as a top-level one
+      // does, so on the map path the nested node inherits `rejected` and the shared sink does the
+      // rest.
+      if (classify_nested_reject && category == token_category::nested &&
+          nested_has_rejected_scalar(tokens, token_positions, input_json.data(), token_idx)) {
+        category = token_category::rejected;
+      }
     }
     node_ranges[node_id]     = range;
     node_categories[node_id] = category;
@@ -1093,6 +1542,7 @@ classified_nodes compute_node_ranges_and_categories(
   cudf::device_span<SymbolOffsetT const> token_positions,
   cudf::device_span<NodeIndexT const> node_token_ids,
   cudf::device_span<node_kind const> key_or_value,
+  bool classify_nested_reject,
   cuda::stream_ref stream)
 {
   auto const num_nodes = node_token_ids.size();
@@ -1108,6 +1558,7 @@ classified_nodes compute_node_ranges_and_categories(
                                     token_positions,
                                     node_token_ids,
                                     key_or_value,
+                                    classify_nested_reject,
                                     node_ranges.begin(),
                                     node_categories.begin()});
 
@@ -1146,8 +1597,11 @@ struct substring_fn {
 // the caller from the same categories).
 struct transform_fn {
   cudf::device_span<char const> d_string;
+  cudf::device_span<PdaTokenT const> tokens;
+  cudf::device_span<SymbolOffsetT const> token_positions;
   cudf::device_span<cuda::std::pair<SymbolOffsetT, SymbolOffsetT> const> d_ranges;
   cudf::device_span<token_category const> d_categories;
+  cudf::device_span<NodeIndexT const> d_token_ids;
 
   cudf::size_type* d_sizes;
   char* d_chars;
@@ -1166,20 +1620,26 @@ struct transform_fn {
         if (out != nullptr) { memcpy(out, json + range.first, size); }
         break;
       case token_category::string_unescape:
-        // `render_unescaped_string` requires the quoted-inclusive span (its contract reads
+        // `render_unescaped_json_string` requires the quoted-inclusive span (its contract reads
         // `json[begin]` as the delimiter), so widen the de-quoted range by one byte per side.
-        size = render_unescaped_string(json, range.first - 1, range.second + 1, out);
+        size = render_unescaped_json_string(json, range.first - 1, range.second + 1, out);
         break;
       case token_category::int_strip:
         size = render_stripped_int(json, range.first, range.second, out);
         break;
       case token_category::float_norm:
-        size = render_normalized_float(json, range.first, range.second, out);
+        size = render_float(json, range.first, range.second, out);
         break;
       case token_category::nonnumeric: size = render_nonnumeric(json, range.first, out); break;
       // The parser refuses this number, so the whole row is nullified: write nothing, in BOTH
       // passes, and never invoke the parser on bytes it already rejected.
       case token_category::rejected: break;
+      case token_category::nested:
+        // `render_nested` accumulates in 64 bits and clamps its returned size at
+        // `size_type::max()`, so an oversized cell makes the strings builder's own size-limit
+        // check throw before any buffer is allocated or written.
+        size = render_nested(tokens, token_positions, json, d_token_ids[idx], out);
+        break;
       case token_category::null_value: break;  // SQL NULL: empty span, write nothing
     }
     if (out == nullptr) { d_sizes[idx] = size; }
@@ -1272,23 +1732,27 @@ conversion_gates compute_transform_gates(extraction_spec first,
 // selected node classified `verbatim` (`needs_transform == false`, precomputed by
 // `compute_transform_gates` and carried on the extraction itself), the extraction is exactly the
 // raw byte-range gather; otherwise the compaction additionally carries each node's category and
-// materializes through `transform_fn`. `attach_null_value_mask` turns each `null_value` slot into a
-// null entry of the returned strings column (the compacted categories provide the validity); the
-// caller passes it for the string-map VALUES extraction, and only when the gate pass actually found
-// such a value -- an all-valid mask would cost an allocation, a pass, and a `bools_to_mask` only to
-// be discarded.
+// token id and materializes through `transform_fn`. `attach_null_value_mask` turns each
+// `null_value` slot into a null entry of the returned strings column (the compacted categories
+// provide the validity); the caller passes it for the string-map VALUES extraction, and only when
+// the gate pass actually found such a value -- an all-valid mask would cost an allocation, a pass,
+// and a `bools_to_mask` only to be discarded.
 std::unique_ptr<cudf::column> extract_keys_or_values(
   gated_extraction const& extraction,
   cudf::device_span<cuda::std::pair<SymbolOffsetT, SymbolOffsetT> const> node_ranges,
+  cudf::device_span<NodeIndexT const> node_token_ids,
+  cudf::device_span<PdaTokenT const> tokens,
+  cudf::device_span<SymbolOffsetT const> token_positions,
   cudf::device_span<char const> input_json,
   bool attach_null_value_mask,
   cuda::stream_ref stream,
   rmm::device_async_resource_ref mr)
 {
   auto const& spec = extraction.spec;
-  CUDF_EXPECTS(
-    spec.selector.size() == node_ranges.size() && spec.categories.size() == node_ranges.size(),
-    "Extraction requires equally sized node metadata.");
+  CUDF_EXPECTS(spec.selector.size() == node_ranges.size() &&
+                 spec.categories.size() == node_ranges.size() &&
+                 node_token_ids.size() == node_ranges.size(),
+               "Extraction requires equally sized node metadata.");
   auto const is_key_or_value = cuda::proclaim_return_type<bool>(
     [selector = spec.selector, sentinel = spec.sentinel] __device__(auto const node_id) {
       return selector[node_id] == sentinel;
@@ -1320,15 +1784,17 @@ std::unique_ptr<cudf::column> extract_keys_or_values(
                                      cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
   }
 
-  // Transform path: compact (range, category) with the same stencil in one pass, then
+  // Transform path: compact (range, category, token id) with the same stencil in one pass, then
   // materialize through the category dispatch.
   auto const num_nodes = node_ranges.size();
   auto extracted_ranges =
     rmm::device_uvector<cuda::std::pair<SymbolOffsetT, SymbolOffsetT>>(num_nodes, stream);
   auto extracted_categories = rmm::device_uvector<token_category>(num_nodes, stream);
-  auto const zip_in = thrust::make_zip_iterator(node_ranges.begin(), spec.categories.begin());
-  auto const zip_out =
-    thrust::make_zip_iterator(extracted_ranges.begin(), extracted_categories.begin());
+  auto extracted_token_ids  = rmm::device_uvector<NodeIndexT>(num_nodes, stream);
+  auto const zip_in =
+    thrust::make_zip_iterator(node_ranges.begin(), spec.categories.begin(), node_token_ids.begin());
+  auto const zip_out = thrust::make_zip_iterator(
+    extracted_ranges.begin(), extracted_categories.begin(), extracted_token_ids.begin());
   auto const zip_end     = copy_if(zip_in,
                                zip_in + num_nodes,
                                thrust::make_counting_iterator(0),
@@ -1338,8 +1804,16 @@ std::unique_ptr<cudf::column> extract_keys_or_values(
   auto const num_extract = static_cast<cudf::size_type>(zip_end - zip_out);
   if (num_extract == 0) { return cudf::make_empty_column(cudf::data_type{cudf::type_id::STRING}); }
 
-  auto [offsets, chars] = cudf::strings::detail::make_strings_children(
-    transform_fn{input_json, extracted_ranges, extracted_categories}, num_extract, stream, mr);
+  auto [offsets, chars] =
+    cudf::strings::detail::make_strings_children(transform_fn{input_json,
+                                                              tokens,
+                                                              token_positions,
+                                                              extracted_ranges,
+                                                              extracted_categories,
+                                                              extracted_token_ids},
+                                                 num_extract,
+                                                 stream,
+                                                 mr);
   auto output = cudf::make_strings_column(num_extract,
                                           std::move(offsets),
                                           chars.release(),
@@ -1464,9 +1938,8 @@ struct is_line_begin {
   }
 };
 
-// The input row an arbitrary node belongs to: the last line-begin `StructBegin` id not exceeding
-// it. `line_begin` holds one such id per row, sorted by construction (see `is_line_begin`). Every
-// row-nullifying fold shares this one lookup so they cannot drift apart.
+// A node's row is the last line-begin `StructBegin` id not exceeding it. Every row-nullifying fold
+// shares this one lookup so they cannot drift apart.
 __device__ inline cudf::size_type row_of_node(NodeIndexT const* line_begin,
                                               cudf::size_type const num_rows,
                                               NodeIndexT const node_id)
@@ -1630,6 +2103,11 @@ struct element_classify_fn {
         range = {range_begin, range_begin};
       } else {
         category = classify_token(input_json.data(), token, range_begin, range_end);
+        // Same sink as the value path: a refused number inside a nested ELEMENT nullifies its row.
+        if (category == token_category::nested &&
+            nested_has_rejected_scalar(tokens, token_positions, input_json.data(), token_idx)) {
+          category = token_category::rejected;
+        }
       }
     }
 
@@ -1665,8 +2143,13 @@ std::unique_ptr<cudf::column> from_json_to_raw_map(cudf::strings_column_view con
 
   // Compute the byte range and rendering category for each node. The ranges identify positions to
   // extract nodes from the unified json string; the categories drive the Spark-render dispatch.
-  auto const classified = compute_node_ranges_and_categories(
-    preprocessed_input, tokens, token_positions, node_token_ids, is_key_or_value_node, stream);
+  auto const classified       = compute_node_ranges_and_categories(preprocessed_input,
+                                                             tokens,
+                                                             token_positions,
+                                                             node_token_ids,
+                                                             is_key_or_value_node,
+                                                             /*classify_nested_reject=*/true,
+                                                             stream);
   auto const& node_ranges     = classified.ranges;
   auto const& node_categories = classified.categories;
 
@@ -1677,13 +2160,27 @@ std::unique_ptr<cudf::column> from_json_to_raw_map(cudf::strings_column_view con
                             {node_kind::value, is_key_or_value_node, node_categories},
                             stream);
 
-  auto extracted_keys = extract_keys_or_values(
-    keys, node_ranges, preprocessed_input, /*attach_null_value_mask=*/false, stream, mr);
+  auto extracted_keys = extract_keys_or_values(keys,
+                                               node_ranges,
+                                               node_token_ids,
+                                               tokens,
+                                               token_positions,
+                                               preprocessed_input,
+                                               /*attach_null_value_mask=*/false,
+                                               stream,
+                                               mr);
   // A JSON `null` VALUE keeps its pair but nulls the values-child entry (SQL NULL), so the values
   // extraction attaches the null mask derived from its `null_value` categories -- only when the
   // gate pass saw such a value, since otherwise the mask would be all-valid and thrown away.
-  auto extracted_values = extract_keys_or_values(
-    values, node_ranges, preprocessed_input, values_have_null_value, stream, mr);
+  auto extracted_values = extract_keys_or_values(values,
+                                                 node_ranges,
+                                                 node_token_ids,
+                                                 tokens,
+                                                 token_positions,
+                                                 preprocessed_input,
+                                                 values_have_null_value,
+                                                 stream,
+                                                 mr);
   CUDF_EXPECTS(extracted_keys->size() == extracted_values->size(),
                "Invalid key-value pair extraction.");
 
@@ -1810,9 +2307,16 @@ std::unique_ptr<cudf::column> from_json_to_raw_map_array_values(
   auto const& is_key_or_value_node = tok.is_key_or_value_node;
 
   // Keys use the shared node-range/category computation; element ranges and categories come from
-  // the fused classifier below.
-  auto const classified = compute_node_ranges_and_categories(
-    preprocessed_input, tokens, token_positions, node_token_ids, is_key_or_value_node, stream);
+  // the fused classifier below. Value nodes need no nested-reject walk here: a refused number
+  // inside an array element is caught by `element_classify_fn`, and one that IS the value makes it
+  // a non-array, which the type-mismatch rule below already nullifies.
+  auto const classified       = compute_node_ranges_and_categories(preprocessed_input,
+                                                             tokens,
+                                                             token_positions,
+                                                             node_token_ids,
+                                                             is_key_or_value_node,
+                                                             /*classify_nested_reject=*/false,
+                                                             stream);
   auto const& node_ranges     = classified.ranges;
   auto const& node_categories = classified.categories;
 
@@ -1852,12 +2356,26 @@ std::unique_ptr<cudf::column> from_json_to_raw_map_array_values(
   // element validity source.
   CUDF_EXPECTS(!elements_have_null_value, "Unexpected null-value category on the element path.");
 
-  auto extracted_keys = extract_keys_or_values(
-    keys, node_ranges, preprocessed_input, /*attach_null_value_mask=*/false, stream, mr);
+  auto extracted_keys = extract_keys_or_values(keys,
+                                               node_ranges,
+                                               node_token_ids,
+                                               tokens,
+                                               token_positions,
+                                               preprocessed_input,
+                                               /*attach_null_value_mask=*/false,
+                                               stream,
+                                               mr);
 
   // Extract element strings with the shared extractor (a 0-null STRING column); attach mask #2.
-  auto extracted_elements = extract_keys_or_values(
-    elements, element_ranges, preprocessed_input, /*attach_null_value_mask=*/false, stream, mr);
+  auto extracted_elements = extract_keys_or_values(elements,
+                                                   element_ranges,
+                                                   node_token_ids,
+                                                   tokens,
+                                                   token_positions,
+                                                   preprocessed_input,
+                                                   /*attach_null_value_mask=*/false,
+                                                   stream,
+                                                   mr);
   {
     // Mask #2 over only the selected (element-flagged) nodes, in element document order, matching
     // the order `extract_keys_or_values` emits.
