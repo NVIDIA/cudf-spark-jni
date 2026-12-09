@@ -331,9 +331,12 @@ TEST_F(CudaMemcpyTests, BatchErrorPropagatesAsRawErrorCode)
 TEST_F(CudaMemcpyTests, FallbackErrorDrainsEarlierPendingCopy)
 {
   // The fallback loop's drain matters only when an earlier copy was enqueued before the
-  // failing one: a valid entry followed by a null-source entry. The drain must complete the
-  // first copy before returning the error, or the caller freeing the destination while
-  // unwinding would race the pending write.
+  // failing one: a valid device-to-device entry followed by a null-source entry. The drain
+  // must complete the first copy before returning the error, or the caller freeing the
+  // destination while unwinding would race the pending write. Device-resident source + a
+  // large copy keep the first copy pending at error time (a pageable legacy-stream copy
+  // completes synchronously and would mask a missing drain), and the cudaStreamQuery right
+  // after the error is the direct assertion that the drain ran.
 #if CUDART_VERSION >= 13000
   // On CUDA 13+ the batch path filters the null source out and succeeds, so the fallback
   // loop is only reachable on a legacy default stream.
@@ -341,27 +344,37 @@ TEST_F(CudaMemcpyTests, FallbackErrorDrainsEarlierPendingCopy)
     GTEST_SKIP() << "fallback loop unreachable on CUDA 13+ with a non-legacy stream";
   }
 #endif
-  auto const stream = cuda::stream_ref{cudaStreamLegacy};
-  rmm::device_buffer dst(2 * kBlock, stream);
-  std::vector<char> src_host(kBlock, 'b');
+  auto const stream            = cuda::stream_ref{cudaStreamLegacy};
+  constexpr std::size_t kLarge = 64u * 1024u * 1024u;
+  rmm::device_buffer dst(2 * kLarge, stream);
+  rmm::device_buffer src(kLarge, stream);
+  CUDF_CUDA_TRY(cudaMemsetAsync(dst.data(), 0, dst.size(), stream.get()));
+  // Fill the device source asynchronously on the same stream so the bytes are resident
+  // before the copies below are ordered after it.
+  std::vector<char> src_host(kLarge, 'b');
+  ASSERT_EQ(cudaMemcpyAsync(src.data(), src_host.data(), kLarge, cudaMemcpyDefault, stream.get()),
+            cudaSuccess);
 
-  std::vector<char> dst_host(2 * kBlock, '\0');
+  std::vector<char> dst_host(2 * kLarge, '\0');
   ASSERT_EQ(cudaMemcpy(dst_host.data(), dst.data(), dst_host.size(), cudaMemcpyDefault),
             cudaSuccess);
   EXPECT_EQ(dst_host[0], '\0');
 
   std::vector<void*> dsts{dst.data(), dst.data()};
-  std::vector<void const*> srcs{src_host.data(), nullptr};
-  std::vector<std::size_t> sizes{kBlock, kBlock};
+  std::vector<void const*> srcs{src.data(), nullptr};
+  std::vector<std::size_t> sizes{kLarge, kLarge};
   auto const status = memcpy_batch_async(dsts.data(), srcs.data(), sizes.data(), 2, stream);
   EXPECT_NE(status, cudaSuccess);
 
-  // The drain inside the fallback loop means the first copy completed before the error
-  // was returned; no extra sync needed to observe it.
+  // Direct drain assertion: the fallback loop synchronized the stream before returning the
+  // error, so the first copy's pending write has completed.
+  EXPECT_EQ(cudaStreamQuery(stream.get()), cudaSuccess);
+
+  // The first copy's bytes are observable without any further synchronization.
   ASSERT_EQ(cudaMemcpy(dst_host.data(), dst.data(), dst_host.size(), cudaMemcpyDefault),
             cudaSuccess);
   EXPECT_EQ(dst_host[0], 'b');
-  EXPECT_EQ(dst_host[kBlock], '\0');
+  EXPECT_EQ(dst_host[kLarge], '\0');
 
   // A failed async copy leaves the error state sticky; clear it so later tests are unaffected.
   cudaGetLastError();

@@ -109,25 +109,28 @@ public class HostTableTest {
   }
 
   /**
-   * Exercises the finally-block drain with an H2D copy already in flight when the try block
-   * throws: {@code nativeTableView} is reflectively zeroed after submission so the native
-   * {@code toDeviceColumnViews} call rejects the null table handle and throws before any
-   * synchronizing validation, leaving the just-enqueued H2D copy pending when the cleanup runs.
-   * Without the drain, the caller closing the host buffer would free memory the pending write
-   * still reads.
+   * Exercises the finally-block drain with an H2D copy in flight when the try block throws:
+   * {@code nativeTableView} is reflectively zeroed before {@code toTableAsync} is invoked,
+   * so after the method submits its H2D copy the native {@code toDeviceColumnViews} call
+   * rejects the null table handle and throws before any synchronizing validation, leaving
+   * the just-enqueued H2D copy pending when the cleanup runs. Without the drain, the caller
+   * closing the host buffer would free memory the pending write still reads.
    */
   @Test
   public void testToTableAsyncCleanupDrainsStreamWithH2DPending() {
     try (Table t = buildTable()) {
       HostTable ht = HostTable.fromTableAsync(t, Cuda.DEFAULT_STREAM);
       Field nativeTableViewField = null;
+      long savedHandle = 0L;
       boolean restored = true;
       try {
         nativeTableViewField = HostTable.class.getDeclaredField("nativeTableView");
         nativeTableViewField.setAccessible(true);
+        savedHandle = nativeTableViewField.getLong(ht);
         nativeTableViewField.setLong(ht, 0L);
-        // copyFromHostBufferAsync has already been submitted; the throw fires before any
-        // synchronizing validation, so the H2D copy is still pending when the cleanup drains.
+        // copyFromHostBufferAsync is submitted inside toTableAsync; the zeroed handle makes
+        // its native view-construction throw before any synchronizing validation, so the
+        // H2D copy is still pending when the cleanup drains.
         RuntimeException err = assertThrows(RuntimeException.class,
             () -> ht.toTableAsync(Cuda.DEFAULT_STREAM));
         assertTrue(err.getMessage().contains("table is null"),
@@ -135,7 +138,8 @@ public class HostTableTest {
       } finally {
         try {
           if (nativeTableViewField != null) {
-            nativeTableViewField.setLong(ht, 0L);  // close() re-frees a null handle harmlessly
+            // Restore the real handle so close() frees the native host_table_view.
+            nativeTableViewField.setLong(ht, savedHandle);
           }
         } catch (Throwable t2) {
           restored = false;
