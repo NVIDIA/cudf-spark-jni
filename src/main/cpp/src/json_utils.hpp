@@ -17,10 +17,12 @@
 #pragma once
 
 #include <cudf/strings/strings_column_view.hpp>
+#include <cudf/types.hpp>
 #include <cudf/utilities/default_stream.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 
 #include <cuda/buffer>
+#include <cuda/std/limits>
 #include <cuda/stream>
 
 #include <cstdint>
@@ -28,6 +30,30 @@
 #include <span>
 
 namespace spark_rapids_jni {
+namespace detail {
+
+/**
+ * @brief Clamp a rendered-string byte count at the maximum @c size_type.
+ *
+ * A nested cell's rendered byte count is summed in a 64-bit accumulator -- a single token can
+ * re-escape past the 32-bit range (a ~720MB string of 4-byte UTF-8 chars re-escapes to ~2.16GB)
+ * -- so the sum itself cannot wrap; only the hand-off to the 32-bit strings-column offsets needs
+ * bounding. The clamp returns the saturation value at the representability limit; the strings
+ * builder then fails its own column-size-limit check before any buffer is sized from it.
+ * Precondition: @p size is non-negative -- the saturating renderers never produce a negative
+ * count, and a negative input would wrap on the narrow cast.
+ *
+ * @param size The accumulated render size in 64 bits (non-negative).
+ * @return The true count if representable, else the saturation value.
+ */
+CUDF_HOST_DEVICE constexpr cudf::size_type clamp_render_size(int64_t const size)
+{
+  return size >= static_cast<int64_t>(cuda::std::numeric_limits<cudf::size_type>::max())
+           ? cuda::std::numeric_limits<cudf::size_type>::max()
+           : static_cast<cudf::size_type>(size);
+}
+
+}  // namespace detail
 
 /**
  * @brief Leniency options for the raw-map JSON extraction functions
@@ -46,7 +72,8 @@ struct json_parse_options {
  * `MapType[StringType, StringType]` (Jackson semantics): string keys/values are de-quoted and
  * JSON-unescaped; floats re-render via Java `Double.toString`; integer leading zeros and `-0` are
  * stripped; the `NaN`/`Infinity` spellings become their quoted canonical forms; a nested
- * object/array value keeps its verbatim raw JSON bytes. A value that is the JSON `null` literal
+ * object/array value is re-serialized to Spark's compact form (whitespace dropped, inner strings
+ * re-escaped, inner numbers re-rendered). A value that is the JSON `null` literal
  * keeps its pair but nulls the corresponding entry of the values child.
  *
  * A row is nullified when the input row is null, empty, whitespace only, or not a valid JSON
@@ -74,7 +101,7 @@ std::unique_ptr<cudf::column> from_json_to_raw_map(
  * entire outer map row is nullified, matching Spark `from_json`. An array element that is the
  * literal `null` produces a null element; every other element is rendered like the
  * `from_json_to_raw_map` values (strings de-quoted and unescaped, numbers re-rendered, nested
- * objects/arrays keep their verbatim raw JSON bytes). A number the JSON parser refuses nullifies
+ * objects/arrays re-serialized to Spark's compact form). A number the JSON parser refuses nullifies
  * the whole row as an array element just as it does as a direct value. Row-level
  * null/empty/invalid handling is otherwise identical to `from_json_to_raw_map`.
  */

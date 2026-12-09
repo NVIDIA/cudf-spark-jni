@@ -95,7 +95,7 @@ public class FromJsonToRawMapTest {
          ColumnVector expectedKeys = ColumnVector.fromStrings("Zipcode", "ZipCodeType", "City",
              "State", "category", "index", "author", "title", "price");
          ColumnVector expectedValues = ColumnVector.fromStrings("704", "STANDARD", "PARC PARQUE",
-             "PR", "reference", "[4,{},null,{\"a\":[{ }, {}] } ]", "Nigel Rees", "{}[], " +
+             "PR", "reference", "[4,{},null,{\"a\":[{},{}]}]", "Nigel Rees", "{}[], " +
                  "<=semantic-symbols-string", "8.95");
          ColumnVector expectedStructs = ColumnVector.makeStruct(expectedKeys, expectedValues);
          ColumnVector expectedOffsets = ColumnVector.fromInts(0, 4, 4, 4, 9);

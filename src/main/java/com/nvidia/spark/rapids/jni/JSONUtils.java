@@ -259,8 +259,9 @@ public class JSONUtils {
    * rendered to match Spark's `from_json` for the schema {@code MapType[StringType, StringType]}
    * (Jackson semantics): string keys/values are de-quoted and JSON-unescaped; floats re-render via
    * Java `Double.toString`; integer leading zeros and `-0` are stripped; the `NaN`/`Infinity`
-   * spellings become their quoted canonical forms; a nested object/array value keeps its verbatim
-   * raw JSON bytes. A JSON `null` value keeps its pair but nulls the corresponding entry of the
+   * spellings become their quoted canonical forms; a nested object/array value is re-serialized to
+   * Spark's compact form (whitespace dropped, inner strings re-escaped, inner numbers
+   * re-rendered). A JSON `null` value keeps its pair but nulls the corresponding entry of the
    * values child.
    * <p/>
    * A row is nullified when the input row is null, empty, whitespace only, or not a valid JSON
@@ -288,7 +289,8 @@ public class JSONUtils {
    * rendered to match Spark's `from_json` StringType conversion (Jackson semantics): string
    * keys/values/elements are de-quoted and JSON-unescaped; floats re-render via Java
    * `Double.toString`; integer leading zeros and `-0` are stripped; the `NaN`/`Infinity` spellings
-   * become their quoted canonical forms; nested objects/arrays keep their verbatim raw JSON bytes.
+   * become their quoted canonical forms; nested objects/arrays are re-serialized to Spark's
+   * compact form (whitespace dropped, inner strings re-escaped, inner numbers re-rendered).
    * <p/>
    * For BOTH value types, a row is nullified when the input row is null, empty, whitespace only, or
    * not a valid JSON object, or when any number in it is one the JSON parser refuses. The parser
