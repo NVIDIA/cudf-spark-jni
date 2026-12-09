@@ -2321,9 +2321,9 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
       col.offset_type = cudf::data_type{wide(col) ? cudf::type_id::INT64 : cudf::type_id::INT32};
       auto child      = cudf::make_numeric_column(
         col.offset_type, rows + 1, cudf::mask_state::UNALLOCATED, stream, mr);
-      rmm::device_buffer chars(col.bytes, stream, mr);
+      cuda::device_buffer<char> chars(stream, mr, col.bytes, cuda::no_init);
       col.offsets      = child->mutable_view().head();
-      col.chars        = static_cast<char*>(chars.data());
+      col.chars        = chars.data();
       auto const nulls = rows - col.valid;
       if (nulls == 0) { masks[p] = cuda::device_buffer<cudf::bitmask_type>(stream, mr); }
       out[ids[p]] = cudf::make_strings_column(
