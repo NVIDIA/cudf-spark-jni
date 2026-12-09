@@ -27,6 +27,7 @@ import ai.rapids.cudf.HostColumnVector.DataType;
 import ai.rapids.cudf.HostColumnVector.ListType;
 import ai.rapids.cudf.HostColumnVector.StructData;
 import ai.rapids.cudf.HostColumnVector.StructType;
+import java.lang.reflect.Field;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -103,6 +104,46 @@ public class HostTableTest {
       }
       // The cleanup and the caller's close must not leave stream work referencing freed
       // memory; a failed sync here would surface the residual-use hazard the fixes close.
+      Cuda.DEFAULT_STREAM.sync();
+    }
+  }
+
+  /**
+   * Exercises the finally-block drain with an H2D copy already in flight when the try block
+   * throws: {@code nativeTableView} is reflectively zeroed after submission so the native
+   * {@code toDeviceColumnViews} call rejects the null table handle and throws before any
+   * synchronizing validation, leaving the just-enqueued H2D copy pending when the cleanup runs.
+   * Without the drain, the caller closing the host buffer would free memory the pending write
+   * still reads.
+   */
+  @Test
+  public void testToTableAsyncCleanupDrainsStreamWithH2DPending() {
+    try (Table t = buildTable()) {
+      HostTable ht = HostTable.fromTableAsync(t, Cuda.DEFAULT_STREAM);
+      Field nativeTableViewField = null;
+      boolean restored = true;
+      try {
+        nativeTableViewField = HostTable.class.getDeclaredField("nativeTableView");
+        nativeTableViewField.setAccessible(true);
+        nativeTableViewField.setLong(ht, 0L);
+        // copyFromHostBufferAsync has already been submitted; the throw fires before any
+        // synchronizing validation, so the H2D copy is still pending when the cleanup drains.
+        RuntimeException err = assertThrows(RuntimeException.class,
+            () -> ht.toTableAsync(Cuda.DEFAULT_STREAM));
+        assertTrue(err.getMessage().contains("table is null"),
+            "unexpected exception: " + err);
+      } finally {
+        try {
+          if (nativeTableViewField != null) {
+            nativeTableViewField.setLong(ht, 0L);  // close() re-frees a null handle harmlessly
+          }
+        } catch (Throwable t2) {
+          restored = false;
+        }
+        ht.close();
+      }
+      assertTrue(restored, "failed to restore nativeTableView");
+      // A residual pending write after close would surface here.
       Cuda.DEFAULT_STREAM.sync();
     }
   }

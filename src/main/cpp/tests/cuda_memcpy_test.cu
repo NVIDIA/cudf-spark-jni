@@ -328,6 +328,45 @@ TEST_F(CudaMemcpyTests, BatchErrorPropagatesAsRawErrorCode)
   cudaGetLastError();
 }
 
+TEST_F(CudaMemcpyTests, FallbackErrorDrainsEarlierPendingCopy)
+{
+  // The fallback loop's drain matters only when an earlier copy was enqueued before the
+  // failing one: a valid entry followed by a null-source entry. The drain must complete the
+  // first copy before returning the error, or the caller freeing the destination while
+  // unwinding would race the pending write.
+#if CUDART_VERSION >= 13000
+  // On CUDA 13+ the batch path filters the null source out and succeeds, so the fallback
+  // loop is only reachable on a legacy default stream.
+  if (cudf::get_default_stream().get() != nullptr and cudf::is_ptds_enabled()) {
+    GTEST_SKIP() << "fallback loop unreachable on CUDA 13+ with a non-legacy stream";
+  }
+#endif
+  auto const stream = cuda::stream_ref{cudaStreamLegacy};
+  rmm::device_buffer dst(2 * kBlock, stream);
+  std::vector<char> src_host(kBlock, 'b');
+
+  std::vector<char> dst_host(2 * kBlock, '\0');
+  ASSERT_EQ(cudaMemcpy(dst_host.data(), dst.data(), dst_host.size(), cudaMemcpyDefault),
+            cudaSuccess);
+  EXPECT_EQ(dst_host[0], '\0');
+
+  std::vector<void*> dsts{dst.data(), dst.data()};
+  std::vector<void const*> srcs{src_host.data(), nullptr};
+  std::vector<std::size_t> sizes{kBlock, kBlock};
+  auto const status = memcpy_batch_async(dsts.data(), srcs.data(), sizes.data(), 2, stream);
+  EXPECT_NE(status, cudaSuccess);
+
+  // The drain inside the fallback loop means the first copy completed before the error
+  // was returned; no extra sync needed to observe it.
+  ASSERT_EQ(cudaMemcpy(dst_host.data(), dst.data(), dst_host.size(), cudaMemcpyDefault),
+            cudaSuccess);
+  EXPECT_EQ(dst_host[0], 'b');
+  EXPECT_EQ(dst_host[kBlock], '\0');
+
+  // A failed async copy leaves the error state sticky; clear it so later tests are unaffected.
+  cudaGetLastError();
+}
+
 TEST_F(CudaMemcpyTests, SingleBufferHostDestinationIsNotDeferred)
 {
   // memcpy_async into a plain pageable host destination: the copy must complete and leave
