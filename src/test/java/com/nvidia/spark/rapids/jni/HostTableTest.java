@@ -135,6 +135,8 @@ public class HostTableTest {
             () -> ht.toTableAsync(Cuda.DEFAULT_STREAM));
         assertTrue(err.getMessage().contains("table is null"),
             "unexpected exception: " + err);
+      } catch (NoSuchFieldException | IllegalAccessException e) {
+        throw new IllegalStateException("reflection setup failed", e);
       } finally {
         try {
           if (nativeTableViewField != null) {
