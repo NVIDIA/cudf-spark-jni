@@ -14,12 +14,12 @@
  * limitations under the License.
  */
 
+#include "cuda_memcpy.hpp"
 #include "protobuf/protobuf.hpp"
 #include "protobuf/protobuf_kernels.cuh"
 
 #include <cudf/column/column_factories.hpp>
 #include <cudf/detail/utilities/buffer_factories.hpp>
-#include <cudf/detail/utilities/cuda_memcpy.hpp>
 #include <cudf/detail/utilities/vector_factories.hpp>
 #include <cudf/lists/lists_column_view.hpp>
 #include <cudf/null_mask.hpp>
@@ -868,7 +868,7 @@ void copy_to_device(rmm::device_uvector<T>& destination,
 {
   CUDF_EXPECTS(destination.size() == source.size(), "benchmark H2D size mismatch");
   if (!source.empty()) {
-    CUDF_CUDA_TRY(cudf::detail::memcpy_async(
+    CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
       destination.data(), source.data(), source.size() * sizeof(T), stream));
   }
 }
@@ -877,7 +877,7 @@ void expect_no_protobuf_error(rmm::device_uvector<protobuf_detail::protobuf_erro
                               cuda::stream_ref stream)
 {
   auto host_error = protobuf_detail::protobuf_error::NONE;
-  CUDF_CUDA_TRY(cudf::detail::memcpy_async(
+  CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
     &host_error, error.data(), sizeof(protobuf_detail::protobuf_error), stream));
   stream.sync();
   CUDF_EXPECTS(host_error == protobuf_detail::protobuf_error::NONE,

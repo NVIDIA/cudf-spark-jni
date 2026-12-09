@@ -14,9 +14,9 @@
  * limitations under the License.
  */
 
+#include "cuda_memcpy.hpp"
 #include "protobuf/protobuf_kernels.cuh"
 
-#include <cudf/detail/utilities/cuda_memcpy.hpp>
 #include <cudf/lists/stream_compaction.hpp>
 #include <cudf/strings/detail/strings_column_factories.cuh>
 #include <cudf/unary.hpp>
@@ -713,10 +713,10 @@ std::unique_ptr<cudf::column> build_nested_struct_column(
   if (!singular_message_positions.empty()) {
     auto h_multiple_message_fields =
       cudf::detail::make_pinned_vector_async<int>(num_child_fields, stream);
-    CUDF_CUDA_TRY(cudf::detail::memcpy_async(h_multiple_message_fields.data(),
-                                             d_multiple_message_fields.data(),
-                                             num_child_fields * sizeof(int),
-                                             stream));
+    CUDF_CUDA_TRY(memcpy_async(h_multiple_message_fields.data(),
+                               d_multiple_message_fields.data(),
+                               num_child_fields * sizeof(int),
+                               stream));
     stream.sync();
 
     std::vector<int> merge_positions;

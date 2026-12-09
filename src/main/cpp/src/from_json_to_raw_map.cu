@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "cuda_memcpy.hpp"
 #include "dto_java.cuh"
 #include "from_json_to_raw_map_debug.cuh"
 #include "ftos_converter.cuh"
@@ -23,7 +24,6 @@
 
 #include <cudf/column/column_factories.hpp>
 #include <cudf/copying.hpp>
-#include <cudf/detail/utilities/cuda_memcpy.hpp>
 #include <cudf/detail/valid_if.cuh>
 #include <cudf/io/detail/json.hpp>
 #include <cudf/io/detail/tokenize_json.hpp>
@@ -203,16 +203,12 @@ std::tuple<cuda::device_buffer<char>, char, std::unique_ptr<cudf::column>> unify
   // The bug was fixed in libcudf's JSON reader by the same way like this.
   auto unified_buff =
     cuda::device_buffer<char>(stream, default_mr, concatenated_buff->size() + 1, cuda::no_init);
-  CUDF_CUDA_TRY(cudaMemcpyAsync(unified_buff.data(),
-                                concatenated_buff->data(),
-                                concatenated_buff->size(),
-                                cudaMemcpyDefault,
+  CUDF_CUDA_TRY(memcpy_async(
+    unified_buff.data(), concatenated_buff->data(), concatenated_buff->size(), stream));
+  CUDF_CUDA_TRY(cudaMemsetAsync(unified_buff.data() + concatenated_buff->size(),
+                                static_cast<unsigned char>(delimiter),
+                                1,
                                 stream.get()));
-  cudf::detail::cuda_memcpy_async(
-    cudf::device_span<char>(static_cast<char*>(unified_buff.data()) + concatenated_buff->size(),
-                            1u),
-    cudf::host_span<char const>(&delimiter, 1, false),
-    stream);
 
   return {std::move(unified_buff), delimiter, std::move(should_be_nullified)};
 }

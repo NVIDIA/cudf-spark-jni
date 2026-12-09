@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "cuda_memcpy.hpp"
 #include "protobuf/protobuf.hpp"
 #include "protobuf/protobuf_host_helpers.hpp"
 #include "protobuf/protobuf_kernels.cuh"
@@ -142,8 +143,7 @@ TEST_F(ProtobufHelpersTest, AtomicFlagBufferIsPaddedAndZeroed)
     }
     EXPECT_EQ(0u, reinterpret_cast<std::uintptr_t>(flags.data()) % alignof(uint32_t));
     std::vector<uint8_t> bytes(flags.size());
-    CUDF_CUDA_TRY(
-      cudaMemcpyAsync(bytes.data(), flags.data(), bytes.size(), cudaMemcpyDefault, stream.get()));
+    CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(bytes.data(), flags.data(), bytes.size(), stream));
     stream.sync();
     EXPECT_EQ(std::vector<uint8_t>(bytes.size(), 0), bytes);
   }
@@ -155,11 +155,8 @@ TEST_F(ProtobufHelpersTest, NullMaskFromPaddedValidUsesZeroLogicalRows)
 
   std::array<bool, 1> h_valid{false};
   rmm::device_uvector<bool> valid(h_valid.size(), stream);
-  CUDF_CUDA_TRY(cudaMemcpyAsync(valid.data(),
-                                h_valid.data(),
-                                h_valid.size() * sizeof(h_valid[0]),
-                                cudaMemcpyDefault,
-                                stream.get()));
+  CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
+    valid.data(), h_valid.data(), h_valid.size() * sizeof(bool), stream));
 
   auto [mask, null_count] = spark_rapids_jni::protobuf::detail::make_null_mask_from_valid(
     valid, 0, stream, cudf::get_current_device_resource_ref());
@@ -167,6 +164,9 @@ TEST_F(ProtobufHelpersTest, NullMaskFromPaddedValidUsesZeroLogicalRows)
   EXPECT_EQ(0u, mask.size());
   EXPECT_EQ(nullptr, mask.data());
   EXPECT_EQ(0, null_count);
+  // The batch API defers reading `h_valid`; the sync guarantees that deferred read completes
+  // before `h_valid` is destroyed at scope exit.
+  stream.sync();
 }
 
 TEST_F(ProtobufHelpersTest, NullMaskFromPaddedValidIgnoresTail)
@@ -175,11 +175,8 @@ TEST_F(ProtobufHelpersTest, NullMaskFromPaddedValidIgnoresTail)
 
   std::array<bool, 3> h_valid{true, false, false};
   rmm::device_uvector<bool> valid(h_valid.size(), stream);
-  CUDF_CUDA_TRY(cudaMemcpyAsync(valid.data(),
-                                h_valid.data(),
-                                h_valid.size() * sizeof(h_valid[0]),
-                                cudaMemcpyDefault,
-                                stream.get()));
+  CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
+    valid.data(), h_valid.data(), h_valid.size() * sizeof(bool), stream));
 
   auto [mask, null_count] = spark_rapids_jni::protobuf::detail::make_null_mask_from_valid(
     valid, 2, stream, cudf::get_current_device_resource_ref());
@@ -188,11 +185,11 @@ TEST_F(ProtobufHelpersTest, NullMaskFromPaddedValidIgnoresTail)
   EXPECT_EQ(1, null_count);
 
   std::vector<cudf::bitmask_type> h_mask(mask.size());
-  CUDF_CUDA_TRY(cudaMemcpyAsync(h_mask.data(),
-                                mask.data(),
-                                mask.size() * sizeof(cudf::bitmask_type),
-                                cudaMemcpyDefault,
-                                stream.get()));
+  CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
+    h_mask.data(), mask.data(), mask.size() * sizeof(cudf::bitmask_type), stream));
+  // The batch API defers both operations: the H2D source read of `h_valid` above, and the D2H
+  // destination write into `h_mask` here. The sync completes both before `h_valid` is destroyed
+  // at scope exit and before the EXPECT_TRUE reads of `h_mask` below.
   stream.sync();
 
   EXPECT_TRUE(cudf::bit_is_set(h_mask.data(), 0));
@@ -205,11 +202,8 @@ TEST_F(ProtobufHelpersTest, NullMaskFromAllValidRowsIsEmpty)
 
   std::array<bool, 2> h_valid{true, true};
   rmm::device_uvector<bool> valid(h_valid.size(), stream);
-  CUDF_CUDA_TRY(cudaMemcpyAsync(valid.data(),
-                                h_valid.data(),
-                                h_valid.size() * sizeof(h_valid[0]),
-                                cudaMemcpyDefault,
-                                stream.get()));
+  CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
+    valid.data(), h_valid.data(), h_valid.size() * sizeof(bool), stream));
 
   auto [mask, null_count] = spark_rapids_jni::protobuf::detail::make_null_mask_from_valid(
     valid, h_valid.size(), stream, cudf::get_current_device_resource_ref());
@@ -217,6 +211,9 @@ TEST_F(ProtobufHelpersTest, NullMaskFromAllValidRowsIsEmpty)
   EXPECT_EQ(0u, mask.size());
   EXPECT_EQ(nullptr, mask.data());
   EXPECT_EQ(0, null_count);
+  // The batch API defers reading `h_valid`; the sync guarantees that deferred read completes
+  // before `h_valid` is destroyed at scope exit.
+  stream.sync();
 }
 
 namespace spark_rapids_jni::protobuf::detail {
