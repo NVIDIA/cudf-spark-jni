@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# Copyright (c) 2022-2026, NVIDIA CORPORATION. All rights reserved.
+# Copyright (c) 2022-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -22,8 +22,16 @@ nvidia-smi
 git submodule update --init --recursive
 
 CUDA_VER=${CUDA_VER:-cuda`nvcc --version | sed -n 's/^.*release \([0-9]\+\)\..*$/\1/p'`}
+USE_GDS=${USE_GDS:-ON}
 BUILD_FAULTINJ=${BUILD_FAULTINJ:-ON}
 BUILD_PROFILER=${BUILD_PROFILER:-ON}
+
+# GDS cuFile RDMA libraries and libcupti_static.a are unavailable in the arm64 CUDA toolkit.
+if [ "$(uname -m)" == "aarch64" ]; then
+  USE_GDS="OFF"
+  BUILD_FAULTINJ="OFF"
+  BUILD_PROFILER="OFF"
+fi
 
 # disable the profiler and cufaultinj, since there are issues linking
 # against libcupti_static.a in CUDA 13
@@ -38,7 +46,7 @@ PARALLEL_LEVEL=${PARALLEL_LEVEL:-4}
 ${MVN} verify ${MVN_MIRROR} \
   -DCPP_PARALLEL_LEVEL=${PARALLEL_LEVEL} \
   -Dlibcudf.build.configure=true \
-  -DUSE_GDS=ON \
+  -DUSE_GDS=${USE_GDS} \
   -Dnative.chunks.require=true \
   -Dtest=*,!CuFileTest,!CudaFatalTest,!ColumnViewNonEmptyNullsTest,!NativeDepsLoaderTest,!PackagedJarOriginCheck \
   -DBUILD_TESTS=ON -DBUILD_BENCHMARKS=ON \
@@ -46,5 +54,5 @@ ${MVN} verify ${MVN_MIRROR} \
   -DBUILD_PROFILER=${BUILD_PROFILER}
 
 build_name=$(${MVN} help:evaluate -Dexpression=project.build.finalName -q -DforceStdout)
-cuda_version=$(${MVN} help:evaluate -Dexpression=cuda.version -q -DforceStdout)
-. ci/check-cuda-dependencies.sh "target/${build_name}-${cuda_version}.jar"
+jni_classifier=$(${MVN} help:evaluate -Dexpression=jni.classifier -q -DforceStdout)
+. ci/check-cuda-dependencies.sh "target/${build_name}-${jni_classifier}.jar"

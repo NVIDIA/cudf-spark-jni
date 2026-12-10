@@ -1,6 +1,6 @@
 # GPU CI
 
-`GPU CI` runs the CUDA 12/13 amd64 native/Java tests and fuzzing. For PRs targeting
+`GPU CI` runs the CUDA 12/13 amd64 and arm64 native/Java tests and fuzzing. For PRs targeting
 main or `release/YY.MM`, an authorized NVIDIA user triggers it with
 `/ok to test <full-head-SHA>`.
 Check the copied revision: trusted contributors' commands can copy the latest head
@@ -33,7 +33,7 @@ the build or test result.
 
 `GPU cache preparation` builds without running tests after merges to main or enabled
 `release/YY.MM` branches, and can be started manually. There is no daily cron.
-It warms CUDA 12/13 on amd64, with one active warmup and one pending run per source
+It warms CUDA 12/13 on amd64 and arm64, with one active warmup and one pending run per source
 branch. New merges replace the pending run; it selects the latest source when it
 starts. An allocated warmup can finish its pinned source. An already-prepared
 source, or only excluded changes since that successful build, skips compilation

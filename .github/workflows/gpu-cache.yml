@@ -147,8 +147,7 @@ jobs:
             const prepared = [];
             if (suites.includes('jni')) {
               // Check only enabled warmup variants within the shared lookup budget.
-              // TODO: Add ARM64 classifiers here when enabling them in prepare's matrix.
-              const args = ['ci/image-config.py', 'select', '--classifiers', 'cuda12,cuda13'];
+              const args = ['ci/image-config.py', 'select', '--classifiers', 'cuda12,cuda13,cuda12-arm64,cuda13-arm64'];
               if (process.env.SOURCE_BRANCH === 'main') args.push('--allow-main-fallback');
               const configs = JSON.parse(execFileSync('python3', args, {encoding: 'utf8'}));
               // Optional cache observations share one minute, not a full timeout per variant.
@@ -179,7 +178,7 @@ jobs:
       fail-fast: false
       matrix:
         classifier: [cuda12, cuda13]
-        architecture: [amd64]
+        architecture: [amd64, arm64]
     runs-on: ubuntu-latest
     # 80 minutes of queue waits + 240 minutes of execution leave 40 for coordination.
     timeout-minutes: 360
