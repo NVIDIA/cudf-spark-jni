@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "cuda_memcpy.hpp"
 #include "get_json_object.hpp"
 #include "get_json_object_detail.hpp"
 #include "json_parser.cuh"
@@ -845,7 +846,7 @@ path_staging stage_commands(path_batch const& paths,
       command_pos += sizeof(cmd);
     }
   }
-  CUDF_CUDA_TRY(cudaMemcpyAsync(d, h, bytes, cudaMemcpyDefault, stream.get()));
+  CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(d, h, bytes, stream));
   return out;
 }
 // Launch overhead dominates small inputs; four warps times 16 B per path gives 768 in 48 KiB.
@@ -2064,16 +2065,6 @@ struct grouped_upload {
   cuda::device_buffer<std::byte> device;
 };
 
-// Drain an async stream before host staging or forked-stream inputs unwind on throw.
-struct stream_sync_guard {
-  cuda::stream_ref stream;
-  bool armed;
-  ~stream_sync_guard() noexcept
-  {
-    if (armed) { (void)cudaStreamSynchronize(stream.get()); }
-  }
-};
-
 std::optional<grouped_upload> launch_grouped(
   cudf::column_device_view const& input,
   path_batch const& paths,
@@ -2112,18 +2103,17 @@ std::optional<grouped_upload> launch_grouped(
   };
   auto const merged  = pack_group(routes.merged);
   auto const general = pack_group(routes.general);
-  CUDF_CUDA_TRY(
-    cudaMemcpyAsync(device.data(), host.data(), bytes, cudaMemcpyDefault, stream.get()));
+  CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(device.data(), host.data(), bytes, stream));
+  spark_rapids_jni::stream_sync_on_exception upload_guard{stream};
   bind_merged_plan_view(plan, reinterpret_cast<uint8_t const*>(device.data()));
   if (general.empty()) {
     launch_merged_named(input, merged, plan, max_row_size, depth_error, rows_per_warp_out, stream);
   } else {
     auto fork = cudf::detail::fork_streams(stream, 1);
-    stream_sync_guard child_guard{fork[0], true};
+    spark_rapids_jni::stream_sync_on_exception child_guard{fork[0]};
     launch_merged_named(input, merged, plan, max_row_size, depth_error, rows_per_warp_out, stream);
     kernel_launcher::exec(input, general, depth_error, use_last_non_null, fork[0]);
     cudf::detail::join_streams(fork, stream);
-    child_guard.armed = false;
   }
   return grouped_upload{std::move(host), std::move(device)};
 }
@@ -2246,7 +2236,7 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
   std::vector<json_path_processing_data> jobs;
   jobs.reserve(count);
   auto const commands = stage_commands(paths, routes.general, stream);
-  stream_sync_guard upload_guard{stream, commands.device.has_value()};
+  spark_rapids_jni::stream_sync_on_exception commands_guard{stream};
   for (std::size_t i = 0; i < count; ++i) {
     jobs.push_back({commands.paths[i],
                     offsets,
@@ -2260,7 +2250,6 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
     auto const n = pass.size();
     CUDF_CUDA_TRY(cudaMemsetAsync(workspace.flags.data(), 0, n + 1, stream.get()));
     auto* const depth                  = workspace.flags.data() + n;
-    upload_guard.armed                 = true;
     [[maybe_unused]] auto const upload = launch_grouped(input,
                                                         pass,
                                                         plan,
@@ -2270,10 +2259,10 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
                                                         scan.max_row_bytes,
                                                         rows_per_warp_out,
                                                         stream);
-    CUDF_CUDA_TRY(cudaMemcpyAsync(
-      workspace.host_flags.data(), workspace.flags.data(), n + 1, cudaMemcpyDefault, stream.get()));
+    spark_rapids_jni::stream_sync_on_exception upload_guard{stream};
+    CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
+      workspace.host_flags.data(), workspace.flags.data(), n + 1, stream));
     stream.sync();
-    upload_guard.armed = false;
     CUDF_EXPECTS(workspace.host_flags[n] == 0,
                  "The processed input has nesting depth exceeds depth limit.");
   };
@@ -2303,13 +2292,13 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
       masks.push_back(cudf::create_null_mask(rows, cudf::mask_state::UNINITIALIZED, stream, mr));
       host[p] = {workspace.pairs.data() + ids[p] * rows, masks.back().data()};
     }
-    CUDF_CUDA_TRY(cudaMemcpyAsync(d.data(), host.data(), bytes, cudaMemcpyDefault, stream.get()));
+    CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(d.data(), host.data(), bytes, stream));
     auto const per_path = cuda::ceil_div(rows, output_block_size);
     auto const tiles    = n * per_path;
     measure_output<<<std::min<int64_t>(tiles, INT32_MAX), output_block_size, 0, stream.get()>>>(
       d.data(), tiles, rows, per_path);
     CUDF_CUDA_TRY(cudaGetLastError());
-    CUDF_CUDA_TRY(cudaMemcpyAsync(host.data(), d.data(), bytes, cudaMemcpyDefault, stream.get()));
+    CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(host.data(), d.data(), bytes, stream));
     stream.sync();
 
     auto const limit = static_cast<unsigned long long>(cudf::strings::get_offset64_threshold());
@@ -2335,7 +2324,7 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
     // Zero-byte columns still need offsets, but have no destination buffer for CUB.
     auto const end =
       std::partition(host.begin(), host.begin() + n, [](auto const& c) { return c.bytes; });
-    CUDF_CUDA_TRY(cudaMemcpyAsync(d.data(), host.data(), bytes, cudaMemcpyDefault, stream.get()));
+    CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(d.data(), host.data(), bytes, stream));
     auto const* cols  = d.data();
     auto const idx    = cuda::counting_iterator<int64_t>{0};
     auto const stride = cuda::fast_mod_div<int64_t>{rows};
@@ -2544,8 +2533,9 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
       offsets, nullptr, rows, memory_budget_bytes, parallel_override, 0, 0, false, d_scan.data());
   }
   CUDF_CUDA_TRY(cudaPeekAtLastError());
-  CUDF_CUDA_TRY(cudaMemcpyAsync(
-    h_scan.data(), d_scan.data(), sizeof(request_scan), cudaMemcpyDefault, stream.get()));
+  CUDF_CUDA_TRY(
+    spark_rapids_jni::memcpy_async(h_scan.data(), d_scan.data(), sizeof(request_scan), stream));
+  spark_rapids_jni::stream_sync_on_exception scan_guard{stream};
   std::vector<std::size_t> order(count);
   std::iota(order.begin(), order.end(), std::size_t{0});
   std::sort(order.begin(), order.end(), [&](auto a, auto b) { return paths[a] < paths[b]; });
@@ -2580,11 +2570,8 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
     scan_exact_admission<<<blocks, k_exact_scan_threads, 0, stream.get()>>>(
       offsets, chars, rows, limit, d_scan.data());
     CUDF_CUDA_TRY(cudaPeekAtLastError());
-    CUDF_CUDA_TRY(cudaMemcpyAsync(&h_scan[0].min_eligible,
-                                  &d_scan.data()->min_eligible,
-                                  sizeof(scan.min_eligible),
-                                  cudaMemcpyDefault,
-                                  stream.get()));
+    CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
+      &h_scan[0].min_eligible, &d_scan.data()->min_eligible, sizeof(scan.min_eligible), stream));
     stream.sync();
     scan.min_eligible = h_scan[0].min_eligible;
     if (scan_mode != nullptr) { *scan_mode = gjo_scan_mode::exact; }

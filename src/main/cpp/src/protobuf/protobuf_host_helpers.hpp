@@ -22,7 +22,6 @@
 
 #include <cudf/column/column_factories.hpp>
 #include <cudf/column/column_view.hpp>
-#include <cudf/detail/utilities/cuda.hpp>
 #include <cudf/detail/utilities/host_vector.hpp>
 #include <cudf/detail/utilities/vector_factories.hpp>
 #include <cudf/logger.hpp>
@@ -103,7 +102,7 @@ inline void copy_host_to_device_sync(std::array<host_to_device_copy, N> const& c
     }
     throw;
   }
-  cudf::detail::sync_stream(stream);
+  stream.sync();
 }
 
 struct enum_string_lookup_tables {
