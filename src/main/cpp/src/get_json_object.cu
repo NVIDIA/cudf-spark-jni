@@ -972,7 +972,9 @@ __device__ request_prefix flat_request_prefix(char const* row, int64_t len, requ
     bool const settled    = ch == '"' && role == 3 && (stop == 0 || lane < __ffs(stop) - 1);
     auto const closes     = __ballot_sync(mask, settled);
     if (settled) {
-      auto const open = prior == 0 ? last_quote : base + width - 1 - __clz(prior);
+      // __clz returns unsigned on AArch64 with CUDA 13.4; cast it back to int so the credit
+      // difference below stays signed and cuda::std::max clamps negative differences to zero.
+      auto const open = prior == 0 ? last_quote : base + width - 1 - static_cast<int>(__clz(prior));
       credit += cuda::std::max(0, static_cast<int>(k_request_credit) - (pos - open - 1));
     }
     if (closes != 0) {
