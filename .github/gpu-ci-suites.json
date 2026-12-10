@@ -24,6 +24,7 @@
         ".github/**/*.md",
         ".mvn/**/*.md"
       ],
+      "architectures": ["amd64", "arm64"],
       "jobs": ["gpu-test"]
     }
   }

@@ -65,6 +65,7 @@ jobs:
       source-sha: ${{ steps.source.outputs.source-sha }}
       source-branch: ${{ steps.source.outputs.source-branch }}
       suites: ${{ steps.suites.outputs.suites || '[]' }}
+      architectures: ${{ steps.suites.outputs.architectures || '["amd64"]' }}
       prepared: ${{ steps.suites.outputs.prepared || '[]' }}
     steps:
       - name: Resolve current trusted branch source
@@ -144,10 +145,25 @@ jobs:
             const path = '.github/gpu-ci-suites.json';
             const catalog = JSON.parse(fs.readFileSync(path, 'utf8'));
             const suites = selectSuites([{filename: path}], catalog);
+            const rawArchitectures = catalog.suites?.jni?.architectures;
+            let architectures;
+            if (rawArchitectures === undefined) {
+              // Older release branches (such as release/26.12) only run amd64 premerge.
+              architectures = ['amd64'];
+            } else {
+              if (!Array.isArray(rawArchitectures) || rawArchitectures.length === 0 ||
+                  rawArchitectures.some(arch => !['amd64', 'arm64'].includes(arch)) ||
+                  new Set(rawArchitectures).size !== rawArchitectures.length) {
+                throw new Error('Invalid jni architectures in .github/gpu-ci-suites.json');
+              }
+              architectures = rawArchitectures;
+            }
             const prepared = [];
             if (suites.includes('jni')) {
-              // Check only enabled warmup variants within the shared lookup budget.
-              const args = ['ci/image-config.py', 'select', '--classifiers', 'cuda12,cuda13,cuda12-arm64,cuda13-arm64'];
+              // Check only warmup variants enabled on the checked-out source branch.
+              const classifiers = ['cuda12', 'cuda13'].flatMap(family =>
+                architectures.map(arch => arch === 'arm64' ? `${family}-arm64` : family));
+              const args = ['ci/image-config.py', 'select', '--classifiers', classifiers.join(',')];
               if (process.env.SOURCE_BRANCH === 'main') args.push('--allow-main-fallback');
               const configs = JSON.parse(execFileSync('python3', args, {encoding: 'utf8'}));
               // Optional cache observations share one minute, not a full timeout per variant.
@@ -167,8 +183,9 @@ jobs:
               }
             }
             core.setOutput('suites', JSON.stringify(suites));
+            core.setOutput('architectures', JSON.stringify(architectures));
             core.setOutput('prepared', JSON.stringify(prepared));
-            core.info(`Already prepared: ${prepared.join(', ') || 'none'}; other enabled variants will build`);
+            core.info(`Architectures: ${architectures.join(', ')}; already prepared: ${prepared.join(', ') || 'none'}; other enabled variants will build`);
 
   prepare:
     name: Prepare ${{ matrix.classifier }} ${{ matrix.architecture }} caches
@@ -178,7 +195,7 @@ jobs:
       fail-fast: false
       matrix:
         classifier: [cuda12, cuda13]
-        architecture: [amd64, arm64]
+        architecture: ${{ fromJSON(needs.select.outputs.architectures || '["amd64"]') }}
     runs-on: ubuntu-latest
     # 80 minutes of queue waits + 240 minutes of execution leave 40 for coordination.
     timeout-minutes: 360
