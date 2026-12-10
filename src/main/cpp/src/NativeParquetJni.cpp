@@ -23,9 +23,9 @@
 #include <cudf/io/parquet_schema.hpp>
 #include <cudf/utilities/span.hpp>
 
+#include <algorithm>
 #include <bit>
 #include <cstring>
-#include <cwctype>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -36,48 +36,71 @@ namespace jni {
 
 namespace pq = cudf::io::parquet;
 
-/**
- * Convert a string to lower case. It uses std::tolower per character which has limitations
- * and may not produce the exact same result as the JVM does. This is probably good enough
- * for now.
- */
-std::string unicode_to_lower(std::string const& input)
-{
-  std::mbstate_t to_wc_state = std::mbstate_t();
-  char const* mbstr          = input.data();
-  // get the size of the wide character result
-  std::size_t wide_size   = std::mbsrtowcs(nullptr, &mbstr, 0, &to_wc_state);
-  auto const invalid_size = std::numeric_limits<std::size_t>::max();
-  if (wide_size == invalid_size) { throw std::invalid_argument("invalid character sequence"); }
+// The native pruner and ParquetFooter.depthFirstNames must produce the same
+// UTF-8 lookup key for case-insensitive matching. A missed match can surface as
+// a column of NULLs. Java supplies Locale.ROOT lowercasing for non-ASCII names.
+// This object, its JNIEnv, and its class reference stay on the calling JNI thread
+// for one readAndFilter invocation.
+class column_name_normalizer {
+ public:
+  column_name_normalizer(JNIEnv* env, jclass footer_class, bool ignore_case)
+    : env(env), footer_class(footer_class), ignore_case(ignore_case)
+  {
+  }
 
-  std::vector<wchar_t> wide(wide_size + 1);
-  // Set a null so we can get a proper output size from wcstombs. This is because
-  // we pass in a max length of 0, so it will only stop when it see the null character.
-  wide.back() = 0;
-  if (std::mbsrtowcs(wide.data(), &mbstr, wide_size, &to_wc_state) != wide_size) {
-    throw std::runtime_error("error during wide char converstion");
+  std::string operator()(std::string const& name)
+  {
+    if (!ignore_case) { return name; }
+
+    if (std::all_of(name.begin(), name.end(), [](unsigned char ch) { return ch < 0x80; })) {
+      return lowercase_ascii(name);
+    }
+    return lowercase_via_java(name);
   }
-  for (auto wit = wide.begin(); wit != wide.end(); ++wit) {
-    *wit = std::towlower(*wit);
+
+ private:
+  static std::string lowercase_ascii(std::string name)
+  {
+    for (auto& ch : name) {
+      if (ch >= 'A' && ch <= 'Z') { ch += 'a' - 'A'; }
+    }
+    return name;
   }
-  // Get the multi-byte result size
-  std::mbstate_t from_wc_state = std::mbstate_t();
-  wchar_t const* wcstr         = wide.data();
-  std::size_t mb_size          = std::wcsrtombs(nullptr, &wcstr, 0, &from_wc_state);
-  if (mb_size == invalid_size) {
-    throw std::invalid_argument("unsupported wide character sequence");
+
+  std::string lowercase_via_java(std::string const& name)
+  {
+    if (name.size() > std::numeric_limits<jsize>::max()) {
+      throw std::invalid_argument("Parquet column name exceeds the maximum Java array length");
+    }
+    if (lowercase_method == nullptr) {
+      lowercase_method = env->GetStaticMethodID(footer_class, "lowercaseColumnName", "([B)[B");
+      cudf::jni::check_java_exception(env);
+    }
+
+    auto const size  = static_cast<jsize>(name.size());
+    auto const input = env->NewByteArray(size);
+    cudf::jni::check_java_exception(env);
+    env->SetByteArrayRegion(input, 0, size, reinterpret_cast<jbyte const*>(name.data()));
+    cudf::jni::check_java_exception(env);
+    auto const output =
+      static_cast<jbyteArray>(env->CallStaticObjectMethod(footer_class, lowercase_method, input));
+    // DeleteLocalRef is safe even if the Java callback left an exception pending.
+    env->DeleteLocalRef(input);
+    cudf::jni::check_java_exception(env);
+
+    auto const output_size = env->GetArrayLength(output);
+    std::string lower(output_size, '\0');
+    env->GetByteArrayRegion(output, 0, output_size, reinterpret_cast<jbyte*>(lower.data()));
+    env->DeleteLocalRef(output);
+    cudf::jni::check_java_exception(env);
+    return lower;
   }
-  // We are allocating a fixed size string so we can put the data directly into it
-  // instead of going through a NUL terminated char* first. The NUL fill char is
-  // just because we need to pass in a fill char. The value does not matter
-  // because it will be overwritten. std::string itself will insert a NUL
-  // terminator on the buffer it allocates internally. We don't need to worry about it.
-  std::string ret(mb_size, '\0');
-  if (std::wcsrtombs(ret.data(), &wcstr, mb_size, &from_wc_state) != mb_size) {
-    throw std::runtime_error("error during multibyte char converstion");
-  }
-  return ret;
-}
+
+  JNIEnv* const env;
+  jclass const footer_class;
+  bool const ignore_case;
+  jmethodID lowercase_method = nullptr;
+};
 
 /**
  * Holds a set of "maps" that are used to rewrite various parts of the parquet metadata.
@@ -147,7 +170,7 @@ class column_pruner {
    * of the footer
    */
   column_pruning_maps filter_schema(std::vector<pq::SchemaElement> const& schema,
-                                    bool const ignore_case) const
+                                    column_name_normalizer& normalize_name) const
   {
     SRJ_FUNC_RANGE();
 
@@ -159,7 +182,7 @@ class column_pruner {
     std::size_t next_input_chunk_index     = 0;
 
     filter_schema(schema,
-                  ignore_case,
+                  normalize_name,
                   current_input_schema_index,
                   next_input_chunk_index,
                   chunk_map,
@@ -171,11 +194,6 @@ class column_pruner {
   }
 
  private:
-  std::string get_name(pq::SchemaElement& elem, bool const normalize_case = false) const
-  {
-    return normalize_case ? unicode_to_lower(elem.name) : elem.name;
-  }
-
   int get_num_children(pq::SchemaElement& elem) const { return elem.num_children; }
 
   void skip(std::vector<pq::SchemaElement> const& schema,
@@ -201,7 +219,7 @@ class column_pruner {
    * filter_schema, but specific to Tag::STRUCT.
    */
   void filter_schema_struct(std::vector<pq::SchemaElement> const& schema,
-                            bool const ignore_case,
+                            column_name_normalizer& normalize_name,
                             std::size_t& current_input_schema_index,
                             std::size_t& next_input_chunk_index,
                             std::vector<int>& chunk_map,
@@ -236,16 +254,15 @@ class column_pruner {
     // handle updating things themselves.
     for (int child_id = 0; child_id < num_children && current_input_schema_index < schema.size();
          child_id++) {
-      auto schema_item = schema[current_input_schema_index];
-      std::string name = get_name(schema_item, ignore_case);
-      auto found       = children.find(name);
+      auto const& schema_item = schema[current_input_schema_index];
+      auto found = children.find(normalize_name(schema_item.name));
 
       if (found != children.end()) {
         // Record the current size of schema_map before processing the child
         // This helps determine if the child was retained after processing.
         auto const before_child_size = schema_map.size();
         found->second.filter_schema(schema,
-                                    ignore_case,
+                                    normalize_name,
                                     current_input_schema_index,
                                     next_input_chunk_index,
                                     chunk_map,
@@ -300,7 +317,7 @@ class column_pruner {
    * filter_schema, but specific to Tag::LIST.
    */
   void filter_schema_list(std::vector<pq::SchemaElement> const& schema,
-                          bool const ignore_case,
+                          column_name_normalizer& normalize_name,
                           std::size_t& current_input_schema_index,
                           std::size_t& next_input_chunk_index,
                           std::vector<int>& chunk_map,
@@ -344,7 +361,7 @@ class column_pruner {
         throw std::runtime_error("expected list item to be repeating");
       }
       return found.filter_schema(schema,
-                                 ignore_case,
+                                 normalize_name,
                                  current_input_schema_index,
                                  next_input_chunk_index,
                                  chunk_map,
@@ -379,7 +396,7 @@ class column_pruner {
 
       // And let the child filter itself.
       found.filter_schema(schema,
-                          ignore_case,
+                          normalize_name,
                           current_input_schema_index,
                           next_input_chunk_index,
                           chunk_map,
@@ -388,7 +405,7 @@ class column_pruner {
     } else {
       // This is for an older format that is some times used where it is just two levels
       found.filter_schema(schema,
-                          ignore_case,
+                          normalize_name,
                           current_input_schema_index,
                           next_input_chunk_index,
                           chunk_map,
@@ -401,7 +418,7 @@ class column_pruner {
    * filter_schema, but specific to Tag::MAP.
    */
   void filter_schema_map(std::vector<pq::SchemaElement> const& schema,
-                         bool const ignore_case,
+                         column_name_normalizer& normalize_name,
                          std::size_t& current_input_schema_index,
                          std::size_t& next_input_chunk_index,
                          std::vector<int>& chunk_map,
@@ -454,7 +471,7 @@ class column_pruner {
 
     // Process the key...
     key_found.filter_schema(schema,
-                            ignore_case,
+                            normalize_name,
                             current_input_schema_index,
                             next_input_chunk_index,
                             chunk_map,
@@ -463,7 +480,7 @@ class column_pruner {
     if (repeated_field_num_children == 2) {
       // Process the value...
       value_found.filter_schema(schema,
-                                ignore_case,
+                                normalize_name,
                                 current_input_schema_index,
                                 next_input_chunk_index,
                                 chunk_map,
@@ -480,7 +497,7 @@ class column_pruner {
    * passed to each child and returned when it consumes something.
    */
   void filter_schema(std::vector<pq::SchemaElement> const& schema,
-                     bool const ignore_case,
+                     column_name_normalizer& normalize_name,
                      std::size_t& current_input_schema_index,
                      std::size_t& next_input_chunk_index,
                      std::vector<int>& chunk_map,
@@ -490,7 +507,7 @@ class column_pruner {
     switch (tag) {
       case Tag::STRUCT:
         filter_schema_struct(schema,
-                             ignore_case,
+                             normalize_name,
                              current_input_schema_index,
                              next_input_chunk_index,
                              chunk_map,
@@ -507,7 +524,7 @@ class column_pruner {
         break;
       case Tag::LIST:
         filter_schema_list(schema,
-                           ignore_case,
+                           normalize_name,
                            current_input_schema_index,
                            next_input_chunk_index,
                            chunk_map,
@@ -516,7 +533,7 @@ class column_pruner {
         break;
       case Tag::MAP:
         filter_schema_map(schema,
-                          ignore_case,
+                          normalize_name,
                           current_input_schema_index,
                           next_input_chunk_index,
                           chunk_map,
@@ -703,7 +720,7 @@ extern "C" {
 
 JNIEXPORT long JNICALL
 Java_com_nvidia_spark_rapids_jni_ParquetFooter_readAndFilter(JNIEnv* env,
-                                                             jclass,
+                                                             jclass footer_class,
                                                              jlong buffer,
                                                              jlong buffer_length,
                                                              jlong part_offset,
@@ -727,7 +744,7 @@ Java_com_nvidia_spark_rapids_jni_ParquetFooter_readAndFilter(JNIEnv* env,
         std::span<uint8_t const>(std::bit_cast<uint8_t const*>(buffer), len),
         cudf::io::parquet::experimental::thrift_mismatch_policy::COMPAT));
 
-    // Get the filter for the columns first...
+    // cuDF's native_jstringArray converts requested names from JNI modified UTF-8 to UTF-8.
     cudf::jni::native_jstringArray n_filter_col_names(env, filter_col_names);
     cudf::jni::native_jintArray n_num_children(env, num_children);
     cudf::jni::native_jintArray n_tags(env, tags);
@@ -741,7 +758,8 @@ Java_com_nvidia_spark_rapids_jni_ParquetFooter_readAndFilter(JNIEnv* env,
                                       std::vector(n_num_children.begin(), n_num_children.end()),
                                       tags,
                                       parent_num_children);
-    auto filter = pruner.filter_schema(meta->schema, ignore_case);
+    rapids::jni::column_name_normalizer normalize_name(env, footer_class, ignore_case);
+    auto filter = pruner.filter_schema(meta->schema, normalize_name);
 
     // start by filtering the schema and the chunks
     std::size_t new_schema_size = filter.schema_map.size();
