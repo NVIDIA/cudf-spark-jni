@@ -72,34 +72,33 @@ jobs:
           base-branch: ${{ steps.target.outputs.base-branch }}
           selector-job: select
   gpu-test:
-    name: JNI ${{ matrix.classifier }} ${{ matrix.architecture }} tests
+    name: JNI ${{ matrix.classifier }} arm64 (${{ matrix.gpu }}) tests
     needs: select
     if: contains(fromJSON(needs.select.outputs.suites), 'jni')
     strategy:
       fail-fast: false
       matrix:
         classifier: [cuda12, cuda13]
-        architecture: [amd64, arm64]
+        gpu: [gh200, a100, l4]
     runs-on: ubuntu-latest
-    # Up to six fifteen-minute queues (amd64) or four (arm64) + up to four hours
-    # on the allocated worker, with headroom for dispatch/cleanup.
     timeout-minutes: 360
     permissions:
       contents: read
       actions: write
     steps:
-      # This write-token coordinator never checks out or executes PR code.
-      - name: Run JNI tests with queue fallback
+      # TEMPORARY WIP validation matrix for gh200/a100/l4; will be reverted before ready-for-review.
+      - name: Run JNI tests on pinned ARM64 GPU pool
         uses: NVIDIA/spark-rapids-common/runner-queue-fallback@main
         with:
           workflow: gpu-ci-worker.yml
           workflow-ref: ${{ github.ref_name }}
           source-ref: ${{ github.ref }}
           source-sha: ${{ github.sha }}
-          workload: '{"classifier":"${{ matrix.classifier }}","architecture":"${{ matrix.architecture }}","base-branch":"${{ needs.select.outputs.base-branch }}"}'
-          runner-type: gpu-${{ matrix.architecture }}
+          workload: '{"classifier":"${{ matrix.classifier }}","architecture":"arm64","base-branch":"${{ needs.select.outputs.base-branch }}"}'
+          runner-type: gpu-arm64
+          runners: '[{"group":"nv-gpu-arm64-${{ matrix.gpu }}-1gpu","labels":"linux-arm64-gpu-${{ matrix.gpu }}-latest-1"}]'
           queue-policy: standard
-          queue-timeout-minutes: '15'
+          queue-timeout-minutes: '45'
           execution-timeout-minutes: '240'
 
   gate:
