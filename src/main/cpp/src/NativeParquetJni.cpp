@@ -255,7 +255,7 @@ class column_pruner {
     for (int child_id = 0; child_id < num_children && current_input_schema_index < schema.size();
          child_id++) {
       auto const& schema_item = schema[current_input_schema_index];
-      auto found = children.find(normalize_name(schema_item.name));
+      auto found              = children.find(normalize_name(schema_item.name));
 
       if (found != children.end()) {
         // Record the current size of schema_map before processing the child
