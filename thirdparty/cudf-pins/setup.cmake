@@ -14,15 +14,82 @@
 # limitations under the License.
 #
 
-# Redirect Arrow's bundled Thrift download to an optional mirror without hard-coding its
-# pinned version or overriding an explicit ARROW_THRIFT_URL.
+# Redirect Arrow's bundled Thrift download to an optional mirror, or cache/retry it inside
+# CPM_SOURCE_CACHE without hard-coding its pinned version or overriding an explicit ARROW_THRIFT_URL.
 if(PROJECT_NAME STREQUAL arrow)
-  if(DEFINED ENV{ARROW_THRIFT_MIRROR_URL} AND NOT DEFINED ENV{ARROW_THRIFT_URL})
+  if(NOT DEFINED ENV{ARROW_THRIFT_URL})
     file(STRINGS "${PROJECT_SOURCE_DIR}/thirdparty/versions.txt" arrow_thrift_version
       REGEX "^ARROW_THRIFT_BUILD_VERSION=")
     string(REPLACE "ARROW_THRIFT_BUILD_VERSION=" "" arrow_thrift_version "${arrow_thrift_version}")
-    set(ENV{ARROW_THRIFT_URL}
-      "$ENV{ARROW_THRIFT_MIRROR_URL}/thrift/${arrow_thrift_version}/thrift-${arrow_thrift_version}.tar.gz")
+    string(STRIP "${arrow_thrift_version}" arrow_thrift_version)
+    if(DEFINED ENV{ARROW_THRIFT_MIRROR_URL})
+      set(ENV{ARROW_THRIFT_URL}
+        "$ENV{ARROW_THRIFT_MIRROR_URL}/thrift/${arrow_thrift_version}/thrift-${arrow_thrift_version}.tar.gz")
+    elseif(DEFINED ENV{CPM_SOURCE_CACHE} AND NOT "$ENV{CPM_SOURCE_CACHE}" STREQUAL ""
+           AND arrow_thrift_version MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
+      file(STRINGS "${PROJECT_SOURCE_DIR}/thirdparty/versions.txt" arrow_thrift_sha256
+        REGEX "^ARROW_THRIFT_BUILD_SHA256_CHECKSUM=")
+      string(REPLACE "ARROW_THRIFT_BUILD_SHA256_CHECKSUM=" "" arrow_thrift_sha256 "${arrow_thrift_sha256}")
+      string(STRIP "${arrow_thrift_sha256}" arrow_thrift_sha256)
+      string(TOLOWER "${arrow_thrift_sha256}" arrow_thrift_sha256)
+      string(LENGTH "${arrow_thrift_sha256}" arrow_thrift_sha256_len)
+      if(arrow_thrift_sha256_len EQUAL 64 AND arrow_thrift_sha256 MATCHES "^[0-9a-f]+$")
+        set(arrow_thrift_cache_dir "$ENV{CPM_SOURCE_CACHE}/arrow-thirdparty")
+        set(arrow_thrift_cache_file "${arrow_thrift_cache_dir}/thrift-${arrow_thrift_version}.tar.gz")
+        set(arrow_thrift_cached FALSE)
+        if(EXISTS "${arrow_thrift_cache_file}")
+          file(SHA256 "${arrow_thrift_cache_file}" arrow_thrift_actual_sha256)
+          if(arrow_thrift_actual_sha256 STREQUAL arrow_thrift_sha256)
+            set(arrow_thrift_cached TRUE)
+          else()
+            message(WARNING "Cached Apache Thrift ${arrow_thrift_version} SHA-256 mismatch; re-downloading")
+            file(REMOVE "${arrow_thrift_cache_file}")
+          endif()
+        endif()
+        if(NOT arrow_thrift_cached)
+          file(MAKE_DIRECTORY "${arrow_thrift_cache_dir}")
+          set(arrow_thrift_tmp "${arrow_thrift_cache_file}.tmp")
+          set(arrow_thrift_urls
+            "https://dlcdn.apache.org/thrift/${arrow_thrift_version}/thrift-${arrow_thrift_version}.tar.gz"
+            "https://www.apache.org/dyn/closer.lua/thrift/${arrow_thrift_version}/thrift-${arrow_thrift_version}.tar.gz?action=download"
+            "https://archive.apache.org/dist/thrift/${arrow_thrift_version}/thrift-${arrow_thrift_version}.tar.gz")
+          foreach(arrow_thrift_attempt RANGE 1 3)
+            foreach(arrow_thrift_url IN LISTS arrow_thrift_urls)
+              file(REMOVE "${arrow_thrift_tmp}")
+              message(STATUS "Downloading Apache Thrift ${arrow_thrift_version} (attempt ${arrow_thrift_attempt}/3): ${arrow_thrift_url}")
+              file(DOWNLOAD "${arrow_thrift_url}" "${arrow_thrift_tmp}"
+                TIMEOUT 120
+                TLS_VERIFY ON
+                STATUS arrow_thrift_status)
+              list(GET arrow_thrift_status 0 arrow_thrift_code)
+              if(arrow_thrift_code EQUAL 0 AND EXISTS "${arrow_thrift_tmp}")
+                file(SHA256 "${arrow_thrift_tmp}" arrow_thrift_actual_sha256)
+                if(arrow_thrift_actual_sha256 STREQUAL arrow_thrift_sha256)
+                  file(RENAME "${arrow_thrift_tmp}" "${arrow_thrift_cache_file}")
+                  set(arrow_thrift_cached TRUE)
+                  break()
+                endif()
+                message(WARNING "Apache Thrift download from ${arrow_thrift_url} failed SHA-256 verification")
+              else()
+                list(GET arrow_thrift_status 1 arrow_thrift_msg)
+                message(WARNING "Apache Thrift download failed from ${arrow_thrift_url}: ${arrow_thrift_msg}")
+              endif()
+            endforeach()
+            if(arrow_thrift_cached)
+              break()
+            endif()
+            if(arrow_thrift_attempt LESS 3)
+              execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 10)
+            endif()
+          endforeach()
+          file(REMOVE "${arrow_thrift_tmp}")
+        endif()
+        if(arrow_thrift_cached)
+          message(STATUS "Using cached Apache Thrift ${arrow_thrift_version}: ${arrow_thrift_cache_file}")
+          set(ENV{ARROW_THRIFT_URL} "${arrow_thrift_cache_file}")
+        endif()
+      endif()
+    endif()
   endif()
   return()
 endif()
