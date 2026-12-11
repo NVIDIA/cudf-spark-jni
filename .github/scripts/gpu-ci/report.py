@@ -36,6 +36,7 @@ def main():
         ("Exit code (124 = workload deadline)", exit_code),
         ("Source", os.environ.get("SOURCE_SHA") or os.environ.get("GITHUB_SHA")),
         ("CUDA family", os.environ.get("CLASSIFIER")),
+        ("Architecture", os.environ.get("JNI_ARCH")),
         ("Published image", os.environ.get("IMAGE_REFERENCE") or
          ("local recipe build" if os.environ.get("IMAGE_ID") else "unavailable")),
         ("Local image ID", os.environ.get("IMAGE_ID")),
