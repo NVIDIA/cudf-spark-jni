@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -30,6 +30,7 @@ import java.util.HashSet;
 import java.util.UUID;
 
 public class StringUtilsTest {
+  // Dummy test-only comment to validate post-merge ARM64 GPU CI and cache restore (#5663/#5664).
 
   @Test
   void testUuidInvalidInput() {
