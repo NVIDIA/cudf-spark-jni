@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "cuda_memcpy.hpp"
 #include "map_utils.hpp"
 #include "nvtx_ranges.hpp"
 
@@ -38,6 +39,7 @@
 #include <rmm/resource_ref.hpp>
 
 #include <cub/device/device_reduce.cuh>
+#include <cuda/buffer>
 #include <cuda/cmath>
 #include <cuda/stream>
 #include <thrust/iterator/counting_iterator.h>
@@ -224,10 +226,15 @@ phase1_state_summary run_phase1_state(cudf::column_view const& input,
   // Bundled D→H pull — two async copies, one stream sync.
   std::uint8_t max_state{};
   std::uint8_t min_state{};
-  CUDF_CUDA_TRY(cudaMemcpyAsync(
-    &max_state, max_state_d.data(), sizeof(std::uint8_t), cudaMemcpyDefault, stream.get()));
-  CUDF_CUDA_TRY(cudaMemcpyAsync(
-    &min_state, min_state_d.data(), sizeof(std::uint8_t), cudaMemcpyDefault, stream.get()));
+  try {
+    CUDF_CUDA_TRY(memcpy_async(&max_state, max_state_d.data(), sizeof(std::uint8_t), stream));
+    CUDF_CUDA_TRY(memcpy_async(&min_state, min_state_d.data(), sizeof(std::uint8_t), stream));
+  } catch (...) {
+    // On failure an earlier copy may still be queued; it must complete before
+    // the stack locals go out of scope, or it writes to freed memory.
+    static_cast<void>(cudaStreamSynchronize(stream.get()));
+    throw;
+  }
   stream.sync();
 
   return phase1_state_summary{std::move(row_state), std::move(row_size), max_state, min_state};
@@ -283,7 +290,7 @@ std::unique_ptr<cudf::column> map_from_entries(cudf::column_view const& input,
   auto const lists_cv = cudf::lists_column_view(input);
   auto const structs  = lists_cv.child();
 
-  rmm::device_uvector<cudf::size_type> out_offsets(num_rows + 1, stream, mr);
+  cuda::device_buffer<cudf::size_type> out_offsets(stream, mr, num_rows + 1, cuda::no_init);
   CUDF_CUDA_TRY(cudaMemsetAsync(out_offsets.data(), 0, sizeof(cudf::size_type), stream.get()));
   thrust::inclusive_scan(rmm::exec_policy_nosync(stream, temp_mr),
                          p1.row_size.begin(),
@@ -291,11 +298,8 @@ std::unique_ptr<cudf::column> map_from_entries(cudf::column_view const& input,
                          out_offsets.begin() + 1);
 
   cudf::size_type total_entries{};
-  CUDF_CUDA_TRY(cudaMemcpyAsync(&total_entries,
-                                out_offsets.data() + num_rows,
-                                sizeof(cudf::size_type),
-                                cudaMemcpyDefault,
-                                stream.get()));
+  CUDF_CUDA_TRY(
+    memcpy_async(&total_entries, out_offsets.data() + num_rows, sizeof(cudf::size_type), stream));
   stream.sync();
 
   // ── Phase 2: clean output construction (no dirty intermediate result) ─────
@@ -342,7 +346,7 @@ std::unique_ptr<cudf::column> map_from_entries(cudf::column_view const& input,
   auto offsets_col =
     std::make_unique<cudf::column>(cudf::data_type{cudf::type_id::INT32},
                                    num_rows + 1,
-                                   out_offsets.release(),
+                                   std::move(out_offsets),
                                    cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED),
                                    0);
 

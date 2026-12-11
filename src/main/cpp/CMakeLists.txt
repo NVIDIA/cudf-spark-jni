@@ -447,6 +447,7 @@ add_library(
   src/cast_string_to_datetime.cu
   src/cast_string_to_float.cu
   src/charset_decode.cu
+  src/cuda_memcpy.cu
   src/datetime_rebase.cu
   src/datetime_truncate.cu
   src/format_float.cu

@@ -15,6 +15,7 @@
  */
 
 #include "bloom_filter.hpp"
+#include "cuda_memcpy.hpp"
 #include "hash/murmur_hash.cuh"
 #include "nvtx_ranges.hpp"
 
@@ -34,8 +35,10 @@
 #include <rmm/exec_policy.hpp>
 
 #include <cuda/atomic>
+#include <cuda/buffer>
 #include <cuda/cmath>
 #include <cuda/functional>
+#include <cuda/std/execution>
 #include <cuda/std/utility>
 #include <cuda/stream>
 #include <thrust/logical.h>
@@ -161,15 +164,19 @@ void pack_bloom_filter_header(cudf::device_span<uint8_t> buf,
     bloom_filter_header_v1 raw = {byte_swap_int32(header.version),
                                   byte_swap_int32(header.num_hashes),
                                   byte_swap_int32(header.num_longs)};
-    CUDF_CUDA_TRY(cudaMemcpyAsync(
-      buf.data(), &raw, bloom_filter_header_v1_size_bytes, cudaMemcpyDefault, stream.get()));
+    CUDF_CUDA_TRY(memcpy_async(buf.data(), &raw, bloom_filter_header_v1_size_bytes, stream));
+    // The batch API defers reading `raw`; the sync guarantees that deferred read completes
+    // before `raw` is destroyed at scope exit.
+    stream.sync();
   } else {
     bloom_filter_header_v2 raw = {byte_swap_int32(header.version),
                                   byte_swap_int32(header.num_hashes),
                                   byte_swap_int32(seed),
                                   byte_swap_int32(header.num_longs)};
-    CUDF_CUDA_TRY(cudaMemcpyAsync(
-      buf.data(), &raw, bloom_filter_header_v2_size_bytes, cudaMemcpyDefault, stream.get()));
+    CUDF_CUDA_TRY(memcpy_async(buf.data(), &raw, bloom_filter_header_v2_size_bytes, stream));
+    // The batch API defers reading `raw`; the sync guarantees that deferred read completes
+    // before `raw` is destroyed at scope exit.
+    stream.sync();
   }
 }
 
@@ -199,8 +206,7 @@ unpack_bloom_filter(cudf::device_span<uint8_t const> bloom_filter, cuda::stream_
 
   // TODO (future): Consider using pinned host memory for cudaMemcpyAsync.
   // Refer to https://github.com/NVIDIA/cudf-spark-jni/issues/4407.
-  CUDF_CUDA_TRY(
-    cudaMemcpyAsync(raw_ints, bloom_filter.data(), read_size, cudaMemcpyDefault, stream.get()));
+  CUDF_CUDA_TRY(memcpy_async(raw_ints, bloom_filter.data(), read_size, stream));
   stream.sync();
 
   int const version = byte_swap_int32(raw_ints[0]);
@@ -312,7 +318,15 @@ std::unique_ptr<cudf::list_scalar> bloom_filter_create(int version,
   auto [bloom_filter_size, buf_size] = get_bloom_filter_stride(version, bloom_filter_longs);
   auto const hdr_size                = bloom_filter_header_size_for_version(version);
 
-  rmm::device_buffer buf{static_cast<size_t>(buf_size), stream, mr};
+  // The header is read as int32_t words and the payload as 32-bit bitmask words, including
+  // atomic updates in gpu_bloom_filter_put. The 12/16-byte headers preserve word alignment;
+  // a uint8_t buffer's default byte alignment would not suffice.
+  cuda::device_buffer<uint8_t> buf{
+    stream,
+    mr,
+    static_cast<size_t>(buf_size),
+    cuda::no_init,
+    cuda::std::execution::prop{cuda::allocation_alignment, alignof(int32_t)}};
 
   bloom_filter_header header{version, num_hashes, bloom_filter_longs};
   pack_bloom_filter_header({static_cast<uint8_t*>(buf.data()), static_cast<size_t>(buf_size)},
@@ -423,7 +437,14 @@ std::unique_ptr<cudf::list_scalar> bloom_filter_merge(cudf::column_view const& b
         {raw_hdr[0], raw_hdr[1], raw_hdr[2], raw_hdr[3]}, header_field_count, *dv, buf_size}),
     "Mismatch of bloom filter parameters");
 
-  rmm::device_buffer buf{static_cast<size_t>(buf_size), stream, mr};
+  // Header comparisons and payload stores use 32-bit words. Both header sizes (12/16 bytes)
+  // preserve word alignment, so align the byte buffer for those accesses.
+  cuda::device_buffer<uint8_t> buf{
+    stream,
+    mr,
+    static_cast<size_t>(buf_size),
+    cuda::no_init,
+    cuda::std::execution::prop{cuda::allocation_alignment, alignof(int32_t)}};
   pack_bloom_filter_header(
     {static_cast<uint8_t*>(buf.data()), static_cast<size_t>(buf_size)}, header, stream, seed);
 

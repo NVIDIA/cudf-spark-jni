@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "cuda_memcpy.hpp"
 #include "nvtx_ranges.hpp"
 #include "shuffle_split.hpp"
 #include "shuffle_split_detail.hpp"
@@ -890,8 +891,13 @@ shuffle_split_output shuffle_split(cudf::table_view const& input,
                         stream);
 
   // HtoD indices and source buf info to device
-  CUDF_CUDA_TRY(cudaMemcpyAsync(
-    d_indices, h_indices, indices_size + src_buf_info_size, cudaMemcpyDefault, stream.get()));
+  CUDF_CUDA_TRY(
+    spark_rapids_jni::memcpy_async(d_indices, h_indices, indices_size + src_buf_info_size, stream));
+  // Sync immediately: the batch API defers reading the host source until stream execution, and
+  // the code below can throw; unwinding would free `h_indices_and_source_info` while the
+  // deferred read is still pending. An immediate sync keeps the buffer alive only as long as
+  // the driver can still read it.
+  stream.sync();
 
   // packed block of memory 2. partition buffer sizes, dst_buf_info structs and per-partition
   // has-validity buffer
@@ -1080,11 +1086,11 @@ shuffle_split_output shuffle_split(cudf::table_view const& input,
                          d_partition_offsets.begin());
 
   size_t dst_buf_total_size;
-  cudaMemcpyAsync(&dst_buf_total_size,
-                  d_partition_offsets.begin() + num_partitions,
-                  sizeof(size_t),
-                  cudaMemcpyDefault,
-                  stream.get());
+  CUDF_CUDA_TRY(memcpy_async(
+    &dst_buf_total_size, d_partition_offsets.begin() + num_partitions, sizeof(size_t), stream));
+  // Sync immediately: the D2H destination write is deferred to stream execution, and the thrust
+  // work below can throw; unwinding past it would leave the write targeting a dead stack slot.
+  stream.sync();
 
   // generate destination offsets for each of the source copies, by partition, by section.
   auto buf_sizes = spark_rapids_jni::util::make_counting_transform_iterator(
@@ -1138,7 +1144,6 @@ shuffle_split_output shuffle_split(cudf::table_view const& input,
     });
 
   // allocate output buffer
-  stream.sync();  // for dst_buf_total_size from above
   rmm::device_buffer dst_buf(dst_buf_total_size, stream, mr);
 
   // pack per-partition data. one thread per (flattened) column.

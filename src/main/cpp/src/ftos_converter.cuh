@@ -1173,8 +1173,27 @@ __device__ inline int special_str_size_json(bool const sign,
   return special_str_size(sign, exponent, mantissa) + quotes;
 }
 
+// The minimum subnormal (bits 0x0000000000000001) renders `4.9E-324` on every supported JDK
+// (JDK 11 and JDK 25 both emit it), but the shared Ryu shortest-repr path emits `5E-324`, which
+// `to_chars` pads to `5.0E-324`. Spell the legacy digits out. Other subnormal render divergences
+// from the legacy digit generator are JVM-dependent and are NOT covered here; the full render
+// engine that replaces this path handles them.
+__device__ inline bool is_min_subnormal_double(double f)
+{
+  return (double_to_bits(f) & 0x7FFF'FFFF'FFFF'FFFFull) == 1ull;
+}
+
 __device__ inline int d2s_buffered_n_json(double f, char* result)
 {
+  bool const negative = f < 0;
+  if (is_min_subnormal_double(f)) {
+    if (result != nullptr) {
+      auto const digits = negative ? "-4.9E-324" : "4.9E-324";
+      auto const length = negative ? 9 : 8;
+      memcpy(result, digits, length);
+    }
+    return negative ? 9 : 8;
+  }
   bool sign = false, special = false;
   floating_decimal_64 v = d2d(f, sign, special);
   if (special) { return copy_special_str_json(result, sign, v.exponent, v.mantissa); }
@@ -1191,6 +1210,7 @@ __device__ inline int f2s_buffered_n_json(float f, char* result)
 
 __device__ inline int compute_d2s_size_json(double value)
 {
+  if (is_min_subnormal_double(value)) { return value < 0 ? 9 : 8; }
   bool sign = false, special = false;
   floating_decimal_64 v = d2d(value, sign, special);
   if (special) { return special_str_size_json(sign, v.exponent, v.mantissa); }
