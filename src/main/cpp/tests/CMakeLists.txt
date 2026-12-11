@@ -108,14 +108,19 @@ if(BUILD_NATIVE_LIB)
 endif()
 
 if(NOT TARGET spark_rapids_jni)
-  ConfigureTest(EXCEPTION_WITH_ROW_INDEX
-      exception_with_row_index.cpp)
+  if(TARGET cudf_spark::cudf_spark_lib)
+    ConfigureTest(CUDA_MEMCPY
+        cuda_memcpy_test.cu)
 
-  ConfigureTest(MULTIPLY
-      multiply.cpp)
+    ConfigureTest(EXCEPTION_WITH_ROW_INDEX
+        exception_with_row_index.cpp)
 
-  ConfigureTest(UTILITIES
-      utilities.cpp)
+    ConfigureTest(MULTIPLY
+        multiply.cpp)
+
+    ConfigureTest(UTILITIES
+        utilities.cpp)
+  endif()
 
   return()
 endif()

@@ -164,14 +164,14 @@ if(BUILD_JNI)
 endif()
 
 # cudf. GoogleTest is only needed by the JNI's own gtest binaries, so keep it under BUILD_TESTS.
-if(BUILD_TESTS)
+if(BUILD_TESTS AND (BUILD_JNI OR BUILD_NATIVE_LIB))
   include(${rapids-cmake-dir}/cpm/gtest.cmake)
   rapids_cpm_gtest(BUILD_STATIC)
 endif()
 
 # Benchmarks link cudf::cudftestutil (cudf's "testing" component; the headers they use are
 # gtest-free), so request that component when either tests or benchmarks are built.
-if(BUILD_TESTS OR BUILD_BENCHMARKS)
+if((BUILD_TESTS AND (BUILD_JNI OR BUILD_NATIVE_LIB)) OR (BUILD_BENCHMARKS AND BUILD_JNI))
   rapids_find_package(cudf REQUIRED COMPONENTS testing)
 else()
   rapids_find_package(cudf REQUIRED)
@@ -217,6 +217,7 @@ endif()
 if(BUILD_JNI OR BUILD_NATIVE_LIB)
   add_library(
     cudf_spark_lib_objs OBJECT
+    src/cuda_memcpy.cu
     src/decimal_utils.cu
     src/exception_with_row_index_utilities.cu
     src/multiply.cu
@@ -447,7 +448,6 @@ add_library(
   src/cast_string_to_datetime.cu
   src/cast_string_to_float.cu
   src/charset_decode.cu
-  src/cuda_memcpy.cu
   src/datetime_rebase.cu
   src/datetime_truncate.cu
   src/format_float.cu
@@ -639,7 +639,7 @@ endif() # BUILD_JNI
 # ##################################################################################################
 # * add tests -------------------------------------------------------------------------------------
 
-if(SPARK_RAPIDS_JNI_BUILD_TESTS)
+if(SPARK_RAPIDS_JNI_BUILD_TESTS AND (BUILD_JNI OR BUILD_NATIVE_LIB))
   # include CTest module -- automatically calls enable_testing()
   include(CTest)
   add_subdirectory(tests)

@@ -41,7 +41,12 @@ cmake --install target/native-lib-build
 | `BUILD_JNI` | `ON` | Build JNI shared libraries (`spark_rapids_jni`, `nvmljni`, `profilerjni`, etc.). Set to `OFF` for pure C++ builds without JNI/`libcudfjni`/`libarrow`. |
 | `BUILD_NATIVE_LIB` | `ON` | Build and export the standalone `cudf_spark_lib` C++ library and headers. |
 | `CUDF_SPARK_LIB_BUILD_SHARED` | `AUTO` | Library type for `cudf_spark_lib`: `AUTO` (matches `BUILD_SHARED_LIBS` if set, otherwise matches whether `cudf::cudf` is shared or static), `ON` (`SHARED`), or `OFF` (`STATIC`). |
-| `BUILD_TESTS` | `OFF` | Build GoogleTest suites (`CUDF_SPARK_LIB`, `MULTIPLY`, `EXCEPTION_WITH_ROW_INDEX`, `UTILITIES` when `BUILD_JNI=OFF`; full suite when `BUILD_JNI=ON`). |
+| `BUILD_TESTS` | `OFF` | Build GoogleTest suites (`CUDF_SPARK_LIB`, `CUDA_MEMCPY`, `EXCEPTION_WITH_ROW_INDEX`, `MULTIPLY`, and `UTILITIES` when `BUILD_JNI=OFF` and `BUILD_NATIVE_LIB=ON`; full suite when `BUILD_JNI=ON`). |
+
+### Known Limitations When Building with `BUILD_JNI=OFF`
+
+- **Direct CMake build only (not Maven or `build/buildcpp.sh`)**: The top-level Maven build (`mvn ...`, `build/build-in-docker`) and `build/buildcpp.sh` always build JNI artifacts (`libcudfjni.a`, `libcudf.so`) and run the Java JUnit test suite (`src/test/java`), which requires JNI (`BUILD_JNI=ON`). Standalone JNI-free builds must invoke `cmake` directly on `src/main/cpp` as shown above.
+- **Partial C++ test coverage when `BUILD_JNI=OFF`**: Most existing GoogleTest targets in `src/main/cpp/tests/` still link against `spark_rapids_jni`—either because their kernel `.cu` implementations have not yet been moved into `cudf_spark_lib_objs` (tracked in [#5596](https://github.com/NVIDIA/cudf-spark-jni/issues/5596)) or because they exercise JNI-coupled components (such as `PageableMemoryPool`, `HostTable`, or `GpuTimeZoneDB`). When configuring with `-DBUILD_JNI=OFF -DBUILD_TESTS=ON`, CMake builds and registers only the JNI-free native test subset (`CUDF_SPARK_LIB`, `CUDA_MEMCPY`, `EXCEPTION_WITH_ROW_INDEX`, `MULTIPLY`, and `UTILITIES`) and skips `spark_rapids_jni`-dependent tests, NVBench benchmarks, fault injection, and profiler targets.
 
 ## Consuming in an External CMake Project
 
