@@ -33,6 +33,7 @@ on:
 permissions:
   contents: read
   actions: read
+  id-token: write
   pull-requests: read
 
 jobs:
@@ -186,25 +187,24 @@ jobs:
           restore-keys: |
             jni-maven-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pom.xml') }}-
             jni-maven-${{ runner.os }}-${{ runner.arch }}-
-      - name: Select native cache keys
+      - name: Select CPM cache keys
         id: native-keys
         env:
           FAMILY: ${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.release-line }}-${{ env.CLASSIFIER }}-${{ steps.image.outputs.recipe }}
         run: |
           cudf=$(git rev-parse HEAD:thirdparty/cudf)
-          baseline="jni-native-v3-$FAMILY-baseline"
+          baseline="jni-cpm-v1-$FAMILY-baseline"
           {
+            echo "cudf=$cudf"
             if [[ "$JNI_MODE" == cache ]]; then
               echo "primary=$baseline-$cudf"
-              # Only the main-scoped warmer may seed from a pre-migration cache.
-              echo "legacy=jni-native-v2-$FAMILY-"
             else
-              echo "primary=jni-native-v3-$FAMILY-pr-$cudf"
+              echo "primary=jni-cpm-v1-$FAMILY-pr-$cudf"
               echo "baseline-pin=$baseline-$cudf-"
             fi
             echo "baseline=$baseline-"
           } >> "$GITHUB_OUTPUT"
-      - name: Restore native compilation and dependency sources
+      - name: Restore CPM dependency sources
         id: native-cache
         uses: actions/cache/restore@v6.1.0
         continue-on-error: true
@@ -212,20 +212,29 @@ jobs:
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: '2'
         with:
-          path: |
-            ${{ runner.temp }}/jni-home/.ccache
-            ${{ runner.temp }}/jni-home/.cache/cpm
+          path: ${{ runner.temp }}/jni-home/.cache/cpm
           key: ${{ steps.native-keys.outputs.primary }}-${{ inputs.source-sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ${{ steps.native-keys.outputs.primary }}-
             ${{ steps.native-keys.outputs.baseline-pin }}
             ${{ steps.native-keys.outputs.baseline }}
-            ${{ steps.native-keys.outputs.legacy }}
+      - name: Configure AWS credentials for sccache
+        id: aws-creds
+        uses: aws-actions/configure-aws-credentials@517a711dbcd0e402f90c77e7e2f81e849156e31d # v6.2.2
+        continue-on-error: true
+        timeout-minutes: 3
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN || 'arn:aws:iam::279114543810:role/gha-oidc-NVIDIA' }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-2' }}
+          role-duration-seconds: 43200
       - name: Run JNI workload
         id: tests
         env:
           JNI_IMAGE: ${{ steps.toolchain.outputs.image }}
-          CCACHE_STATSLOG: ${{ env.JNI_MODE == 'test' && format('/home/ci/pr-native-{0}-{1}.log', github.run_id, github.run_attempt) || '' }}
+          SCCACHE_BUCKET: ${{ vars.SCCACHE_BUCKET || 'rapids-sccache-east' }}
+          SCCACHE_REGION: ${{ vars.AWS_REGION || 'us-east-2' }}
+          SCCACHE_S3_KEY_PREFIX: cudf-spark-jni
+          SCCACHE_S3_PREPROCESSOR_CACHE_KEY_PREFIX: cudf-spark-jni/preprocessor
           # Read-only job token, scoped to this guarded worker step, never a PAT.
           GITHUB_DOWNLOAD_TOKEN: ${{ github.token }}
         run: bash .github/scripts/gpu-ci/run.sh
@@ -269,46 +278,15 @@ jobs:
         with:
           path: ${{ runner.temp }}/jni-home/.m2/repository
           key: ${{ steps.maven-cache.outputs.cache-primary-key }}
-      - name: Check for new PR native work
-        id: pr-progress
-        shell: bash
-        if: >-
-          !cancelled() && env.JNI_MODE == 'test' && steps.tests.outputs.publish-safe == 'true' &&
-          steps.native-cache.outputs.cache-primary-key != '' && steps.native-cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        timeout-minutes: 1
-        run: |
-          log="$RUNNER_TEMP/jni-home/pr-native-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.log"
-          if [[ ! -s "$log" ]]; then
-            echo 'Skipping PR native cache: no compiler events were recorded.'
-            exit 0
-          fi
-          # ccache writes one record per compiler invocation. Ignore CMake probes,
-          # hits, and compiler failures even when other objects exist in the build tree.
-          if awk '
-            /^# / {
-              native = /(^# |\/)(thirdparty\/cudf\/(cpp|java\/src\/main\/native)|src\/main\/cpp|\.cache\/cpm)\// && !/\/CMakeFiles\//
-              miss = wrote = 0
-            }
-            $0 == "cache_miss" { miss = 1 }
-            $0 == "local_storage_write" { wrote = 1 }
-            native && miss && wrote { found = 1; exit }
-            END { exit !found }
-          ' "$log"; then
-            echo 'save=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'Skipping PR native cache: no new native compilation was cached.'
-          fi
-      - name: Save native compilation and dependency sources
+      - name: Save CPM dependency sources
         if: >-
           !cancelled() && steps.tests.outputs.publish-safe == 'true' &&
           steps.native-cache.outputs.cache-primary-key != '' && steps.native-cache.outputs.cache-hit != 'true' &&
-          ((env.JNI_MODE == 'cache' && steps.tests.outcome == 'success') || steps.pr-progress.outputs.save == 'true')
+          ((env.JNI_MODE == 'cache' && steps.tests.outcome == 'success') ||
+           (env.JNI_MODE == 'test' && !contains(steps.native-cache.outputs.cache-matched-key, steps.native-keys.outputs.cudf)))
         uses: actions/cache/save@v6.1.0
         continue-on-error: true
         timeout-minutes: 5
         with:
-          path: |
-            ${{ runner.temp }}/jni-home/.ccache
-            ${{ runner.temp }}/jni-home/.cache/cpm
+          path: ${{ runner.temp }}/jni-home/.cache/cpm
           key: ${{ steps.native-cache.outputs.cache-primary-key }}

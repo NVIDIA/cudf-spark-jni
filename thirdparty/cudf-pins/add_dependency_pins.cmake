@@ -35,3 +35,6 @@ function(add_override_if_requested)
   endif()
 endfunction()
 add_override_if_requested()
+
+# Don't use sccache-dist for CMake's compiler tests
+set(ENV{SCCACHE_NO_DIST_COMPILE} "1")

@@ -42,7 +42,7 @@ def main():
         ("Local image ID", os.environ.get("IMAGE_ID")),
         ("Recipe", os.environ.get("IMAGE_RECIPE")),
         ("Maven cache restored", os.environ.get("MAVEN_CACHE_KEY") or "none; see restore step"),
-        ("Native cache restored", os.environ.get("NATIVE_CACHE_KEY") or "none; see restore step"),
+        ("CPM cache restored", os.environ.get("NATIVE_CACHE_KEY") or "none; see restore step"),
     ]
     title = "JNI cache preparation" if mode == "cache" else "JNI GPU CI diagnostics"
     report = [f"## {title}", "", "| Item | Result |", "| --- | --- |"]
@@ -81,7 +81,13 @@ def main():
         sections.append(("Workload log tail (last 80 lines)", tail("target/gha-premerge.log")))
         sections.append(("Container cleanup (best-effort; an auto-removed container may be absent)",
                          tail("target/gha-cleanup.log", 10)))
-    sections.append(("ccache statistics", tail("target/gha-ccache.log", 40)))
+        if Path("target/gha-sccache-server.log").is_file():
+            sections.append(("sccache server log tail (last 40 lines)",
+                             tail("target/gha-sccache-server.log", 40)))
+    if Path("target/gha-sccache.log").is_file():
+        sections.append(("sccache statistics", tail("target/gha-sccache.log", 60)))
+    else:
+        sections.append(("ccache statistics", tail("target/gha-ccache.log", 40)))
     report += ["", "Excerpts are bounded; full test, fuzz, CMake and JVM logs are in the artifact."]
     for name, text in sections:
         report += ["", f"### {name}", "", f"<pre>{html.escape(text)}</pre>"]

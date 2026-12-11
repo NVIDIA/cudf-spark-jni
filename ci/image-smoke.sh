@@ -40,6 +40,8 @@ gcc --version
 g++ --version
 cmake --version
 ccache --version
+sccache --version
+jq --version
 ninja --version
 mvn --version
 java -version
