@@ -33,6 +33,8 @@ import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.slf4j.Logger;
@@ -116,6 +118,65 @@ public class KudoSerializerTest extends CudfTestBase {
       if (allocated[0] != null && allocated[0].getRefCount() > 0) {
         allocated[0].close();
       }
+    }
+  }
+
+  @Test
+  public void testToTableStaticDrainsStreamOnException() {
+    ColumnViewInfo colInfo = new ColumnViewInfo(
+        DType.INT32,
+        new ColumnOffsetInfo(ColumnOffsetInfo.INVALID_OFFSET, 0,
+            ColumnOffsetInfo.INVALID_OFFSET, 0, 0, Integer.BYTES),
+        0, 1);
+    AtomicInteger syncCalls = new AtomicInteger();
+    AtomicBoolean hostBufOpenDuringSync = new AtomicBoolean();
+    try (HostMemoryBuffer hostBuf = HostMemoryBuffer.allocate(64)) {
+      hostBuf.setInt(0, 42);
+      Runnable spySync = () -> {
+        hostBufOpenDuringSync.set(hostBuf.getRefCount() > 0);
+        syncCalls.incrementAndGet();
+        Cuda.DEFAULT_STREAM.sync();
+      };
+      RuntimeException thrown = assertThrows(RuntimeException.class,
+          () -> KudoHostMergeResult.toTableStatic(
+              hostBuf, null, new ColumnViewInfo[]{colInfo}, spySync));
+      assertInstanceOf(NullPointerException.class, thrown.getCause());
+      assertEquals(1, syncCalls.get());
+      assertTrue(hostBufOpenDuringSync.get());
+    }
+  }
+
+  @Test
+  public void testToTableStaticDrainsStreamOnError() {
+    Schema.Builder schemaBuilder = Schema.builder();
+    schemaBuilder.addColumn(DType.INT32, "a");
+    Schema schema = schemaBuilder.build();
+    AssertionError expected = new AssertionError("simulated error after async H2D");
+    ColumnViewInfo throwingInfo = new ColumnViewInfo(
+        DType.INT32,
+        new ColumnOffsetInfo(ColumnOffsetInfo.INVALID_OFFSET, 0,
+            ColumnOffsetInfo.INVALID_OFFSET, 0, 0, Integer.BYTES),
+        0, 1) {
+      @Override
+      ColumnView buildColumnView(DeviceMemoryBuffer buffer, ColumnView[] childrenView) {
+        throw expected;
+      }
+    };
+    AtomicInteger syncCalls = new AtomicInteger();
+    AtomicBoolean hostBufOpenDuringSync = new AtomicBoolean();
+    try (HostMemoryBuffer hostBuf = HostMemoryBuffer.allocate(64)) {
+      hostBuf.setInt(0, 42);
+      Runnable spySync = () -> {
+        hostBufOpenDuringSync.set(hostBuf.getRefCount() > 0);
+        syncCalls.incrementAndGet();
+        Cuda.DEFAULT_STREAM.sync();
+      };
+      AssertionError thrown = assertThrows(AssertionError.class,
+          () -> KudoHostMergeResult.toTableStatic(
+              hostBuf, schema, new ColumnViewInfo[]{throwingInfo}, spySync));
+      assertSame(expected, thrown);
+      assertEquals(1, syncCalls.get());
+      assertTrue(hostBufOpenDuringSync.get());
     }
   }
 

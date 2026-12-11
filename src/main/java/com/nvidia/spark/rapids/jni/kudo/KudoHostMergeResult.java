@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024-2025, NVIDIA CORPORATION.
+ * Copyright (c) 2024-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -85,18 +85,38 @@ public class KudoHostMergeResult implements AutoCloseable {
    */
   public static Table toTableStatic(HostMemoryBuffer hostBuf,
       Schema schema, ColumnViewInfo[] columnInfoList) {
+    return toTableStatic(hostBuf, schema, columnInfoList, Cuda.DEFAULT_STREAM::sync);
+  }
+
+  static Table toTableStatic(HostMemoryBuffer hostBuf,
+      Schema schema, ColumnViewInfo[] columnInfoList, Runnable syncStream) {
     try (DeviceMemoryBuffer deviceMemBuf = DeviceMemoryBuffer.allocate(hostBuf.getLength())) {
-      if (hostBuf.getLength() > 0) {
-        deviceMemBuf.copyFromHostBufferAsync(hostBuf, Cuda.DEFAULT_STREAM);
-      }
+      boolean submitted = false;
+      boolean synced = false;
+      try {
+        if (hostBuf.getLength() > 0) {
+          submitted = true;
+          deviceMemBuf.copyFromHostBufferAsync(hostBuf, Cuda.DEFAULT_STREAM);
+        }
 
-      try (TableBuilder builder = new TableBuilder(columnInfoList, deviceMemBuf)) {
-        Table t = Visitors.visitSchema(schema, builder);
+        try (TableBuilder builder = new TableBuilder(columnInfoList, deviceMemBuf)) {
+          Table t = Visitors.visitSchema(schema, builder);
 
-        Cuda.DEFAULT_STREAM.sync();
-        return t;
-      } catch (Exception e) {
-        throw new RuntimeException(e);
+          syncStream.run();
+          synced = true;
+          return t;
+        } catch (Exception e) {
+          throw new RuntimeException(e);
+        }
+      } finally {
+        if (submitted && !synced) {
+          // Drain the deferred H2D copy before closing deviceMemBuf or returning so
+          // the caller can safely close or reuse hostBuf; never mask the primary throw.
+          try {
+            syncStream.run();
+          } catch (Throwable ignored) {
+          }
+        }
       }
     }
   }

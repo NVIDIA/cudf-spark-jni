@@ -16,6 +16,7 @@
 
 #include "cuda_memcpy.hpp"
 
+#include <cudf/logger.hpp>
 #include <cudf/utilities/default_stream.hpp>
 
 #include <algorithm>
@@ -97,7 +98,12 @@ cudaError_t memcpy_batch_async(void* const* dsts,
       // A failed batch submission can leave earlier copies of this batch pending while
       // the caller unwinds and frees the buffers; drain so no deferred access lands on
       // freed memory. (Vendoring delta: cudf upstream returns the status without this drain.)
-      static_cast<void>(cudaStreamSynchronize(stream.get()));
+      if (auto const sync_status = cudaStreamSynchronize(stream.get());
+          sync_status != cudaSuccess) {
+        static_cast<void>(cudaGetLastError());
+        CUDF_LOG_ERROR("Failed to wait for copies after a copy error: %s",
+                       cudaGetErrorString(sync_status));
+      }
     }
     return status;
   }
@@ -108,7 +114,12 @@ cudaError_t memcpy_batch_async(void* const* dsts,
     if (status != cudaSuccess) {
       // Earlier copies of this loop are still pending; drain so they cannot
       // write into buffers the caller frees while unwinding.
-      static_cast<void>(cudaStreamSynchronize(stream.get()));
+      if (auto const sync_status = cudaStreamSynchronize(stream.get());
+          sync_status != cudaSuccess) {
+        static_cast<void>(cudaGetLastError());
+        CUDF_LOG_ERROR("Failed to wait for copies after a copy error: %s",
+                       cudaGetErrorString(sync_status));
+      }
       return status;
     }
   }

@@ -14,10 +14,11 @@
  * limitations under the License.
  */
 
-// Tests for the vendored `spark_rapids_jni::memcpy_batch_async` and
-// `memcpy_async`: batched D2D copies, sizes spanning the 128 KiB prefer-overlap
-// threshold, zero-count no-ops, invalid-entry filtering, and raw cudaError_t
-// error propagation on the default-stream fallback path.
+// Tests for `spark_rapids_jni::memcpy_batch_async`, `memcpy_async`, and
+// `stream_sync_on_exception`: batched D2D copies, sizes spanning the 128 KiB
+// prefer-overlap threshold, zero-count no-ops, invalid-entry filtering, raw
+// cudaError_t error propagation on the default-stream fallback path, and
+// exception-only stream draining.
 
 #include "cuda_memcpy.hpp"
 
@@ -25,13 +26,18 @@
 
 #include <cudf/utilities/default_stream.hpp>
 
+#include <rmm/cuda_stream.hpp>
 #include <rmm/device_buffer.hpp>
 
 #include <cuda_runtime_api.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstring>
 #include <numeric>
+#include <stdexcept>
+#include <thread>
 #include <vector>
 
 using spark_rapids_jni::memcpy_async;
@@ -401,4 +407,69 @@ TEST_F(CudaMemcpyTests, SingleBufferHostDestinationIsNotDeferred)
   }
   // The stream is idle; nothing may write into the freed destination after this point.
   EXPECT_EQ(cudaStreamQuery(stream.get()), cudaSuccess);
+}
+
+TEST_F(CudaMemcpyTests, StreamSyncOnExceptionDrainsOnThrow)
+{
+  rmm::cuda_stream stream;
+  auto const stream_ref = cuda::stream_ref{stream.value()};
+  std::atomic<bool> done{false};
+  ASSERT_EQ(cudaLaunchHostFunc(
+              stream_ref.get(),
+              [](void* arg) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                static_cast<std::atomic<bool>*>(arg)->store(true, std::memory_order_release);
+              },
+              &done),
+            cudaSuccess);
+
+  bool caught = false;
+  try {
+    spark_rapids_jni::stream_sync_on_exception guard{stream_ref};
+    throw std::runtime_error("test unwind");
+  } catch (std::runtime_error const&) {
+    caught = true;
+    // The guard must have synchronized the stream during stack unwinding before returning here.
+    EXPECT_TRUE(done.load(std::memory_order_acquire));
+  }
+  EXPECT_TRUE(caught);
+  EXPECT_EQ(cudaStreamQuery(stream_ref.get()), cudaSuccess);
+}
+
+TEST_F(CudaMemcpyTests, StreamSyncOnExceptionIsNoOpOnNormalExit)
+{
+  struct callback_gate {
+    std::atomic<bool> release{false};
+    std::atomic<bool> done{false};
+  };
+
+  rmm::cuda_stream stream;
+  auto const stream_ref = cuda::stream_ref{stream.value()};
+  callback_gate gate;
+  ASSERT_EQ(cudaLaunchHostFunc(
+              stream_ref.get(),
+              [](void* arg) {
+                auto* g = static_cast<callback_gate*>(arg);
+                auto const deadline =
+                  std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+                while (!g->release.load(std::memory_order_acquire) &&
+                       std::chrono::steady_clock::now() < deadline) {
+                  std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                g->done.store(true, std::memory_order_release);
+              },
+              &gate),
+            cudaSuccess);
+
+  {
+    spark_rapids_jni::stream_sync_on_exception guard{stream_ref};
+  }
+
+  // Normal scope exit must not synchronize the stream, so the gated host callback is still pending.
+  EXPECT_FALSE(gate.done.load(std::memory_order_acquire));
+
+  // Release the callback and drain the stream before `gate` is destroyed.
+  gate.release.store(true, std::memory_order_release);
+  stream.synchronize();
+  EXPECT_TRUE(gate.done.load(std::memory_order_acquire));
 }

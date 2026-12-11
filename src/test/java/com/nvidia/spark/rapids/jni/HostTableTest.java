@@ -20,6 +20,8 @@ import ai.rapids.cudf.AssertUtils;
 import ai.rapids.cudf.Cuda;
 import ai.rapids.cudf.DType;
 import ai.rapids.cudf.ColumnVector;
+import ai.rapids.cudf.DefaultHostMemoryAllocator;
+import ai.rapids.cudf.HostMemoryAllocator;
 import ai.rapids.cudf.HostMemoryBuffer;
 import ai.rapids.cudf.Table;
 import ai.rapids.cudf.HostColumnVector.BasicType;
@@ -28,11 +30,16 @@ import ai.rapids.cudf.HostColumnVector.ListType;
 import ai.rapids.cudf.HostColumnVector.StructData;
 import ai.rapids.cudf.HostColumnVector.StructType;
 import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
+import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+@Isolated("Padding test temporarily wraps the default host memory allocator")
 public class HostTableTest {
   @Test
   public void testRoundTripSync() {
@@ -64,6 +71,115 @@ public class HostTableTest {
   @Test
   public void testRoundTripAsyncEmpty() {
     testRoundTripAsync(buildEmptyTable());
+  }
+
+  @Test
+  public void testFromTableAsyncZeroPadsUnalignedColumns() {
+    HostMemoryAllocator originalAllocator = DefaultHostMemoryAllocator.get();
+    DefaultHostMemoryAllocator.set(new DefaultHostMemoryAllocator() {
+      @Override
+      public HostMemoryBuffer allocate(long size, boolean preferPinned) {
+        HostMemoryBuffer buf = originalAllocator.allocate(size, preferPinned);
+        if (size > 0) {
+          buf.setMemory(0, size, (byte) 0x5A);
+        }
+        return buf;
+      }
+    });
+    try {
+      byte[] expectedBytes = new byte[]{(byte) 11, (byte) -22, (byte) 33};
+      try (ColumnVector cv = ColumnVector.fromBytes(expectedBytes);
+           Table expected = new Table(cv);
+           HostTable ht = HostTable.fromTableAsync(expected, Cuda.DEFAULT_STREAM)) {
+        Cuda.DEFAULT_STREAM.sync();
+        HostMemoryBuffer buf = ht.getHostBuffer();
+        assertEquals(64L, buf.getLength());
+        byte[] actualBytes = new byte[expectedBytes.length];
+        buf.getBytes(actualBytes, 0, 0, actualBytes.length);
+        assertArrayEquals(expectedBytes, actualBytes);
+        for (long i = expectedBytes.length; i < 64L; i++) {
+          assertEquals((byte) 0, buf.getByte(i), "non-zero padding byte at offset " + i);
+        }
+        try (Table actual = ht.toTableAsync(Cuda.DEFAULT_STREAM)) {
+          AssertUtils.assertTablesAreEqual(expected, actual);
+        }
+      }
+
+      byte[] expectedChars = "abcdefg".getBytes(StandardCharsets.UTF_8);
+      int[] expectedOffsets = new int[]{0, 2, 5, 7};
+      try (ColumnVector cv = ColumnVector.fromStrings("ab", "cde", "fg");
+           Table expected = new Table(cv);
+           HostTable ht = HostTable.fromTableAsync(expected, Cuda.DEFAULT_STREAM)) {
+        Cuda.DEFAULT_STREAM.sync();
+        HostMemoryBuffer buf = ht.getHostBuffer();
+        assertEquals(128L, buf.getLength());
+        byte[] actualChars = new byte[expectedChars.length];
+        buf.getBytes(actualChars, 0, 0, actualChars.length);
+        assertArrayEquals(expectedChars, actualChars);
+        for (long i = expectedChars.length; i < 64L; i++) {
+          assertEquals((byte) 0, buf.getByte(i), "non-zero string chars padding byte at offset " + i);
+        }
+        int[] actualOffsets = new int[expectedOffsets.length];
+        buf.getInts(actualOffsets, 0, 64L, actualOffsets.length);
+        assertArrayEquals(expectedOffsets, actualOffsets);
+        for (long i = 64L + (long) expectedOffsets.length * Integer.BYTES; i < 128L; i++) {
+          assertEquals((byte) 0, buf.getByte(i), "non-zero string offsets padding byte at offset " + i);
+        }
+        try (Table actual = ht.toTableAsync(Cuda.DEFAULT_STREAM)) {
+          AssertUtils.assertTablesAreEqual(expected, actual);
+        }
+      }
+    } finally {
+      DefaultHostMemoryAllocator.set(originalAllocator);
+    }
+  }
+
+  @Test
+  public void testFromTableAsyncUnalignedHostBufferMultiColumn() {
+    HostMemoryAllocator originalAllocator = DefaultHostMemoryAllocator.get();
+    DefaultHostMemoryAllocator.set(new DefaultHostMemoryAllocator() {
+      @Override
+      public HostMemoryBuffer allocate(long size, boolean preferPinned) {
+        if (size <= 0) {
+          return originalAllocator.allocate(size, preferPinned);
+        }
+        try (HostMemoryBuffer raw = originalAllocator.allocate(size + 64L, preferPinned)) {
+          raw.setMemory(0, size + 64L, (byte) 0x5A);
+          long offset = (16L - (raw.getAddress() & 63L)) & 63L;
+          return raw.slice(offset, size);
+        }
+      }
+    });
+    try {
+      // 8 INT64 values (64 bytes) followed by 8 INT8 values (8 bytes + 56 bytes padding).
+      // With the host buffer starting at 16 mod 64, bytes 48..63 of col0 share a 64-byte
+      // cache line with col1's data (64..71) and padding tail (72..111).
+      long[] expectedLongs = new long[]{1L, -2L, 3L, -4L, 5L, -6L, 7L, -8L};
+      byte[] expectedBytes = new byte[]{11, -22, 33, -44, 55, -66, 77, -88};
+      try (ColumnVector c0 = ColumnVector.fromLongs(expectedLongs);
+           ColumnVector c1 = ColumnVector.fromBytes(expectedBytes);
+           Table expected = new Table(c0, c1);
+           HostTable ht = HostTable.fromTableAsync(expected, Cuda.DEFAULT_STREAM)) {
+        Cuda.DEFAULT_STREAM.sync();
+        HostMemoryBuffer buf = ht.getHostBuffer();
+        assertEquals(16L, buf.getAddress() & 63L);
+        assertEquals(128L, buf.getLength());
+        long[] actualLongs = new long[expectedLongs.length];
+        buf.getLongs(actualLongs, 0, 0, actualLongs.length);
+        assertArrayEquals(expectedLongs, actualLongs);
+        byte[] actualBytes = new byte[expectedBytes.length];
+        buf.getBytes(actualBytes, 0, 64L, actualBytes.length);
+        assertArrayEquals(expectedBytes, actualBytes);
+        for (long i = 64L + expectedBytes.length; i < 128L; i++) {
+          assertEquals((byte) 0, buf.getByte(i), "non-zero padding byte at offset " + i);
+        }
+        try (Table actual = ht.toTableAsync(Cuda.DEFAULT_STREAM)) {
+          AssertUtils.assertTablesAreEqual(expected, actual);
+        }
+      }
+    } finally {
+      DefaultHostMemoryAllocator.set(originalAllocator);
+    }
   }
 
   /**
