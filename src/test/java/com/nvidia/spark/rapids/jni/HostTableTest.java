@@ -21,6 +21,7 @@ import ai.rapids.cudf.Cuda;
 import ai.rapids.cudf.DType;
 import ai.rapids.cudf.ColumnVector;
 import ai.rapids.cudf.DefaultHostMemoryAllocator;
+import ai.rapids.cudf.DeviceMemoryBuffer;
 import ai.rapids.cudf.HostMemoryAllocator;
 import ai.rapids.cudf.HostMemoryBuffer;
 import ai.rapids.cudf.Table;
@@ -31,11 +32,14 @@ import ai.rapids.cudf.HostColumnVector.StructData;
 import ai.rapids.cudf.HostColumnVector.StructType;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -71,6 +75,16 @@ public class HostTableTest {
   @Test
   public void testRoundTripAsyncEmpty() {
     testRoundTripAsync(buildEmptyTable());
+  }
+
+  @Test
+  public void testRoundTripAsyncNonDefaultStream() {
+    try (Cuda.Stream stream = new Cuda.Stream(true);
+         Table expected = buildTable();
+         HostTable ht = HostTable.fromTableAsync(expected, stream);
+         Table actual = ht.toTableAsync(stream)) {
+      AssertUtils.assertTablesAreEqual(expected, actual);
+    }
   }
 
   @Test
@@ -183,17 +197,11 @@ public class HostTableTest {
   }
 
   /**
-   * Forces the try block of toTableAsync to throw with no in-flight fromTableAsync copies:
-   * the string column's offsets in the host buffer are corrupted so a null row gains
-   * non-zero length, which the ColumnView constructor rejects with an AssertionError (asserts
-   * enabled, as in the default surefire execution). The corrupted offsets reach the device
-   * through toTableAsync's own H2D copy, staged ahead of the per-column kernel in stream
-   * order, so the throw timing is deterministic. The pre-drain cleanup freed views and let
-   * the caller free the host buffer with stream work outstanding, and the pre-ownership-fix
-   * cleanup double-freed the throwing column's view handle (JVM crash); the exception path
-   * deterministically triggered both. After both fixes the original exception must surface
-   * and the cleanup must complete without a tracker violation, with the finally block's
-   * drain covering whatever stream work is outstanding before any free.
+   * Forces column construction in toTableAsync to throw under -ea: the string column's
+   * offsets in the host buffer are corrupted so a null row gains non-zero length, which
+   * the ColumnView constructor rejects with an AssertionError. Verifies that the original
+   * exception surfaces and cleanup frees un-adopted view handles without double-freeing
+   * the throwing column's handle or leaving stream work referencing freed memory.
    */
   @Test
   public void testToTableAsyncCleanupDrainsStream() {
@@ -225,12 +233,10 @@ public class HostTableTest {
   }
 
   /**
-   * Exercises the finally-block drain with an H2D copy in flight when the try block throws:
-   * {@code nativeTableView} is reflectively zeroed before {@code toTableAsync} is invoked,
-   * so after the method submits its H2D copy the native {@code toDeviceColumnViews} call
-   * rejects the null table handle and throws before any synchronizing validation, leaving
-   * the just-enqueued H2D copy pending when the cleanup runs. Without the drain, the caller
-   * closing the host buffer would free memory the pending write still reads.
+   * Reflectively zeroes {@code nativeTableView} before {@code toTableAsync} is invoked so
+   * {@code toDeviceColumnViews} rejects the null table handle after the H2D copy and sync.
+   * Verifies that the original exception surfaces and cleanup releases {@code devBuffer}
+   * without leaving stream work referencing freed memory.
    */
   @Test
   public void testToTableAsyncCleanupDrainsStreamWithH2DPending() {
@@ -244,9 +250,8 @@ public class HostTableTest {
         nativeTableViewField.setAccessible(true);
         savedHandle = nativeTableViewField.getLong(ht);
         nativeTableViewField.setLong(ht, 0L);
-        // copyFromHostBufferAsync is submitted inside toTableAsync; the zeroed handle makes
-        // its native view-construction throw before any synchronizing validation, so the
-        // H2D copy is still pending when the cleanup drains.
+        // copyFromHostBufferAsync and stream.sync() run first; the zeroed handle then makes
+        // native view construction throw.
         RuntimeException err = assertThrows(RuntimeException.class,
             () -> ht.toTableAsync(Cuda.DEFAULT_STREAM));
         assertTrue(err.getMessage().contains("table is null"),
@@ -267,6 +272,77 @@ public class HostTableTest {
       assertTrue(restored, "failed to restore nativeTableView");
       // A residual pending write after close would surface here.
       Cuda.DEFAULT_STREAM.sync();
+    }
+  }
+
+  @Test
+  public void testToTableAsyncDrainsStreamOnAllocationFailure() {
+    try (Table t = buildTable();
+         HostTable ht = HostTable.fromTableAsync(t, Cuda.DEFAULT_STREAM)) {
+      RuntimeException allocFailure = new RuntimeException("simulated allocation failure");
+      AtomicInteger syncCalls = new AtomicInteger();
+      AtomicBoolean hostBufOpenDuringSync = new AtomicBoolean();
+      Runnable spySync = () -> {
+        hostBufOpenDuringSync.set(ht.getHostBuffer().getRefCount() > 0);
+        syncCalls.incrementAndGet();
+        Cuda.DEFAULT_STREAM.sync();
+      };
+      RuntimeException thrown = assertThrows(RuntimeException.class,
+          () -> ht.toTableAsync(Cuda.DEFAULT_STREAM,
+              (size, stream) -> {
+                throw allocFailure;
+              },
+              spySync));
+      assertSame(allocFailure, thrown);
+      assertEquals(1, syncCalls.get());
+      assertTrue(hostBufOpenDuringSync.get());
+      assertEquals(0, thrown.getSuppressed().length);
+    }
+  }
+
+  @Test
+  public void testToTableAsyncAllocationFailureNotMaskedBySyncFailure() {
+    try (Table t = buildTable();
+         HostTable ht = HostTable.fromTableAsync(t, Cuda.DEFAULT_STREAM)) {
+      RuntimeException allocFailure = new RuntimeException("simulated allocation failure");
+      RuntimeException syncFailure = new RuntimeException("simulated sync failure");
+      AtomicInteger syncCalls = new AtomicInteger();
+      Runnable spySync = () -> {
+        syncCalls.incrementAndGet();
+        // Drain the real stream before simulating a sync failure so close() is safe.
+        Cuda.DEFAULT_STREAM.sync();
+        throw syncFailure;
+      };
+      RuntimeException thrown = assertThrows(RuntimeException.class,
+          () -> ht.toTableAsync(Cuda.DEFAULT_STREAM,
+              (size, stream) -> {
+                throw allocFailure;
+              },
+              spySync));
+      assertSame(allocFailure, thrown);
+      assertEquals(1, syncCalls.get());
+      assertEquals(1, thrown.getSuppressed().length);
+      assertSame(syncFailure, thrown.getSuppressed()[0]);
+    }
+  }
+
+  @Test
+  public void testToTableAsyncDoesNotDoubleSyncWhenSyncThrows() {
+    try (Table t = buildTable();
+         HostTable ht = HostTable.fromTableAsync(t, Cuda.DEFAULT_STREAM)) {
+      RuntimeException syncFailure = new RuntimeException("simulated sync failure");
+      AtomicInteger syncCalls = new AtomicInteger();
+      Runnable spySync = () -> {
+        syncCalls.incrementAndGet();
+        // Drain the real stream before simulating a sync failure so devBuffer/ht close is safe.
+        Cuda.DEFAULT_STREAM.sync();
+        throw syncFailure;
+      };
+      RuntimeException thrown = assertThrows(RuntimeException.class,
+          () -> ht.toTableAsync(Cuda.DEFAULT_STREAM, DeviceMemoryBuffer::allocate, spySync));
+      assertSame(syncFailure, thrown);
+      assertEquals(1, syncCalls.get());
+      assertEquals(0, thrown.getSuppressed().length);
     }
   }
 
