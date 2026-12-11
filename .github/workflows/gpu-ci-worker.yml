@@ -80,7 +80,7 @@ jobs:
             [[ "$SOURCE_REF" == "refs/heads/$BASE_BRANCH" ]]
           else
             [[ "$JNI_MODE" == test ]]
-            [[ "$JNI_ARCH" == amd64 ]]
+            [[ "$JNI_ARCH" == amd64 || "$JNI_ARCH" == arm64 ]]
             [[ "$SOURCE_REF" =~ ^refs/heads/pull-request/[0-9]+$ ]]
             [[ "$GITHUB_REF" == "$SOURCE_REF" && "$GITHUB_SHA" == "$SOURCE_SHA" ]]
           fi
@@ -238,7 +238,7 @@ jobs:
         timeout-minutes: 5
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: jni-${{ env.CLASSIFIER }}-${{ github.run_id }}
+          name: jni-${{ env.CLASSIFIER }}-${{ env.JNI_ARCH }}-${{ github.run_id }}
           path: target/gha-evidence/
           if-no-files-found: warn
           retention-days: 2
