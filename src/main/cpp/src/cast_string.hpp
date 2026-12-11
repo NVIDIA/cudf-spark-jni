@@ -165,6 +165,44 @@ std::unique_ptr<cudf::column> string_to_float(
   cuda::stream_ref stream,
   rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
 
+/**
+ * @brief Configurable special floating-point literal tokens for Apache Spark CSV parsing.
+ *
+ * Matches Apache Spark's `CSVOptions` defaults (`nanValue`, `negativeInf`, `positiveInf`).
+ */
+struct csv_float_parse_options {
+  std::string nan_value    = "NaN";
+  std::string negative_inf = "-Inf";
+  std::string positive_inf = "Inf";
+};
+
+/**
+ * @brief Parse a CSV string column into a floating-point column matching Apache Spark's
+ *        `UnivocityParser` semantics for `FloatType` and `DoubleType`.
+ *
+ * Each non-null input string is first compared byte-for-byte (case-sensitively and without
+ * whitespace trimming) against `options.nan_value`, `options.negative_inf`, and
+ * `options.positive_inf`, in that precedence order. If none match, leading and trailing ASCII
+ * characters `<= 0x20` are trimmed, an optional leading `+` or `-` sign is accepted, special
+ * literals are restricted to exact case-sensitive `NaN` and `Infinity`, and decimal numeric
+ * strings are parsed with the shared `string_to_float` decimal parser (inheriting its existing
+ * decimal-only syntax and rounding behavior rather than hexadecimal float literals or exact
+ * arbitrary-precision Java rounding). Input nulls and invalid strings produce nulls.
+ *
+ * @param dtype Output floating-point data type (`FLOAT32` or `FLOAT64`).
+ * @param string_col Input CSV string column (sliced views are supported).
+ * @param options Configurable CSV `nanValue`, `negativeInf`, and `positiveInf` tokens.
+ * @param stream Stream on which to operate.
+ * @param mr Memory resource for returned column.
+ * @return A `FLOAT32` or `FLOAT64` column with nulls for null or invalid inputs.
+ */
+[[nodiscard]] std::unique_ptr<cudf::column> parse_csv_float_strings(
+  cudf::data_type dtype,
+  cudf::strings_column_view const& string_col,
+  csv_float_parse_options const& options = {},
+  cuda::stream_ref stream                = cudf::get_default_stream(),
+  rmm::device_async_resource_ref mr      = cudf::get_current_device_resource_ref());
+
 std::unique_ptr<cudf::column> format_float(
   cudf::column_view const& input,
   int const digits,

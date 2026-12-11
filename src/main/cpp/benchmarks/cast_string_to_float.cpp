@@ -143,3 +143,38 @@ void string_to_double_helper_on(nvbench::state& state)
 NVBENCH_BENCH(string_to_double_helper_on)
   .set_name("Strings to Double Cast (helper ON — handcrafted digits>2^53, |q|<=19)")
   .add_int64_axis("num_rows", {1 * 1024 * 1024, 10 * 1024 * 1024});
+
+void parse_csv_float_fp32(nvbench::state& state)
+{
+  cudf::size_type const n_rows{(cudf::size_type)state.get_int64("num_rows")};
+  auto const float_tbl  = create_random_table({cudf::type_id::FLOAT32}, row_count{n_rows});
+  auto const float_col  = float_tbl->get_column(0);
+  auto const string_col = cudf::strings::from_floats(float_col.view());
+
+  state.exec(nvbench::exec_tag::sync, [&](nvbench::launch& launch) {
+    auto rows = spark_rapids_jni::parse_csv_float_strings(
+      cudf::data_type{cudf::type_id::FLOAT32}, string_col->view(), {}, cudf::get_default_stream());
+  });
+}
+
+NVBENCH_BENCH(parse_csv_float_fp32)
+  .set_name("CSV Strings to Float Parse (FP32 baseline)")
+  .add_int64_axis("num_rows", {1 * 1024 * 1024, 100 * 1024 * 1024});
+
+void parse_csv_double_fp64(nvbench::state& state)
+{
+  cudf::size_type const n_rows{(cudf::size_type)state.get_int64("num_rows")};
+  data_profile const profile = data_profile_builder().no_validity();
+  auto const float_tbl  = create_random_table({cudf::type_id::FLOAT64}, row_count{n_rows}, profile);
+  auto const float_col  = float_tbl->get_column(0);
+  auto const string_col = cudf::strings::from_floats(float_col.view());
+
+  state.exec(nvbench::exec_tag::sync, [&](nvbench::launch& launch) {
+    auto rows = spark_rapids_jni::parse_csv_float_strings(
+      cudf::data_type{cudf::type_id::FLOAT64}, string_col->view(), {}, cudf::get_default_stream());
+  });
+}
+
+NVBENCH_BENCH(parse_csv_double_fp64)
+  .set_name("CSV Strings to Double Parse (FP64 baseline)")
+  .add_int64_axis("num_rows", {1 * 1024 * 1024, 100 * 1024 * 1024});

@@ -2935,4 +2935,124 @@ public class CastStringsTest {
           () -> CastStrings.parseTimestampWithFormat(in, "--", false));
     }
   }
+
+  private static Float sparkCpuCsvParseFloat(
+      String datum, String nanValue, String negativeInf, String positiveInf) {
+    if (datum == null) {
+      return null;
+    }
+    if (datum.equals(nanValue)) {
+      return Float.NaN;
+    }
+    if (datum.equals(negativeInf)) {
+      return Float.NEGATIVE_INFINITY;
+    }
+    if (datum.equals(positiveInf)) {
+      return Float.POSITIVE_INFINITY;
+    }
+    try {
+      return Float.parseFloat(datum);
+    } catch (NumberFormatException e) {
+      return null;
+    }
+  }
+
+  private static Double sparkCpuCsvParseDouble(
+      String datum, String nanValue, String negativeInf, String positiveInf) {
+    if (datum == null) {
+      return null;
+    }
+    if (datum.equals(nanValue)) {
+      return Double.NaN;
+    }
+    if (datum.equals(negativeInf)) {
+      return Double.NEGATIVE_INFINITY;
+    }
+    if (datum.equals(positiveInf)) {
+      return Double.POSITIVE_INFINITY;
+    }
+    try {
+      return Double.parseDouble(datum);
+    } catch (NumberFormatException e) {
+      return null;
+    }
+  }
+
+  private static void assertParseCsvFloatMatchesSpark(
+      String[] inputs, String nanValue, String negativeInf, String positiveInf) {
+    Float[] expectedFloats = new Float[inputs.length];
+    Double[] expectedDoubles = new Double[inputs.length];
+    for (int i = 0; i < inputs.length; i++) {
+      expectedFloats[i] = sparkCpuCsvParseFloat(inputs[i], nanValue, negativeInf, positiveInf);
+      expectedDoubles[i] = sparkCpuCsvParseDouble(inputs[i], nanValue, negativeInf, positiveInf);
+    }
+    try (ColumnVector in = ColumnVector.fromStrings(inputs);
+         ColumnVector actualFloat = CastStrings.parseCsvFloat(
+             in, DType.FLOAT32, nanValue, negativeInf, positiveInf);
+         ColumnVector actualDouble = CastStrings.parseCsvFloat(
+             in, DType.FLOAT64, nanValue, negativeInf, positiveInf);
+         ColumnVector expFloat = ColumnVector.fromBoxedFloats(expectedFloats);
+         ColumnVector expDouble = ColumnVector.fromBoxedDoubles(expectedDoubles)) {
+      AssertUtils.assertColumnsAreEqual(expFloat, actualFloat);
+      AssertUtils.assertColumnsAreEqual(expDouble, actualDouble);
+    }
+  }
+
+  @Test
+  void parseCsvFloatDefaultAndCustomOptions() {
+    String[] defaultInputs = new String[] {
+        null, "", "   ", "NaN", "NAN", "nan", "+NaN", "-NaN", "+nan", "-nan",
+        "Inf", "+Inf", "-Inf", "INF", "+INF", "-INF", "inf", "+inf", "-inf",
+        "Infinity", "+Infinity", "-Infinity", "infinity", "INFINITY", "-infinity",
+        " NaN ", " +NaN ", " -NaN ", " Inf ", " -Inf ", " Infinity ", " -Infinity ",
+        "\u0000NaN\u001f", "\t-Infinity\r\n", "NaNf", "Infinityd",
+        "0", "-0.0", "1.5", "-3.25e2", "3.4028236e38", "-3.4028236e38",
+        "1e500", "-1e500", "+", "-", ".", "1.2f", "1.2d", "abc",
+        repeat(' ', 30) + "NaN",
+        repeat(' ', 30) + "-Infinity  ",
+        repeat(' ', 31) + "-1.25",
+        repeat(' ', 35) + "."
+    };
+    assertParseCsvFloatMatchesSpark(defaultInputs, "NaN", "-Inf", "Inf");
+
+    // Custom ASCII, spaced, numeric-like, UTF-8 / supplementary-plane, and embedded-NUL tokens.
+    String[] customInputs = new String[] {
+        null, "", "N/A", " N/A ", "n/a", "neg\u0000inf", "pos\uD83D\uDE80inf",
+        "NaN", "Inf", "-Inf", "Infinity", "-Infinity", "1.0", " 1.0 ", "-2.5"
+    };
+    assertParseCsvFloatMatchesSpark(customInputs, "N/A", "neg\u0000inf", "pos\uD83D\uDE80inf");
+    assertParseCsvFloatMatchesSpark(customInputs, "1.0", "Infinity", "1.0");
+    assertParseCsvFloatMatchesSpark(customInputs, "", "-Inf", "Inf");
+
+    // Long tokens (>64 combined bytes) exercising device-buffer fallback.
+    String longNan = repeat('N', 40);
+    String longNeg = repeat('-', 35) + "INF";
+    String longPos = repeat('+', 35) + "INF";
+    assertParseCsvFloatMatchesSpark(
+        new String[] {longNan, longNeg, longPos, longNan + "x", "3.14", null},
+        longNan, longNeg, longPos);
+  }
+
+  @Test
+  void parseCsvFloatValidation() {
+    try (ColumnVector empty = ColumnVector.fromStrings();
+         ColumnVector actual = CastStrings.parseCsvFloat(empty, DType.FLOAT32, "NaN", "-Inf", "Inf");
+         ColumnVector expected = ColumnVector.fromBoxedFloats()) {
+      AssertUtils.assertColumnsAreEqual(expected, actual);
+    }
+    try (ColumnVector in = ColumnVector.fromStrings("1.0")) {
+      Assertions.assertThrows(NullPointerException.class,
+          () -> CastStrings.parseCsvFloat(null, DType.FLOAT32, "NaN", "-Inf", "Inf"));
+      Assertions.assertThrows(NullPointerException.class,
+          () -> CastStrings.parseCsvFloat(in, null, "NaN", "-Inf", "Inf"));
+      Assertions.assertThrows(NullPointerException.class,
+          () -> CastStrings.parseCsvFloat(in, DType.FLOAT32, null, "-Inf", "Inf"));
+      Assertions.assertThrows(NullPointerException.class,
+          () -> CastStrings.parseCsvFloat(in, DType.FLOAT32, "NaN", null, "Inf"));
+      Assertions.assertThrows(NullPointerException.class,
+          () -> CastStrings.parseCsvFloat(in, DType.FLOAT32, "NaN", "-Inf", null));
+      Assertions.assertThrows(CudfException.class,
+          () -> CastStrings.parseCsvFloat(in, DType.INT32, "NaN", "-Inf", "Inf"));
+    }
+  }
 }
