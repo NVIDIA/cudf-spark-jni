@@ -1,0 +1,231 @@
+/*
+ * Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.nvidia.spark.rapids.jni;
+
+import ai.rapids.cudf.DeviceMemoryBuffer;
+import ai.rapids.cudf.HostMemoryBuffer;
+import ai.rapids.cudf.RmmCudaAsyncMemoryResource;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+public class IpcMemUtilsTest {
+
+  @TempDir
+  Path dir;
+
+  /** What {@code fd} refers to in this process, e.g. "socket:[1234]". */
+  private static String target(int fd) throws IOException {
+    return Files.readSymbolicLink(Paths.get("/proc/self/fd/" + fd)).toString();
+  }
+
+  private static boolean isOpen(int fd) {
+    return Files.exists(Paths.get("/proc/self/fd/" + fd));
+  }
+
+  /** This process's uid and gid, from /proc/self/status. */
+  private static int[] uidGid() throws IOException {
+    int uid = -1;
+    int gid = -1;
+    for (String line : Files.readAllLines(Paths.get("/proc/self/status"))) {
+      if (line.startsWith("Uid:")) {
+        uid = Integer.parseInt(line.split("\\s+")[1]);
+      } else if (line.startsWith("Gid:")) {
+        gid = Integer.parseInt(line.split("\\s+")[1]);
+      }
+    }
+    return new int[] {uid, gid};
+  }
+
+  @Test
+  void sentFdArrivesWithItsPayloadAndTheSendersCredentials() throws Exception {
+    String path = dir.resolve("recv.sock").toString();
+    int listener = IpcMemUtils.listenFdReceiver(path, 16);
+    try {
+
+      // Any open fd will do as the fd to send: another listening socket.
+      String otherPath = dir.resolve("other.sock").toString();
+      int toSend = IpcMemUtils.listenFdReceiver(otherPath, 1);
+      String toSendTarget = target(toSend);
+      byte[] payload = "app-1/exec-7/nonce".getBytes(StandardCharsets.UTF_8);
+
+      IpcMemUtils.sendFd(path, payload, toSend);
+      assertFalse(isOpen(toSend), "sendFd closes the sent fd");
+
+      IpcMemUtils.ReceivedFd got = IpcMemUtils.acceptFd(listener, 10_000);
+      assertEquals(toSendTarget, target(got.fd));
+      assertArrayEquals(payload, got.payload);
+      int[] ids = uidGid();
+      assertEquals(Integer.parseInt(Files.readSymbolicLink(Paths.get("/proc/self")).toString()),
+          got.pid);
+      assertEquals(ids[0], got.uid);
+      assertEquals(ids[1], got.gid);
+      IpcMemUtils.closeFd(got.fd);
+    } finally {
+      IpcMemUtils.closeFdReceiver(listener, path);
+    }
+    assertFalse(Files.exists(Paths.get(path)), "closeFdReceiver removes the socket");
+  }
+
+  @Test
+  void oneListenerAcceptsSeveralSenders() throws Exception {
+    String path = dir.resolve("recv.sock").toString();
+    int listener = IpcMemUtils.listenFdReceiver(path, 16);
+    try {
+      for (int i = 0; i < 3; i++) {
+        String otherPath = dir.resolve("other" + i + ".sock").toString();
+        int toSend = IpcMemUtils.listenFdReceiver(otherPath, 1);
+        IpcMemUtils.sendFd(path, new byte[] {(byte) i}, toSend);
+        IpcMemUtils.ReceivedFd got = IpcMemUtils.acceptFd(listener, 10_000);
+        assertArrayEquals(new byte[] {(byte) i}, got.payload);
+        IpcMemUtils.closeFd(got.fd);
+      }
+    } finally {
+      IpcMemUtils.closeFdReceiver(listener, path);
+    }
+  }
+
+  @Test
+  void acceptTimesOutWhenNoSenderConnects() throws Exception {
+    String path = dir.resolve("recv.sock").toString();
+    int listener = IpcMemUtils.listenFdReceiver(path, 1);
+    try {
+      assertThrows(SocketTimeoutException.class, () -> IpcMemUtils.acceptFd(listener, 100));
+    } finally {
+      IpcMemUtils.closeFdReceiver(listener, path);
+    }
+  }
+
+  @Test
+  void listenReplacesAStaleSocketThisUserLeftBehind() throws Exception {
+    String path = dir.resolve("recv.sock").toString();
+
+    // Closing the listener without closeFdReceiver leaves its socket file behind, as a crash would.
+    int first = IpcMemUtils.listenFdReceiver(path, 1);
+    IpcMemUtils.closeFd(first);
+    assertTrue(Files.exists(Paths.get(path)));
+
+    int second = IpcMemUtils.listenFdReceiver(path, 1);
+    try {
+      String otherPath = dir.resolve("other.sock").toString();
+      int toSend = IpcMemUtils.listenFdReceiver(otherPath, 1);
+      IpcMemUtils.sendFd(path, new byte[] {1}, toSend);
+      IpcMemUtils.ReceivedFd got = IpcMemUtils.acceptFd(second, 10_000);
+      IpcMemUtils.closeFd(got.fd);
+    } finally {
+      IpcMemUtils.closeFdReceiver(second, path);
+    }
+  }
+
+  @Test
+  void listenDoesNotRemoveAFileThatIsNotASocket() throws Exception {
+    Path p = dir.resolve("data.bin");
+    Files.write(p, new byte[] {1, 2, 3});
+    assertThrows(IOException.class, () -> IpcMemUtils.listenFdReceiver(p.toString(), 1));
+    assertArrayEquals(new byte[] {1, 2, 3}, Files.readAllBytes(p));
+  }
+
+  @Test
+  void sendWithNoListenerThrowsAndLeavesTheFdOpen() throws Exception {
+    String otherPath = dir.resolve("other.sock").toString();
+    int toSend = IpcMemUtils.listenFdReceiver(otherPath, 1);
+    String before = target(toSend);
+    assertThrows(IOException.class,
+        () -> IpcMemUtils.sendFd(dir.resolve("nobody.sock").toString(), new byte[] {1}, toSend));
+    assertEquals(before, target(toSend));
+    IpcMemUtils.closeFd(toSend);
+  }
+
+  @Test
+  void closeFdClosesTheFdAndRejectsOneThatIsNotOpen() throws Exception {
+    int fd = IpcMemUtils.listenFdReceiver(dir.resolve("other.sock").toString(), 1);
+    assertTrue(isOpen(fd));
+    IpcMemUtils.closeFd(fd);
+    assertFalse(isOpen(fd));
+    assertThrows(IOException.class, () -> IpcMemUtils.closeFd(fd));
+  }
+
+  @Test
+  void invalidArgumentsAreRejected() {
+    StringBuilder sb = new StringBuilder(dir.toString()).append('/');
+    while (sb.length() < 200) {
+      sb.append('x');
+    }
+    String path = dir.resolve("recv.sock").toString();
+    assertThrows(IllegalArgumentException.class, () -> IpcMemUtils.listenFdReceiver(sb.toString(), 1));
+    assertThrows(IllegalArgumentException.class,
+        () -> IpcMemUtils.sendFd(sb.toString(), new byte[] {1}, 0));
+    assertThrows(IllegalArgumentException.class, () -> IpcMemUtils.sendFd(path, new byte[0], 0));
+    assertThrows(IllegalArgumentException.class,
+        () -> IpcMemUtils.sendFd(path, new byte[IpcMemUtils.MAX_PAYLOAD + 1], 0));
+  }
+
+  @Test
+  void pointerAttributesOfDeviceAndUnregisteredHostMemory() {
+    try (DeviceMemoryBuffer dev = DeviceMemoryBuffer.allocate(256);
+         HostMemoryBuffer host = HostMemoryBuffer.allocate(256, false)) {
+      long[] d = IpcMemUtils.pointerAttributes(dev.getAddress());
+      assertEquals(0L, d[0]);
+      assertEquals(2L, d[1]);
+      assertTrue(d[2] >= 0);
+      long[] h = IpcMemUtils.pointerAttributes(host.getAddress());
+      assertEquals(0L, h[0]);
+      assertEquals(0L, h[1]);
+    }
+  }
+
+  @Test
+  void memPoolAttributes() {
+    long size = 64L << 20;
+    try (RmmCudaAsyncMemoryResource mr = new RmmCudaAsyncMemoryResource(size, size,
+        RmmCudaAsyncMemoryResource.HandleType.NONE)) {
+      long pool = mr.getPoolHandle();
+      assertNotEquals(0L, pool);
+
+      // RMM allocates the initial size and frees it, and the release threshold of the same size
+      // keeps it reserved. So the pool holds at least size bytes, uses none, and once used size.
+      long releaseThreshold =
+          IpcMemUtils.getMemPoolAttribute(pool, IpcMemUtils.MEM_POOL_ATTR_RELEASE_THRESHOLD);
+      long reservedCurrent =
+          IpcMemUtils.getMemPoolAttribute(pool, IpcMemUtils.MEM_POOL_ATTR_RESERVED_MEM_CURRENT);
+      long reservedHigh =
+          IpcMemUtils.getMemPoolAttribute(pool, IpcMemUtils.MEM_POOL_ATTR_RESERVED_MEM_HIGH);
+      long usedCurrent =
+          IpcMemUtils.getMemPoolAttribute(pool, IpcMemUtils.MEM_POOL_ATTR_USED_MEM_CURRENT);
+      long usedHigh =
+          IpcMemUtils.getMemPoolAttribute(pool, IpcMemUtils.MEM_POOL_ATTR_USED_MEM_HIGH);
+      assertEquals(size, releaseThreshold);
+      assertTrue(reservedCurrent >= size);
+      assertTrue(reservedHigh >= reservedCurrent);
+      assertEquals(0L, usedCurrent);
+      assertTrue(usedHigh >= size);
+    }
+  }
+}

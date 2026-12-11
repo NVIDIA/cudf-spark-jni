@@ -1,0 +1,402 @@
+/*
+ * Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#include "cudf_jni_apis.hpp"
+
+#include <cudf/utilities/error.hpp>
+
+#include <cuda_runtime_api.h>
+
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <cstring>
+#include <string>
+
+namespace {
+
+constexpr char const* IO_EXCEPTION_CLASS = "java/io/IOException";
+
+/** The Java string as a std::string. Returns false (with a Java exception pending) on failure. */
+bool to_string(JNIEnv* env, jstring j_str, std::string& out)
+{
+  char const* chars = env->GetStringUTFChars(j_str, nullptr);
+  if (chars == nullptr) { return false; }
+  out = chars;
+  env->ReleaseStringUTFChars(j_str, chars);
+  return true;
+}
+
+/** Fills {@code addr} for {@code path}. Returns false if the path does not fit in sun_path. */
+bool to_sockaddr(std::string const& path, sockaddr_un& addr)
+{
+  addr            = sockaddr_un{};
+  addr.sun_family = AF_UNIX;
+  if (path.size() >= sizeof(addr.sun_path)) { return false; }
+  std::memcpy(addr.sun_path, path.c_str(), path.size() + 1);
+  return true;
+}
+
+void throw_io(JNIEnv* env, std::string const& what, int err)
+{
+  std::string msg =
+    what + " failed: " + std::strerror(err) + " (errno=" + std::to_string(err) + ")";
+  cudf::jni::throw_java_exception(env, IO_EXCEPTION_CLASS, msg.c_str());
+}
+
+/** Largest payload sendFd sends and acceptFd receives with an fd. */
+constexpr int MAX_PAYLOAD = 4096;
+
+/**
+ * Removes {@code path} if it is a socket owned by this process's effective user, so a listener can
+ * be created at the path. Whether a process is still listening on it is not checked. Does nothing
+ * if nothing is at the path. Returns false, with a Java exception pending, if anything else is at
+ * the path.
+ */
+bool remove_own_socket(JNIEnv* env, std::string const& path)
+{
+  struct stat st;
+  if (::lstat(path.c_str(), &st) < 0) {
+    if (errno == ENOENT) { return true; }
+    throw_io(env, "lstat(" + path + ")", errno);
+    return false;
+  }
+  if (!S_ISSOCK(st.st_mode) || st.st_uid != ::geteuid()) {
+    cudf::jni::throw_java_exception(
+      env,
+      IO_EXCEPTION_CLASS,
+      (path + " exists and is not a socket owned by this user; not removing it").c_str());
+    return false;
+  }
+  if (::unlink(path.c_str()) < 0 && errno != ENOENT) {
+    throw_io(env, "unlink(" + path + ")", errno);
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Waits until {@code fd} is readable. A negative timeout waits without a limit. Returns false,
+ * with a java.net.SocketTimeoutException or IOException pending, on timeout or error.
+ */
+bool wait_readable(JNIEnv* env, int fd, int timeout_ms, char const* what)
+{
+  pollfd p{fd, POLLIN, 0};
+  int rc;
+  do {
+    rc = ::poll(&p, 1, timeout_ms < 0 ? -1 : timeout_ms);
+  } while (rc < 0 && errno == EINTR);
+  if (rc < 0) {
+    throw_io(env, std::string("poll before ") + what, errno);
+    return false;
+  }
+  if (rc == 0) {
+    cudf::jni::throw_java_exception(
+      env,
+      "java/net/SocketTimeoutException",
+      (std::string(what) + " timed out after " + std::to_string(timeout_ms) + " ms").c_str());
+    return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+extern "C" {
+
+// ---- File descriptor passing: AF_UNIX SOCK_SEQPACKET, sendmsg/recvmsg with SCM_RIGHTS ----
+
+JNIEXPORT jint JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_listenFdReceiver(JNIEnv* env,
+                                                                                     jclass,
+                                                                                     jstring j_path,
+                                                                                     jint j_backlog)
+{
+  JNI_NULL_CHECK(env, j_path, "path is null", -1);
+  JNI_TRY
+  {
+    std::string path;
+    if (!to_string(env, j_path, path)) { return -1; }
+    sockaddr_un addr;
+    if (!to_sockaddr(path, addr)) {
+      cudf::jni::throw_java_exception(
+        env, "java/lang/IllegalArgumentException", ("socket path too long: " + path).c_str());
+      return -1;
+    }
+    if (!remove_own_socket(env, path)) { return -1; }
+    int sock = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (sock < 0) {
+      throw_io(env, "socket(AF_UNIX, SOCK_SEQPACKET)", errno);
+      return -1;
+    }
+    if (::bind(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
+      int err = errno;
+      ::close(sock);
+      throw_io(env, "bind(" + path + ")", err);
+      return -1;
+    }
+    if (::listen(sock, static_cast<int>(j_backlog)) < 0) {
+      int err = errno;
+      ::close(sock);
+      ::unlink(path.c_str());
+      throw_io(env, "listen(" + path + ")", err);
+      return -1;
+    }
+    return static_cast<jint>(sock);
+  }
+  JNI_CATCH(env, -1);
+}
+
+JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_closeFdReceiver(
+  JNIEnv* env, jclass, jint j_listen_fd, jstring j_path)
+{
+  JNI_NULL_CHECK(env, j_path, "path is null", );
+  JNI_TRY
+  {
+    ::close(static_cast<int>(j_listen_fd));
+    std::string path;
+    if (!to_string(env, j_path, path)) { return; }
+    remove_own_socket(env, path);
+  }
+  JNI_CATCH(env, );
+}
+
+JNIEXPORT jobject JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_acceptFd(JNIEnv* env,
+                                                                             jclass,
+                                                                             jint j_listen_fd,
+                                                                             jint j_timeout_ms)
+{
+  JNI_TRY
+  {
+    int const listen_fd = static_cast<int>(j_listen_fd);
+    int const timeout   = static_cast<int>(j_timeout_ms);
+    if (!wait_readable(env, listen_fd, timeout, "accept")) { return nullptr; }
+    int conn;
+    do {
+      conn = ::accept4(listen_fd, nullptr, nullptr, SOCK_CLOEXEC);
+    } while (conn < 0 && errno == EINTR);
+    if (conn < 0) {
+      throw_io(env, "accept", errno);
+      return nullptr;
+    }
+
+    // The connection is closed whatever the outcome. Only the received fd outlives this call.
+    struct conn_closer {
+      int fd;
+      ~conn_closer() { ::close(fd); }
+    } closer{conn};
+
+    ucred cred{};
+    socklen_t cred_len = sizeof(cred);
+    if (::getsockopt(conn, SOL_SOCKET, SO_PEERCRED, &cred, &cred_len) < 0) {
+      throw_io(env, "getsockopt(SO_PEERCRED)", errno);
+      return nullptr;
+    }
+    if (!wait_readable(env, conn, timeout, "recvmsg")) { return nullptr; }
+
+    char payload[MAX_PAYLOAD];
+    iovec iov{payload, sizeof(payload)};
+    alignas(cmsghdr) char ctrl[CMSG_SPACE(sizeof(int))];
+    msghdr msg{};
+    msg.msg_iov        = &iov;
+    msg.msg_iovlen     = 1;
+    msg.msg_control    = ctrl;
+    msg.msg_controllen = sizeof(ctrl);
+    ssize_t n;
+    do {
+      n = ::recvmsg(conn, &msg, MSG_CMSG_CLOEXEC);
+    } while (n < 0 && errno == EINTR);
+    if (n < 0) {
+      throw_io(env, "recvmsg", errno);
+      return nullptr;
+    }
+
+    int fd = -1;
+    for (cmsghdr* c = CMSG_FIRSTHDR(&msg); c != nullptr; c = CMSG_NXTHDR(&msg, c)) {
+      if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS &&
+          c->cmsg_len == CMSG_LEN(sizeof(int))) {
+        std::memcpy(&fd, CMSG_DATA(c), sizeof(fd));
+        break;
+      }
+    }
+    char const* problem = nullptr;
+    if (n == 0) {
+      problem = "the peer closed the connection without a message";
+    } else if ((msg.msg_flags & MSG_CTRUNC) != 0) {
+      problem = "control data truncated (more than one fd)";
+    } else if ((msg.msg_flags & MSG_TRUNC) != 0) {
+      problem = "payload longer than the maximum";
+    } else if (fd < 0) {
+      problem = "the message carried no SCM_RIGHTS fd";
+    }
+    if (problem != nullptr) {
+      if (fd >= 0) { ::close(fd); }
+      cudf::jni::throw_java_exception(env, IO_EXCEPTION_CLASS, problem);
+      return nullptr;
+    }
+
+    jbyteArray out_payload = env->NewByteArray(static_cast<jsize>(n));
+    if (out_payload == nullptr) {
+      ::close(fd);
+      return nullptr;
+    }
+    env->SetByteArrayRegion(
+      out_payload, 0, static_cast<jsize>(n), reinterpret_cast<jbyte*>(payload));
+    jclass received_class = env->FindClass("com/nvidia/spark/rapids/jni/IpcMemUtils$ReceivedFd");
+    jmethodID ctor =
+      received_class == nullptr ? nullptr : env->GetMethodID(received_class, "<init>", "(I[BIII)V");
+    jobject received = ctor == nullptr ? nullptr
+                                       : env->NewObject(received_class,
+                                                        ctor,
+                                                        static_cast<jint>(fd),
+                                                        out_payload,
+                                                        static_cast<jint>(cred.pid),
+                                                        static_cast<jint>(cred.uid),
+                                                        static_cast<jint>(cred.gid));
+    // A Java exception is pending when any of these failed; the fd has no owner then.
+    if (received == nullptr) { ::close(fd); }
+    return received;
+  }
+  JNI_CATCH(env, nullptr);
+}
+
+JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_sendFd(
+  JNIEnv* env, jclass, jstring j_path, jbyteArray j_payload, jint j_fd)
+{
+  JNI_NULL_CHECK(env, j_path, "path is null", );
+  JNI_NULL_CHECK(env, j_payload, "payload is null", );
+  JNI_TRY
+  {
+    jsize const len = env->GetArrayLength(j_payload);
+    if (len < 1 || len > MAX_PAYLOAD) {
+      cudf::jni::throw_java_exception(
+        env,
+        "java/lang/IllegalArgumentException",
+        ("payload must be 1 to " + std::to_string(MAX_PAYLOAD) + " bytes: " + std::to_string(len))
+          .c_str());
+      return;
+    }
+    std::string path;
+    if (!to_string(env, j_path, path)) { return; }
+    sockaddr_un dest;
+    if (!to_sockaddr(path, dest)) {
+      cudf::jni::throw_java_exception(
+        env, "java/lang/IllegalArgumentException", ("socket path too long: " + path).c_str());
+      return;
+    }
+    char payload[MAX_PAYLOAD];
+    env->GetByteArrayRegion(j_payload, 0, len, reinterpret_cast<jbyte*>(payload));
+
+    int sock = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (sock < 0) {
+      throw_io(env, "socket(AF_UNIX, SOCK_SEQPACKET)", errno);
+      return;
+    }
+    int rc;
+    do {
+      rc = ::connect(sock, reinterpret_cast<sockaddr*>(&dest), sizeof(dest));
+    } while (rc < 0 && errno == EINTR);
+    if (rc < 0) {
+      int err = errno;
+      ::close(sock);
+      throw_io(env, "connect(" + path + ")", err);
+      return;
+    }
+
+    iovec iov{payload, static_cast<size_t>(len)};
+    alignas(cmsghdr) char ctrl[CMSG_SPACE(sizeof(int))];
+    std::memset(ctrl, 0, sizeof(ctrl));
+    msghdr msg{};
+    msg.msg_iov        = &iov;
+    msg.msg_iovlen     = 1;
+    msg.msg_control    = ctrl;
+    msg.msg_controllen = sizeof(ctrl);
+    cmsghdr* c         = CMSG_FIRSTHDR(&msg);
+    c->cmsg_level      = SOL_SOCKET;
+    c->cmsg_type       = SCM_RIGHTS;
+    c->cmsg_len        = CMSG_LEN(sizeof(int));
+    int const fd       = static_cast<int>(j_fd);
+    std::memcpy(CMSG_DATA(c), &fd, sizeof(fd));
+
+    ssize_t n;
+    do {
+      n = ::sendmsg(sock, &msg, MSG_NOSIGNAL);
+    } while (n < 0 && errno == EINTR);
+    int const err = errno;
+    ::close(sock);
+    if (n < 0) {
+      throw_io(env, "sendmsg(" + path + ")", err);
+      return;
+    }
+
+    // The receiver now holds its own copy of the open file description.
+    ::close(fd);
+  }
+  JNI_CATCH(env, );
+}
+
+JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_closeFd(JNIEnv* env,
+                                                                         jclass,
+                                                                         jint j_fd)
+{
+  JNI_TRY
+  {
+    // Not retried on EINTR: Linux releases the fd before close returns, even with EINTR.
+    if (::close(static_cast<int>(j_fd)) < 0 && errno != EINTR) {
+      throw_io(env, "close(" + std::to_string(j_fd) + ")", errno);
+    }
+  }
+  JNI_CATCH(env, );
+}
+
+// ---- Attributes ----
+
+JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_getMemPoolAttribute(
+  JNIEnv* env, jclass, jlong j_pool, jint j_attr)
+{
+  JNI_TRY
+  {
+    cudf::jni::auto_set_device(env);
+    cuuint64_t value = 0;
+    CUDF_CUDA_TRY(cudaMemPoolGetAttribute(
+      reinterpret_cast<cudaMemPool_t>(j_pool), static_cast<cudaMemPoolAttr>(j_attr), &value));
+    return static_cast<jlong>(value);
+  }
+  JNI_CATCH(env, 0);
+}
+
+JNIEXPORT jlongArray JNICALL
+Java_com_nvidia_spark_rapids_jni_IpcMemUtils_pointerAttributes(JNIEnv* env, jclass, jlong j_ptr)
+{
+  JNI_TRY
+  {
+    cudaPointerAttributes attr{};
+    cudaError_t rc = cudaPointerGetAttributes(&attr, reinterpret_cast<void const*>(j_ptr));
+    if (rc != cudaSuccess) { cudaGetLastError(); }
+    jlong vals[3] = {
+      static_cast<jlong>(rc), static_cast<jlong>(attr.type), static_cast<jlong>(attr.device)};
+    jlongArray out = env->NewLongArray(3);
+    if (out == nullptr) { return nullptr; }
+    env->SetLongArrayRegion(out, 0, 3, vals);
+    return out;
+  }
+  JNI_CATCH(env, nullptr);
+}
+
+}  // extern "C"

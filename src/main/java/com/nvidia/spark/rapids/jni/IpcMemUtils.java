@@ -1,0 +1,158 @@
+/*
+ * Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.nvidia.spark.rapids.jni;
+
+import ai.rapids.cudf.NativeDepsLoader;
+
+/**
+ * Utilities for sharing device memory between processes on the same host.
+ *
+ * <ul>
+ *   <li>File descriptor passing over a Unix domain socket. A CUDA memory pool is shared this
+ *       way: the exporting process gets a POSIX fd from {@code Cuda.memPoolExportToPosixFd}, and
+ *       the importing process needs its own copy of that fd for
+ *       {@code Cuda.memPoolImportFromPosixFd}. An fd number has no meaning in another process,
+ *       so it is sent with {@code SCM_RIGHTS}, and the kernel installs a duplicate in the
+ *       receiver. The receiver keeps one {@code SOCK_SEQPACKET} listening socket open with
+ *       {@link #listenFdReceiver} and takes one fd per connection with {@link #acceptFd}. Each
+ *       sender connects with {@link #sendFd} and sends a payload and an fd in one message.
+ *       {@link #acceptFd} returns the payload and the sender's pid, uid and gid
+ *       ({@code SO_PEERCRED}). Whether to accept the fd is the caller's decision.</li>
+ *   <li>Memory pool and pointer attributes, for diagnostics.</li>
+ * </ul>
+ */
+public final class IpcMemUtils {
+  static {
+    NativeDepsLoader.loadNativeDeps();
+  }
+
+  private IpcMemUtils() {}
+
+  // ---- File descriptor passing ----
+
+  /** Largest payload {@link #sendFd} sends and {@link #acceptFd} receives. */
+  public static final int MAX_PAYLOAD = 4096;
+
+  /** An fd received by {@link #acceptFd}, with the payload and the sender's credentials. */
+  public static final class ReceivedFd {
+    /** The received fd. The caller owns it. */
+    public final int fd;
+    /** The bytes sent with the fd. */
+    public final byte[] payload;
+    /** The sender's pid, uid and gid, as the kernel recorded them at connect. */
+    public final int pid;
+    public final int uid;
+    public final int gid;
+
+    // Called from native code by acceptFd.
+    ReceivedFd(int fd, byte[] payload, int pid, int uid, int gid) {
+      this.fd = fd;
+      this.payload = payload;
+      this.pid = pid;
+      this.uid = uid;
+      this.gid = gid;
+    }
+  }
+
+  /**
+   * Create an {@code AF_UNIX} {@code SOCK_SEQPACKET} socket listening at {@code path}. A socket
+   * at {@code path} owned by this process's user is removed first, without checking whether a
+   * process is still listening on it: the caller chooses a path no other live listener uses. Any
+   * other file at {@code path} is left in place and the call fails. Permissions on the socket file
+   * are the caller's to set.
+   *
+   * @param path the socket path, shorter than {@code sun_path} (108 bytes on Linux)
+   * @param backlog the {@code listen(2)} backlog: the number of connections that can wait between
+   *     a sender's {@code connect} and {@link #acceptFd} taking them. When the queue is full,
+   *     {@link #sendFd} blocks in {@code connect} until a connection is accepted. The kernel caps
+   *     it at {@code net.core.somaxconn}.
+   * @return the listening socket's fd, for {@link #acceptFd} and {@link #closeFdReceiver}
+   * @throws java.io.IOException if a file other than this user's socket is at {@code path}, or
+   *     the socket cannot be created, bound or put in listening state
+   */
+  public static native int listenFdReceiver(String path, int backlog);
+
+  /**
+   * Close a socket from {@link #listenFdReceiver} and remove {@code path} if it is a socket owned
+   * by this process's user.
+   */
+  public static native void closeFdReceiver(int listenFd, String path);
+
+  /**
+   * Accept one connection on {@code listenFd} and receive one message carrying a payload and
+   * exactly one fd. The connection is closed before this returns. A connection that fails, for
+   * example one closed without a message, throws and leaves {@code listenFd} listening, so a
+   * caller serving many senders logs the failure and calls this again.
+   *
+   * @param listenFd the fd returned by {@link #listenFdReceiver}
+   * @param timeoutMs the most to wait for a connection, and then for its message. Negative
+   *     waits without a limit.
+   * @return the fd, the payload and the sender's credentials
+   * @throws java.net.SocketTimeoutException if no connection or message arrives in time
+   * @throws java.io.IOException if the message carries no fd or more than one, its payload is
+   *     longer than {@link #MAX_PAYLOAD}, or the peer closes without sending
+   */
+  public static native ReceivedFd acceptFd(int listenFd, int timeoutMs);
+
+  /**
+   * Connect to the socket listening at {@code path}, send {@code payload} and {@code fd} in one
+   * message, then close {@code fd}. The receiver holds its own copy once this returns. If the
+   * send fails, {@code fd} is left open.
+   *
+   * @param path the path the receiver listens at
+   * @param payload 1 to {@link #MAX_PAYLOAD} bytes
+   * @param fd the fd to send
+   * @throws java.io.IOException if the connect or send fails
+   */
+  public static native void sendFd(String path, byte[] payload, int fd);
+
+  /**
+   * Close {@code fd}: an fd from {@link #acceptFd} that the caller does not use, or an fd that
+   * {@link #sendFd} left open after a failed send. The fd is released even if this throws.
+   *
+   * @param fd the fd to close
+   * @throws java.io.IOException if close fails, for example because {@code fd} is not open
+   */
+  public static native void closeFd(int fd);
+
+  // ---- Attributes ----
+
+  /** {@code cudaMemPoolAttrReleaseThreshold}. */
+  public static final int MEM_POOL_ATTR_RELEASE_THRESHOLD = 4;
+  /** {@code cudaMemPoolAttrReservedMemCurrent}. */
+  public static final int MEM_POOL_ATTR_RESERVED_MEM_CURRENT = 5;
+  /** {@code cudaMemPoolAttrReservedMemHigh}. */
+  public static final int MEM_POOL_ATTR_RESERVED_MEM_HIGH = 6;
+  /** {@code cudaMemPoolAttrUsedMemCurrent}. */
+  public static final int MEM_POOL_ATTR_USED_MEM_CURRENT = 7;
+  /** {@code cudaMemPoolAttrUsedMemHigh}. */
+  public static final int MEM_POOL_ATTR_USED_MEM_HIGH = 8;
+
+  /**
+   * {@code cudaMemPoolGetAttribute} for a 64-bit attribute of the pool at {@code memPoolHandle},
+   * one of the {@code MEM_POOL_ATTR_*} values.
+   */
+  public static native long getMemPoolAttribute(long memPoolHandle, int attr);
+
+  /**
+   * {@code cudaPointerGetAttributes(ptr)} as {@code {rc, type, device}}. {@code rc} is the
+   * {@code cudaError_t} (0 is success), {@code type} the {@code cudaMemoryType} (0 unregistered,
+   * 1 host, 2 device, 3 managed) and {@code device} the owning device, -2 when there is none.
+   * A failed lookup is returned in {@code rc}, not thrown.
+   */
+  public static native long[] pointerAttributes(long ptr);
+}
