@@ -51,7 +51,7 @@
     {
       "always_download" : true,
       "git_shallow" : false,
-      "git_tag" : "8d3cab5e2f539900f452a42bf8776ac2e2b11734",
+      "git_tag" : "54e10142fe644e846e4547e958506d963c991d54",
       "git_url" : "https://github.com/rapidsai/kvikio.git",
       "source_subdir" : "cpp",
       "version" : "27.02"
@@ -59,9 +59,8 @@
     "nanoarrow" : 
     {
       "always_download" : true,
-      "git_shallow" : false,
-      "git_tag" : "a579fbf5d192e85b6249935e117de7d02a6dc4e9",
-      "git_url" : "https://github.com/apache/arrow-nanoarrow.git",
+      "url" : "https://github.com/apache/arrow-nanoarrow/archive/refs/tags/apache-arrow-nanoarrow-0.8.0.tar.gz",
+      "url_hash" : "SHA256=1c5136edf5c1e9cd8c47c4e31dfe07d0e09c25f27be20c8d6e78a0f4a4ed3fae",
       "version" : "0.8.0"
     },
     "nvtx3" : 
@@ -83,7 +82,7 @@
     {
       "always_download" : true,
       "git_shallow" : false,
-      "git_tag" : "3762e0bd06ff87cdff19519640b55c0270e716f1",
+      "git_tag" : "e024d8bda293b478d4c33cc62d7305d9db382c13",
       "git_url" : "https://github.com/rapidsai/rmm.git",
       "source_subdir" : "cpp",
       "version" : "27.02"
@@ -91,9 +90,8 @@
     "rtcx" : 
     {
       "always_download" : true,
-      "git_shallow" : false,
-      "git_tag" : "d3e85e2801f72893de8f789674aa3eacf1f55878",
-      "git_url" : "https://github.com/rapidsai/librtcx.git",
+      "url" : "https://github.com/rapidsai/librtcx/archive/d3e85e2801f72893de8f789674aa3eacf1f55878.tar.gz",
+      "url_hash" : "SHA256=71403a379f56bf050be81a3bebf72f521fe3813053b1c81862153938928481b3",
       "version" : "0.2"
     },
     "spdlog" : 
@@ -118,7 +116,7 @@
       "always_download" : true,
       "git_shallow" : false,
       "git_tag" : "f8745da6ff1ad1e7bab384bd1f9d742439278e99",
-      "git_url" : "https://github.com/facebook/zstd.git",
+      "git_url" : "https://github.com/meta/zstd.git",
       "source_subdir" : "build/cmake",
       "version" : "1.5.7"
     }
