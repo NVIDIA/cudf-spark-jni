@@ -34,7 +34,9 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
+#include <mutex>
 #include <numeric>
 #include <stdexcept>
 #include <thread>
@@ -439,8 +441,33 @@ TEST_F(CudaMemcpyTests, StreamSyncOnExceptionDrainsOnThrow)
 TEST_F(CudaMemcpyTests, StreamSyncOnExceptionIsNoOpOnNormalExit)
 {
   struct callback_gate {
-    std::atomic<bool> release{false};
+    std::mutex mu;
+    std::condition_variable cv;
+    bool release{false};
+    bool guard_exited{false};
+    std::atomic<bool> timed_out{false};
     std::atomic<bool> done{false};
+  };
+
+  struct watchdog_cleanup {
+    callback_gate& gate;
+    rmm::cuda_stream& stream;
+    std::thread watchdog;
+
+    ~watchdog_cleanup()
+    {
+      {
+        std::lock_guard<std::mutex> lock{gate.mu};
+        gate.guard_exited = true;
+        gate.release      = true;
+      }
+      gate.cv.notify_all();
+      if (watchdog.joinable()) { watchdog.join(); }
+      try {
+        stream.synchronize();
+      } catch (...) {
+      }
+    }
   };
 
   rmm::cuda_stream stream;
@@ -450,26 +477,50 @@ TEST_F(CudaMemcpyTests, StreamSyncOnExceptionIsNoOpOnNormalExit)
               stream_ref.get(),
               [](void* arg) {
                 auto* g = static_cast<callback_gate*>(arg);
-                auto const deadline =
-                  std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
-                while (!g->release.load(std::memory_order_acquire) &&
-                       std::chrono::steady_clock::now() < deadline) {
-                  std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                {
+                  std::unique_lock<std::mutex> lock{g->mu};
+                  g->cv.wait(lock, [g] { return g->release; });
                 }
                 g->done.store(true, std::memory_order_release);
               },
               &gate),
             cudaSuccess);
 
+  // Break a deadlock if `~stream_sync_on_exception` erroneously synchronizes on normal exit,
+  // without letting a scheduling pause before the assertion expire the callback.
+  watchdog_cleanup cleanup{gate, stream};
+  cleanup.watchdog = std::thread{[&gate] {
+    std::unique_lock<std::mutex> lock{gate.mu};
+    gate.cv.wait_for(
+      lock, std::chrono::seconds(5), [&gate] { return gate.guard_exited || gate.release; });
+    if (!gate.guard_exited) {
+      gate.timed_out.store(true, std::memory_order_release);
+      gate.release = true;
+      lock.unlock();
+      gate.cv.notify_all();
+    }
+  }};
+
   {
     spark_rapids_jni::stream_sync_on_exception guard{stream_ref};
   }
+  {
+    std::lock_guard<std::mutex> lock{gate.mu};
+    gate.guard_exited = true;
+  }
+  gate.cv.notify_all();
 
   // Normal scope exit must not synchronize the stream, so the gated host callback is still pending.
+  EXPECT_FALSE(gate.timed_out.load(std::memory_order_acquire));
   EXPECT_FALSE(gate.done.load(std::memory_order_acquire));
 
-  // Release the callback and drain the stream before `gate` is destroyed.
-  gate.release.store(true, std::memory_order_release);
+  // Release the callback, join the watchdog, and drain the stream before `gate` is destroyed.
+  {
+    std::lock_guard<std::mutex> lock{gate.mu};
+    gate.release = true;
+  }
+  gate.cv.notify_all();
+  cleanup.watchdog.join();
   stream.synchronize();
   EXPECT_TRUE(gate.done.load(std::memory_order_acquire));
 }
