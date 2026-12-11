@@ -2214,7 +2214,8 @@ TYPED_TEST(StringToFloatTests, InvalidValues)
 
 TYPED_TEST(StringToFloatTests, ANSIInvalids)
 {
-  cudf::test::strings_column_wrapper in[] = {{"A"}, {"."}, {"e"}};
+  cudf::test::strings_column_wrapper in[] = {
+    {"A"}, {"."}, {"e"}, {"infx"}, {"infinityx"}, {"INFINITY AND BEYOND"}, {std::string(40, ' ')}};
 
   for (auto& col : in) {
     try {
@@ -2227,6 +2228,68 @@ TYPED_TEST(StringToFloatTests, ANSIInvalids)
       EXPECT_EQ(e.get_row_number(), 0);
     }
   }
+}
+
+TYPED_TEST(StringToFloatTests, InfAndNoDigitAcrossWindows)
+{
+  std::vector<std::string> const valid_inputs{std::string(29, ' ') + "inf",
+                                              std::string(31, ' ') + "inf",
+                                              std::string(32, ' ') + "inf",
+                                              std::string(40, ' ') + "inf",
+                                              std::string(25, ' ') + "Infinity",
+                                              std::string(28, ' ') + "Infinity",
+                                              std::string(31, ' ') + "+inf",
+                                              std::string(31, ' ') + "-Infinity",
+                                              std::string(32, ' ') + "-Infinity",
+                                              "inf" + std::string(30, ' '),
+                                              "Infinity" + std::string(30, ' '),
+                                              "+Infinity" + std::string(29, ' ')};
+  auto const valid_in =
+    cudf::test::strings_column_wrapper{valid_inputs.begin(), valid_inputs.end()};
+  auto const pos_inf = std::numeric_limits<TypeParam>::infinity();
+  auto const neg_inf = -std::numeric_limits<TypeParam>::infinity();
+  test::fixed_width_column_wrapper<TypeParam> const expected_valid{
+    {pos_inf,
+     pos_inf,
+     pos_inf,
+     pos_inf,
+     pos_inf,
+     pos_inf,
+     pos_inf,
+     neg_inf,
+     neg_inf,
+     pos_inf,
+     pos_inf,
+     pos_inf},
+    {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}};
+  for (bool ansi : {false, true}) {
+    auto const result = spark_rapids_jni::string_to_float(data_type{type_to_id<TypeParam>()},
+                                                          strings_column_view{valid_in},
+                                                          ansi,
+                                                          cudf::get_default_stream());
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected_valid);
+  }
+
+  std::vector<std::string> const invalid_inputs{std::string(32, ' '),
+                                                std::string(40, ' '),
+                                                std::string(40, ' ') + "+",
+                                                std::string(40, ' ') + "-",
+                                                std::string(40, ' ') + "f",
+                                                std::string(40, ' ') + ".",
+                                                std::string(40, ' ') + "e5",
+                                                std::string(31, ' ') + "+ ",
+                                                std::string(31, ' ') + "infx",
+                                                std::string(28, ' ') + "Infinityx",
+                                                "inff",
+                                                "infinityd",
+                                                "naninf"};
+  auto const invalid_in =
+    cudf::test::strings_column_wrapper{invalid_inputs.begin(), invalid_inputs.end()};
+  auto const result = spark_rapids_jni::string_to_float(data_type{type_to_id<TypeParam>()},
+                                                        strings_column_view{invalid_in},
+                                                        false,
+                                                        cudf::get_default_stream());
+  EXPECT_EQ(result->null_count(), static_cast<size_type>(invalid_inputs.size()));
 }
 
 TYPED_TEST(StringToFloatTests, TrickyValues)
