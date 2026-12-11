@@ -151,6 +151,10 @@ class stream_sync_on_exception {
     if (std::uncaught_exceptions() > uncaught_) {
       auto const status = cudaStreamSynchronize(stream_.get());
       if (status != cudaSuccess) {
+        // Clear only when synchronizing fails: unlike drain_stream_on_error (which follows a failed
+        // copy inside the library), a successful sync here produced no CUDA error, and calling
+        // cudaGetLastError() unconditionally could silently discard an unrelated unchecked error in
+        // the caller's thread-local CUDA error slot.
         static_cast<void>(cudaGetLastError());
         try {
           CUDF_LOG_ERROR("Failed to synchronize stream during exception unwind: %s",
