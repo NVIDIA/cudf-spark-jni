@@ -49,11 +49,11 @@ namespace spark_rapids_jni {
  * On failure both paths make a best-effort drain of the stream before returning:
  * a successful same-stream wait covers all work already submitted to that
  * stream, but a failed or unsupported sync (e.g. on an invalid or capturing
- * stream) is not a completion certificate; if the drain itself fails, its error
- * is logged via `CUDF_LOG_ERROR` and cleared, while the original submission
- * status is still returned. The failure-path drains
- * are this project's addition and diverge from the cudf upstream wrapper on the
- * failure path.
+ * stream) is not a completion certificate. Any sticky CUDA error (from the
+ * failed copy or a failed drain) is cleared with `cudaGetLastError()`, a drain
+ * failure is logged via `CUDF_LOG_ERROR`, and the original submission status is
+ * still returned. The failure-path drains are this project's addition and
+ * diverge from the cudf upstream wrapper on the failure path.
  *
  * @param dsts Host pointer to a list of destination pointers.
  * @param srcs Host pointer to a list of source pointers.
@@ -152,8 +152,11 @@ class stream_sync_on_exception {
       auto const status = cudaStreamSynchronize(stream_.get());
       if (status != cudaSuccess) {
         static_cast<void>(cudaGetLastError());
-        CUDF_LOG_ERROR("Failed to synchronize stream during exception unwind: %s",
-                       cudaGetErrorString(status));
+        try {
+          CUDF_LOG_ERROR("Failed to synchronize stream during exception unwind: %s",
+                         cudaGetErrorString(status));
+        } catch (...) {
+        }
       }
     }
   }
