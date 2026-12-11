@@ -82,7 +82,7 @@
     {
       "always_download" : true,
       "git_shallow" : false,
-      "git_tag" : "e024d8bda293b478d4c33cc62d7305d9db382c13",
+      "git_tag" : "e5a2f2fbfabbe98ec762681fb5ff28c057eda06c",
       "git_url" : "https://github.com/rapidsai/rmm.git",
       "source_subdir" : "cpp",
       "version" : "27.02"
