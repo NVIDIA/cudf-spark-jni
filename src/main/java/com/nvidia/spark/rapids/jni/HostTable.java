@@ -16,6 +16,7 @@
 
 package com.nvidia.spark.rapids.jni;
 
+import ai.rapids.cudf.AssertEmptyNulls;
 import ai.rapids.cudf.ColumnVector;
 import ai.rapids.cudf.Cuda;
 import ai.rapids.cudf.DeviceMemoryBuffer;
@@ -40,8 +41,8 @@ public class HostTable implements AutoCloseable {
    * Copies a device table to a host table asynchronously.
    * NOTE: The caller must keep both the input device {@code table} and the returned
    * {@link HostTable} (and its host buffer) alive and unmodified until {@code stream} is
-   * synchronized (or {@link #toTableAsync(Cuda.Stream)} returns on the same stream); otherwise
-   * a pending D2H copy may read freed device memory or write into freed or recycled host memory.
+   * synchronized; otherwise a pending D2H copy may read freed device memory or write into freed
+   * or recycled host memory.
    * @param table device table to copy
    * @param stream stream to use for the copy
    * @return host table
@@ -111,12 +112,11 @@ public class HostTable implements AutoCloseable {
   }
 
   /**
-   * Copies the host table to a device table on the given stream.
-   * NOTE: Although named {@code toTableAsync}, this method synchronizes {@code stream}
-   * immediately after submitting the H2D copy and before constructing and returning the
-   * device {@link Table}. On failure before that sync, it attempts a best-effort
-   * {@code stream.sync()} before releasing the device buffer and unwinding so the caller
-   * can safely close or reuse this {@link HostTable}.
+   * Copies the host table to a device table asynchronously on the given stream.
+   * NOTE: The caller must synchronize {@code stream} before closing or reusing this
+   * {@link HostTable} (or its host buffer), and before reading the returned {@link Table}
+   * on any other stream. On failure, this method attempts a best-effort {@code stream.sync()}
+   * before releasing the device buffer and unwinding.
    * @param stream stream to use for the copy
    * @return device table
    */
@@ -130,17 +130,21 @@ public class HostTable implements AutoCloseable {
     DeviceMemoryBuffer devBuffer = null;
     long[] columnViewHandles = null;
     ColumnVector[] columns = null;
-    boolean syncAttempted = false;
     boolean done = false;
     Throwable primary = null;
     try {
       devBuffer = allocator.allocate(size, stream);
       devBuffer.copyFromHostBufferAsync(hostBuffer, stream);
-      // Synchronize before constructing columns so the H2D copy completes before
-      // default-stream assertions (-ea) inspect device buffers and before the caller
-      // can close or reuse hostBuffer.
-      syncAttempted = true;
-      syncStream.run();
+      if (AssertEmptyNulls.class.desiredAssertionStatus()
+          && stream.getStream() != Cuda.DEFAULT_STREAM.getStream()) {
+        // Under -ea, ColumnView.<init> runs AssertEmptyNulls.assertNullsAreEmpty on
+        // Cuda.DEFAULT_STREAM; order the default stream after stream on the GPU without
+        // host synchronization.
+        try (Cuda.Event event = new Cuda.Event()) {
+          event.record(stream);
+          Cuda.DEFAULT_STREAM.waitOn(event);
+        }
+      }
       long hostToDevPtrOffset = devBuffer.getAddress() - hostBuffer.getAddress();
       columnViewHandles = toDeviceColumnViews(nativeTableView, hostToDevPtrOffset);
       // The handles are owned by this cleanup from here on; each slot is zeroed
@@ -161,10 +165,10 @@ public class HostTable implements AutoCloseable {
       primary = t;
       throw t;
     } finally {
-      if (!syncAttempted) {
-        // Allocation or H2D submission threw before the normal sync; drain any pending
-        // producer D2H or partial H2D on this stream before freeing devBuffer or letting
-        // the caller close hostBuffer. Never mask the primary throw.
+      if (!done) {
+        // Allocation, H2D submission, event ordering, or table construction threw; drain
+        // any pending work on stream before freeing devBuffer or unwinding. Never mask
+        // the primary throw.
         try {
           syncStream.run();
         } catch (Throwable t2) {
@@ -223,6 +227,15 @@ public class HostTable implements AutoCloseable {
         }
       }
       if (primary == null && cleanupErr != null) {
+        // done == true succeeded, so the H2D copy may still be in flight; drain stream
+        // before table.close() drops the final refcount on devBuffer.
+        try {
+          syncStream.run();
+        } catch (Throwable t2) {
+          if (t2 != cleanupErr) {
+            cleanupErr.addSuppressed(t2);
+          }
+        }
         if (table != null) {
           try {
             table.close();
@@ -245,7 +258,22 @@ public class HostTable implements AutoCloseable {
    * @return device table
    */
   public Table toTable(Cuda.Stream stream) {
-    return toTableAsync(stream);
+    return toTable(stream, DeviceMemoryBuffer::allocate, stream::sync);
+  }
+
+  Table toTable(Cuda.Stream stream, DeviceBufferAllocator allocator, Runnable syncStream) {
+    Table table = toTableAsync(stream, allocator, syncStream);
+    try {
+      syncStream.run();
+      return table;
+    } catch (Throwable t) {
+      try {
+        table.close();
+      } catch (Throwable t2) {
+        t.addSuppressed(t2);
+      }
+      throw t;
+    }
   }
 
   /**

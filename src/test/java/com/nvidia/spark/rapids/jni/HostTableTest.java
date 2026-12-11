@@ -80,10 +80,16 @@ public class HostTableTest {
   @Test
   public void testRoundTripAsyncNonDefaultStream() {
     try (Cuda.Stream stream = new Cuda.Stream(true);
-         Table expected = buildTable();
-         HostTable ht = HostTable.fromTableAsync(expected, stream);
-         Table actual = ht.toTableAsync(stream)) {
-      AssertUtils.assertTablesAreEqual(expected, actual);
+         Table expected = buildTable()) {
+      // buildTable() populates device buffers on DEFAULT_STREAM; synchronize it before
+      // reading expected on a non-blocking stream. Use fromTable so D2H finishes before
+      // testing toTableAsync's non-default-stream H2D and assertion event ordering.
+      Cuda.DEFAULT_STREAM.sync();
+      try (HostTable ht = HostTable.fromTable(expected, stream);
+           Table actual = ht.toTableAsync(stream)) {
+        stream.sync();
+        AssertUtils.assertTablesAreEqual(expected, actual);
+      }
     }
   }
 
@@ -115,6 +121,7 @@ public class HostTableTest {
           assertEquals((byte) 0, buf.getByte(i), "non-zero padding byte at offset " + i);
         }
         try (Table actual = ht.toTableAsync(Cuda.DEFAULT_STREAM)) {
+          Cuda.DEFAULT_STREAM.sync();
           AssertUtils.assertTablesAreEqual(expected, actual);
         }
       }
@@ -140,6 +147,7 @@ public class HostTableTest {
           assertEquals((byte) 0, buf.getByte(i), "non-zero string offsets padding byte at offset " + i);
         }
         try (Table actual = ht.toTableAsync(Cuda.DEFAULT_STREAM)) {
+          Cuda.DEFAULT_STREAM.sync();
           AssertUtils.assertTablesAreEqual(expected, actual);
         }
       }
@@ -188,6 +196,7 @@ public class HostTableTest {
           assertEquals((byte) 0, buf.getByte(i), "non-zero padding byte at offset " + i);
         }
         try (Table actual = ht.toTableAsync(Cuda.DEFAULT_STREAM)) {
+          Cuda.DEFAULT_STREAM.sync();
           AssertUtils.assertTablesAreEqual(expected, actual);
         }
       }
@@ -219,10 +228,28 @@ public class HostTableTest {
         // non-empty-nulls check fails. The row's bytes are zero, so no out-of-bounds string
         // data can be read before the assert fires.
         ht.getHostBuffer().setInt(offStart + 4L * Integer.BYTES, 0);
+        AtomicInteger syncCalls = new AtomicInteger();
+        AtomicInteger syncCallsAtDevBufferClose = new AtomicInteger(-1);
+        Runnable spySync = () -> {
+          syncCalls.incrementAndGet();
+          Cuda.DEFAULT_STREAM.sync();
+        };
         AssertionError err = assertThrows(AssertionError.class,
-            () -> ht.toTableAsync(Cuda.DEFAULT_STREAM));
+            () -> ht.toTableAsync(Cuda.DEFAULT_STREAM,
+                (size, stream) -> {
+                  DeviceMemoryBuffer buf = DeviceMemoryBuffer.allocate(size, stream);
+                  buf.setEventHandler(refCount -> {
+                    if (refCount == 0) {
+                      syncCallsAtDevBufferClose.set(syncCalls.get());
+                    }
+                  });
+                  return buf;
+                },
+                spySync));
         assertTrue(err.getMessage().contains("non-empty nulls"),
             "unexpected exception: " + err);
+        assertEquals(1, syncCalls.get());
+        assertEquals(1, syncCallsAtDevBufferClose.get());
       } finally {
         ht.close();
       }
@@ -234,9 +261,9 @@ public class HostTableTest {
 
   /**
    * Reflectively zeroes {@code nativeTableView} before {@code toTableAsync} is invoked so
-   * {@code toDeviceColumnViews} rejects the null table handle after the H2D copy and sync.
-   * Verifies that the original exception surfaces and cleanup releases {@code devBuffer}
-   * without leaving stream work referencing freed memory.
+   * {@code toDeviceColumnViews} rejects the null table handle while the H2D copy is pending.
+   * Verifies that the original exception surfaces and cleanup drains {@code stream} before
+   * releasing {@code devBuffer}.
    */
   @Test
   public void testToTableAsyncCleanupDrainsStreamWithH2DPending() {
@@ -250,12 +277,30 @@ public class HostTableTest {
         nativeTableViewField.setAccessible(true);
         savedHandle = nativeTableViewField.getLong(ht);
         nativeTableViewField.setLong(ht, 0L);
-        // copyFromHostBufferAsync and stream.sync() run first; the zeroed handle then makes
-        // native view construction throw.
+        AtomicInteger syncCalls = new AtomicInteger();
+        AtomicInteger syncCallsAtDevBufferClose = new AtomicInteger(-1);
+        Runnable spySync = () -> {
+          syncCalls.incrementAndGet();
+          Cuda.DEFAULT_STREAM.sync();
+        };
+        // copyFromHostBufferAsync runs first; the zeroed handle then makes native view
+        // construction throw while H2D may still be in flight.
         RuntimeException err = assertThrows(RuntimeException.class,
-            () -> ht.toTableAsync(Cuda.DEFAULT_STREAM));
+            () -> ht.toTableAsync(Cuda.DEFAULT_STREAM,
+                (size, stream) -> {
+                  DeviceMemoryBuffer buf = DeviceMemoryBuffer.allocate(size, stream);
+                  buf.setEventHandler(refCount -> {
+                    if (refCount == 0) {
+                      syncCallsAtDevBufferClose.set(syncCalls.get());
+                    }
+                  });
+                  return buf;
+                },
+                spySync));
         assertTrue(err.getMessage().contains("table is null"),
             "unexpected exception: " + err);
+        assertEquals(1, syncCalls.get());
+        assertEquals(1, syncCallsAtDevBufferClose.get());
       } catch (NoSuchFieldException | IllegalAccessException e) {
         throw new IllegalStateException("reflection setup failed", e);
       } finally {
@@ -327,21 +372,209 @@ public class HostTableTest {
   }
 
   @Test
-  public void testToTableAsyncDoesNotDoubleSyncWhenSyncThrows() {
-    try (Table t = buildTable();
-         HostTable ht = HostTable.fromTableAsync(t, Cuda.DEFAULT_STREAM)) {
-      RuntimeException syncFailure = new RuntimeException("simulated sync failure");
+  public void testToTableAsyncDoesNotSyncDefaultStream() {
+    try (Table expected = buildTable();
+         HostTable ht = HostTable.fromTable(expected, Cuda.DEFAULT_STREAM)) {
       AtomicInteger syncCalls = new AtomicInteger();
       Runnable spySync = () -> {
         syncCalls.incrementAndGet();
-        // Drain the real stream before simulating a sync failure so devBuffer/ht close is safe.
+        Cuda.DEFAULT_STREAM.sync();
+      };
+      try (Table actual = ht.toTableAsync(Cuda.DEFAULT_STREAM,
+          DeviceMemoryBuffer::allocate, spySync)) {
+        assertEquals(0, syncCalls.get());
+        Cuda.DEFAULT_STREAM.sync();
+        AssertUtils.assertTablesAreEqual(expected, actual);
+      }
+    }
+  }
+
+  @Test
+  public void testToTableAsyncDoesNotSyncNonDefaultStream() {
+    try (Cuda.Stream stream = new Cuda.Stream(true);
+         Table expected = buildTable()) {
+      Cuda.DEFAULT_STREAM.sync();
+      try (HostTable ht = HostTable.fromTable(expected, stream)) {
+        AtomicInteger syncCalls = new AtomicInteger();
+        Runnable spySync = () -> {
+          syncCalls.incrementAndGet();
+          stream.sync();
+        };
+        try (Table actual = ht.toTableAsync(stream, DeviceMemoryBuffer::allocate, spySync)) {
+          assertEquals(0, syncCalls.get());
+          stream.sync();
+          AssertUtils.assertTablesAreEqual(expected, actual);
+        }
+      }
+    }
+  }
+
+  @Test
+  public void testToTableSyncsOnceOnHappyPath() {
+    try (Table expected = buildTable();
+         HostTable ht = HostTable.fromTable(expected, Cuda.DEFAULT_STREAM)) {
+      AtomicInteger syncCalls = new AtomicInteger();
+      AtomicBoolean devBufferClosedToZero = new AtomicBoolean();
+      Runnable spySync = () -> {
+        syncCalls.incrementAndGet();
+        Cuda.DEFAULT_STREAM.sync();
+      };
+      try (Table actual = ht.toTable(Cuda.DEFAULT_STREAM,
+          (size, stream) -> {
+            DeviceMemoryBuffer buf = DeviceMemoryBuffer.allocate(size, stream);
+            buf.setEventHandler(refCount -> {
+              if (refCount == 0) {
+                devBufferClosedToZero.set(true);
+              }
+            });
+            return buf;
+          },
+          spySync)) {
+        assertEquals(1, syncCalls.get());
+        AssertUtils.assertTablesAreEqual(expected, actual);
+      }
+      assertTrue(devBufferClosedToZero.get());
+    }
+  }
+
+  @Test
+  public void testToTableClosesTableWhenSyncThrows() {
+    try (Table expected = buildTable();
+         HostTable ht = HostTable.fromTable(expected, Cuda.DEFAULT_STREAM)) {
+      RuntimeException syncFailure = new RuntimeException("simulated sync failure");
+      AtomicInteger syncCalls = new AtomicInteger();
+      AtomicBoolean devBufferClosedToZero = new AtomicBoolean();
+      Runnable spySync = () -> {
+        syncCalls.incrementAndGet();
+        // Drain the real stream before simulating a sync failure so table.close() is safe.
         Cuda.DEFAULT_STREAM.sync();
         throw syncFailure;
       };
       RuntimeException thrown = assertThrows(RuntimeException.class,
-          () -> ht.toTableAsync(Cuda.DEFAULT_STREAM, DeviceMemoryBuffer::allocate, spySync));
+          () -> ht.toTable(Cuda.DEFAULT_STREAM,
+              (size, stream) -> {
+                DeviceMemoryBuffer buf = DeviceMemoryBuffer.allocate(size, stream);
+                buf.setEventHandler(refCount -> {
+                  if (refCount == 0) {
+                    devBufferClosedToZero.set(true);
+                  }
+                });
+                return buf;
+              },
+              spySync));
       assertSame(syncFailure, thrown);
       assertEquals(1, syncCalls.get());
+      assertTrue(devBufferClosedToZero.get());
+      assertEquals(0, thrown.getSuppressed().length);
+    }
+  }
+
+  @Test
+  public void testToTablePreservesSyncFailureWhenTableCloseThrows() {
+    try (Table expected = buildTable();
+         HostTable ht = HostTable.fromTable(expected, Cuda.DEFAULT_STREAM)) {
+      RuntimeException syncFailure = new RuntimeException("simulated sync failure");
+      RuntimeException closeFailure = new RuntimeException("simulated table close failure");
+      AtomicInteger syncCalls = new AtomicInteger();
+      Runnable spySync = () -> {
+        syncCalls.incrementAndGet();
+        // Drain the real stream before simulating a sync failure so table.close() is safe.
+        Cuda.DEFAULT_STREAM.sync();
+        throw syncFailure;
+      };
+      RuntimeException thrown = assertThrows(RuntimeException.class,
+          () -> ht.toTable(Cuda.DEFAULT_STREAM,
+              (size, stream) -> {
+                DeviceMemoryBuffer buf = DeviceMemoryBuffer.allocate(size, stream);
+                buf.setEventHandler(refCount -> {
+                  if (refCount == 0) {
+                    throw closeFailure;
+                  }
+                });
+                return buf;
+              },
+              spySync));
+      assertSame(syncFailure, thrown);
+      assertEquals(1, syncCalls.get());
+      assertEquals(1, thrown.getSuppressed().length);
+      Throwable cur = thrown.getSuppressed()[0];
+      boolean found = false;
+      while (cur != null) {
+        if (cur == closeFailure) {
+          found = true;
+          break;
+        }
+        cur = cur.getCause();
+      }
+      assertTrue(found,
+          "expected closeFailure in suppressed cause chain: " + thrown.getSuppressed()[0]);
+    }
+  }
+
+  @Test
+  public void testToTableAsyncDrainsStreamBeforeDevBufferCloseOnCopyFailure() {
+    try (Table expected = buildTable();
+         HostTable ht = HostTable.fromTableAsync(expected, Cuda.DEFAULT_STREAM)) {
+      AtomicInteger syncCalls = new AtomicInteger();
+      AtomicInteger syncCallsAtDevBufferClose = new AtomicInteger(-1);
+      Runnable spySync = () -> {
+        syncCalls.incrementAndGet();
+        Cuda.DEFAULT_STREAM.sync();
+      };
+      // Returning a 0-byte buffer forces copyFromHostBufferAsync to fail its bounds check.
+      Throwable thrown = assertThrows(Throwable.class,
+          () -> ht.toTableAsync(Cuda.DEFAULT_STREAM,
+              (size, stream) -> {
+                DeviceMemoryBuffer buf = DeviceMemoryBuffer.allocate(0, stream);
+                buf.setEventHandler(refCount -> {
+                  if (refCount == 0) {
+                    syncCallsAtDevBufferClose.set(syncCalls.get());
+                  }
+                });
+                return buf;
+              },
+              spySync));
+      assertTrue(thrown instanceof AssertionError || thrown instanceof IllegalArgumentException,
+          "unexpected exception: " + thrown);
+      assertEquals(1, syncCalls.get());
+      assertEquals(1, syncCallsAtDevBufferClose.get());
+      assertEquals(0, thrown.getSuppressed().length);
+    }
+  }
+
+  @Test
+  public void testToTableAsyncDrainsStreamBeforeTableCloseOnCleanupFailure() {
+    try (Table expected = buildTable();
+         HostTable ht = HostTable.fromTable(expected, Cuda.DEFAULT_STREAM)) {
+      RuntimeException closeFailure = new RuntimeException("simulated devBuffer close failure");
+      AtomicInteger syncCalls = new AtomicInteger();
+      AtomicInteger syncCallsAtFirstClose = new AtomicInteger(-1);
+      AtomicInteger syncCallsAtFinalClose = new AtomicInteger(-1);
+      AtomicBoolean closeThrown = new AtomicBoolean();
+      Runnable spySync = () -> {
+        syncCalls.incrementAndGet();
+        Cuda.DEFAULT_STREAM.sync();
+      };
+      RuntimeException thrown = assertThrows(RuntimeException.class,
+          () -> ht.toTableAsync(Cuda.DEFAULT_STREAM,
+              (size, stream) -> {
+                DeviceMemoryBuffer buf = DeviceMemoryBuffer.allocate(size, stream);
+                buf.setEventHandler(refCount -> {
+                  if (refCount > 0 && closeThrown.compareAndSet(false, true)) {
+                    syncCallsAtFirstClose.set(syncCalls.get());
+                    throw closeFailure;
+                  }
+                  if (refCount == 0) {
+                    syncCallsAtFinalClose.set(syncCalls.get());
+                  }
+                });
+                return buf;
+              },
+              spySync));
+      assertSame(closeFailure, thrown);
+      assertEquals(0, syncCallsAtFirstClose.get());
+      assertEquals(1, syncCalls.get());
+      assertEquals(1, syncCallsAtFinalClose.get());
       assertEquals(0, thrown.getSuppressed().length);
     }
   }
@@ -372,6 +605,7 @@ public class HostTableTest {
     try (Table t = expected) {
       try (HostTable ht = HostTable.fromTableAsync(t, Cuda.DEFAULT_STREAM)) {
         try (Table actual = ht.toTableAsync(Cuda.DEFAULT_STREAM)) {
+          Cuda.DEFAULT_STREAM.sync();
           AssertUtils.assertTablesAreEqual(expected, actual);
         }
       }
