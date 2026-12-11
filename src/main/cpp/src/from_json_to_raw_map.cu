@@ -1716,7 +1716,7 @@ conversion_gates compute_transform_gates(extraction_spec first,
 
   int32_t gates_host[num_gates];
   CUDF_CUDA_TRY(
-    cudaMemcpyAsync(gates_host, gates.data(), sizeof(gates_host), cudaMemcpyDefault, stream.get()));
+    spark_rapids_jni::memcpy_async(gates_host, gates.data(), sizeof(gates_host), stream));
   stream.sync();
   return {{first, gates_host[0] != 0},
           {second, gates_host[1] != 0},

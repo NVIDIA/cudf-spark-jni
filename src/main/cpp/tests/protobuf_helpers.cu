@@ -909,7 +909,7 @@ TEST_F(ProtobufHelpersTest, DecodeUploadsCompleteBeforeRetryableOom)
     0x08, 0x07, 0x12, 0x02, 'h', 'i', 0x18, 0x01, 0xc0, 0xb8, 0x02, 0x09};
   cudf::test::lists_column_wrapper<uint8_t> const input{
     {0x08, 0x07, 0x12, 0x02, 'h', 'i', 0x18, 0x01, 0xc0, 0xb8, 0x02, 0x09}, {}};
-  cudf::detail::sync_stream(cudf::get_default_stream());
+  cudf::get_default_stream().sync();
 
   rmm::cuda_stream stream{rmm::cuda_stream::flags::non_blocking};
   rmm::mr::cuda_async_memory_resource upstream;
@@ -997,7 +997,7 @@ TEST_F(ProtobufHelpersTest, DecodeUploadsCompleteBeforeRetryableOom)
     auto const num_oom_rows = 4096;
     auto const big_input =
       make_repeated_binary_column(row0, num_oom_rows, cudf::get_default_stream(), upstream);
-    cudf::detail::sync_stream(cudf::get_default_stream());
+    cudf::get_default_stream().sync();
 
     int int32_row_allocs = 0;
     rmm::mr::callback_memory_resource temporary_mr{

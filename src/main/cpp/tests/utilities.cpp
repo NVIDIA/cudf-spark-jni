@@ -26,8 +26,40 @@
 
 #include <rmm/device_uvector.hpp>
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <vector>
+
+namespace {
+
+template <std::size_t N>
+void copy_host_to_device_batch_sync(std::array<void*, N> const& raw_dsts,
+                                    std::array<void const*, N> const& raw_srcs,
+                                    std::array<std::size_t, N> const& raw_sizes,
+                                    cuda::stream_ref stream)
+{
+  std::array<void*, N> dsts{};
+  std::array<void const*, N> srcs{};
+  std::array<std::size_t, N> sizes{};
+  std::size_t count = 0;
+  for (std::size_t i = 0; i < N; ++i) {
+    if (raw_sizes[i] > 0) {
+      dsts[count]  = raw_dsts[i];
+      srcs[count]  = raw_srcs[i];
+      sizes[count] = raw_sizes[i];
+      ++count;
+    }
+  }
+  if (count > 0) {
+    CUDF_CUDA_TRY(
+      spark_rapids_jni::memcpy_batch_async(dsts.data(), srcs.data(), sizes.data(), count, stream));
+    stream.sync();
+  }
+}
+
+}  // namespace
 
 class UtilitiesTest : public cudf::test::BaseFixture {};
 
@@ -55,65 +87,55 @@ TEST_F(UtilitiesTest, BitwiseOr)
   // 2 buffers
   {
     std::vector<cudf::bitmask_type> a{0x10011001, 0x0000ffff, 0xffff0000, 0x01010101, 0xab000000};
-    rmm::device_uvector<cudf::bitmask_type> da(a.size(), stream);
-    CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
-      da.data(), a.data(), sizeof(cudf::bitmask_type) * a.size(), stream));
     std::vector<cudf::bitmask_type> b{0x01100000, 0xffff0000, 0xffff0000, 0xf000000f, 0x000100ab};
-    rmm::device_uvector<cudf::bitmask_type> db(b.size(), stream);
-    CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
-      db.data(), b.data(), sizeof(cudf::bitmask_type) * b.size(), stream));
     std::vector<cudf::bitmask_type> expect{
       0x11111001, 0xffffffff, 0xffff0000, 0xf101010f, 0xab0100ab};
+    std::vector<cudf::bitmask_type> result(expect.size());
+    rmm::device_uvector<cudf::bitmask_type> da(a.size(), stream);
+    rmm::device_uvector<cudf::bitmask_type> db(b.size(), stream);
+    copy_host_to_device_batch_sync<2>(
+      {da.data(), db.data()},
+      {a.data(), b.data()},
+      {sizeof(cudf::bitmask_type) * a.size(), sizeof(cudf::bitmask_type) * b.size()},
+      stream);
     auto d_result = spark_rapids_jni::bitmask_bitwise_or({{da}, {db}}, stream);
     CUDF_EXPECTS(d_result->size() == expect.size(), "Unexpected output size");
-    std::vector<cudf::bitmask_type> result(expect.size());
-    cudaMemcpy(result.data(),
-               d_result->data(),
-               result.size() * sizeof(cudf::bitmask_type),
-               cudaMemcpyDefault);
+    CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
+      result.data(), d_result->data(), result.size() * sizeof(cudf::bitmask_type), stream));
+    // Wait for the D2H readback before checking `result`.
+    stream.sync();
     CUDF_EXPECTS(std::equal(result.begin(), result.end(), expect.begin()),
                  "Results do not match expected");
-    // The batch API defers reading the host sources `a` and `b`; the sync guarantees both
-    // deferred reads complete before they are destroyed at scope exit.
-    stream.sync();
   }
 
   // 4 buffers
   {
     std::vector<cudf::bitmask_type> a{0x10000000, 0x0000f000, 0xf0000000, 0x01000000, 0xa0000000};
-    rmm::device_uvector<cudf::bitmask_type> da(a.size(), stream);
-    CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
-      da.data(), a.data(), sizeof(cudf::bitmask_type) * a.size(), stream));
-
     std::vector<cudf::bitmask_type> b{0x00010000, 0x00000f00, 0x0f000000, 0x00010000, 0x0b000000};
-    rmm::device_uvector<cudf::bitmask_type> db(b.size(), stream);
-    CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
-      db.data(), b.data(), sizeof(cudf::bitmask_type) * b.size(), stream));
-
     std::vector<cudf::bitmask_type> c{0x00001000, 0x000000f0, 0x00f00000, 0x00000100, 0x000000a0};
-    rmm::device_uvector<cudf::bitmask_type> dc(c.size(), stream);
-    CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
-      dc.data(), c.data(), sizeof(cudf::bitmask_type) * c.size(), stream));
-
     std::vector<cudf::bitmask_type> d{0x00000001, 0x0000000f, 0x000f0000, 0x00000001, 0x0000000b};
-    rmm::device_uvector<cudf::bitmask_type> dd(c.size(), stream);
-    CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
-      dd.data(), d.data(), sizeof(cudf::bitmask_type) * d.size(), stream));
-
     std::vector<cudf::bitmask_type> expect{
       0x10011001, 0x0000ffff, 0xffff0000, 0x01010101, 0xab0000ab};
+    std::vector<cudf::bitmask_type> result(expect.size());
+    rmm::device_uvector<cudf::bitmask_type> da(a.size(), stream);
+    rmm::device_uvector<cudf::bitmask_type> db(b.size(), stream);
+    rmm::device_uvector<cudf::bitmask_type> dc(c.size(), stream);
+    rmm::device_uvector<cudf::bitmask_type> dd(d.size(), stream);
+    copy_host_to_device_batch_sync<4>({da.data(), db.data(), dc.data(), dd.data()},
+                                      {a.data(), b.data(), c.data(), d.data()},
+                                      {sizeof(cudf::bitmask_type) * a.size(),
+                                       sizeof(cudf::bitmask_type) * b.size(),
+                                       sizeof(cudf::bitmask_type) * c.size(),
+                                       sizeof(cudf::bitmask_type) * d.size()},
+                                      stream);
     auto d_result = spark_rapids_jni::bitmask_bitwise_or({{da}, {db}, {dc}, {dd}}, stream);
     CUDF_EXPECTS(d_result->size() == expect.size(), "Unexpected output size");
-    std::vector<cudf::bitmask_type> result(expect.size());
-    cudaMemcpy(result.data(),
-               d_result->data(),
-               result.size() * sizeof(cudf::bitmask_type),
-               cudaMemcpyDefault);
+    CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
+      result.data(), d_result->data(), result.size() * sizeof(cudf::bitmask_type), stream));
+    // Wait for the D2H readback before checking `result`.
+    stream.sync();
     CUDF_EXPECTS(std::equal(result.begin(), result.end(), expect.begin()),
                  "Results do not match expected");
-    // The batch API defers reading the host sources `a` through `d`; the sync guarantees every
-    // deferred read completes before they are destroyed at scope exit.
-    stream.sync();
   }
 }
 
@@ -133,19 +155,16 @@ TEST_F(UtilitiesTest, BitwiseOrExpectedFailures)
 
   {
     std::vector<cudf::bitmask_type> a{10, 20, 30, 40};
-    rmm::device_uvector<cudf::bitmask_type> da(a.size(), stream);
-    CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
-      da.data(), a.data(), sizeof(cudf::bitmask_type) * a.size(), stream));
-
     std::vector<cudf::bitmask_type> b{50, 60, 70};
+    rmm::device_uvector<cudf::bitmask_type> da(a.size(), stream);
     rmm::device_uvector<cudf::bitmask_type> db(b.size(), stream);
-    CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
-      db.data(), b.data(), sizeof(cudf::bitmask_type) * b.size(), stream));
+    copy_host_to_device_batch_sync<2>(
+      {da.data(), db.data()},
+      {a.data(), b.data()},
+      {sizeof(cudf::bitmask_type) * a.size(), sizeof(cudf::bitmask_type) * b.size()},
+      stream);
 
     EXPECT_THROW(spark_rapids_jni::bitmask_bitwise_or({{da}, {db}}, stream), cudf::logic_error);
-    // The batch API defers reading the host sources `a` and `b`; the sync guarantees both
-    // deferred reads complete before they are destroyed at scope exit.
-    stream.sync();
   }
 
   {

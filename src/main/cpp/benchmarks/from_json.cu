@@ -15,6 +15,7 @@
  */
 
 #include "common/generate_input.hpp"
+#include "cuda_memcpy.hpp"
 #include "json_utils.hpp"
 
 #include <cudf_test/column_wrapper.hpp>
@@ -22,7 +23,6 @@
 #include <cudf/column/column.hpp>
 #include <cudf/column/column_factories.hpp>
 #include <cudf/copying.hpp>
-#include <cudf/detail/utilities/cuda.hpp>
 #include <cudf/io/json.hpp>
 #include <cudf/io/types.hpp>
 #include <cudf/lists/lists_column_view.hpp>
@@ -380,9 +380,9 @@ std::unique_ptr<cudf::column> generate_map_of_array_input(std::size_t num_rows,
                          offsets.begin(),
                          int64_t{0});
   int64_t total_bytes;
-  CUDF_CUDA_TRY(cudaMemcpyAsync(
-    &total_bytes, offsets.data() + num_rows, sizeof(total_bytes), cudaMemcpyDefault, stream.get()));
-  cudf::detail::sync_stream(stream);
+  CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
+    &total_bytes, offsets.data() + num_rows, sizeof(total_bytes), stream));
+  stream.sync();
 
   // Char pass: write each row's bytes at d_chars + d_offsets[row].
   cuda::device_buffer<char> chars(
@@ -588,9 +588,9 @@ std::unique_ptr<cudf::column> generate_number_map_input(std::size_t num_rows,
                          offsets.begin(),
                          int64_t{0});
   int64_t total_bytes;
-  CUDF_CUDA_TRY(cudaMemcpyAsync(
-    &total_bytes, offsets.data() + num_rows, sizeof(total_bytes), cudaMemcpyDefault, stream.get()));
-  cudf::detail::sync_stream(stream);
+  CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
+    &total_bytes, offsets.data() + num_rows, sizeof(total_bytes), stream));
+  stream.sync();
 
   // Char pass: write each row's bytes at d_chars + d_offsets[row].
   cuda::device_buffer<char> chars(
@@ -767,9 +767,9 @@ std::unique_ptr<cudf::column> generate_nested_map_input(std::size_t num_rows,
                          offsets.begin(),
                          int64_t{0});
   int64_t total_bytes;
-  CUDF_CUDA_TRY(cudaMemcpyAsync(
-    &total_bytes, offsets.data() + num_rows, sizeof(total_bytes), cudaMemcpyDefault, stream.get()));
-  cudf::detail::sync_stream(stream);
+  CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
+    &total_bytes, offsets.data() + num_rows, sizeof(total_bytes), stream));
+  stream.sync();
 
   // Char pass: write each row's bytes at d_chars + d_offsets[row].
   cuda::device_buffer<char> chars(

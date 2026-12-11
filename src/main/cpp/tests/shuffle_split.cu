@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "cuda_memcpy.hpp"
 #include "shuffle_split.hpp"
 #include "test_utilities.hpp"
 #include "utilities/iterator.cuh"
@@ -924,20 +925,35 @@ TEST_F(ShuffleSplitTests, MixedValidity)
       rmm::device_uvector<uint8_t> full{total_size, stream, mr};
       rmm::device_uvector<size_t> full_offsets{partition_views.size() + 1, stream, mr};
       std::vector<size_t> h_full_offsets(partition_views.size() + 1);
+      std::vector<void*> dsts;
+      std::vector<void const*> srcs;
+      std::vector<std::size_t> sizes;
+      dsts.reserve(partition_views.size() + 1);
+      srcs.reserve(partition_views.size() + 1);
+      sizes.reserve(partition_views.size() + 1);
+
       size_t pos = 0;
       for (size_t idx = 0; idx < partition_views.size(); idx++) {
-        cudaMemcpy(static_cast<uint8_t*>(full.data()) + pos,
-                   shuf[idx].result.partitions->data(),
-                   shuf[idx].result.partitions->size(),
-                   cudaMemcpyDefault);
+        auto const part_bytes = shuf[idx].result.partitions->size();
+        if (part_bytes > 0) {
+          dsts.push_back(static_cast<uint8_t*>(full.data()) + pos);
+          srcs.push_back(shuf[idx].result.partitions->data());
+          sizes.push_back(part_bytes);
+        }
         h_full_offsets[idx] = pos;
-        pos += shuf[idx].result.partitions->size();
+        pos += part_bytes;
       }
       h_full_offsets[partition_views.size()] = pos;
-      cudaMemcpy(full_offsets.data(),
-                 h_full_offsets.data(),
-                 sizeof(size_t) * h_full_offsets.size(),
-                 cudaMemcpyDefault);
+      if (!h_full_offsets.empty()) {
+        dsts.push_back(full_offsets.data());
+        srcs.push_back(h_full_offsets.data());
+        sizes.push_back(sizeof(size_t) * h_full_offsets.size());
+      }
+      if (!dsts.empty()) {
+        CUDF_CUDA_TRY(spark_rapids_jni::memcpy_batch_async(
+          dsts.data(), srcs.data(), sizes.data(), dsts.size(), stream));
+        stream.sync();
+      }
 
       spark_rapids_jni::shuffle_split_metadata md;
       md.col_info.push_back({cudf::type_id::INT32, 0});

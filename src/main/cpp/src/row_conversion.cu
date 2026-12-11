@@ -57,8 +57,10 @@
 #include <thrust/scan.h>
 
 #include <algorithm>
+#include <array>
 #include <climits>
 #include <cstdarg>
+#include <cstddef>
 #include <cstdint>
 #include <iostream>
 #include <iterator>
@@ -66,6 +68,7 @@
 #include <optional>
 #include <tuple>
 #include <type_traits>
+#include <vector>
 
 namespace {
 
@@ -1592,22 +1595,24 @@ batch_data build_batches(size_type num_rows,
                            output_batch_row_offsets.begin());
 
     size_type batch_bytes;
-    CUDF_CUDA_TRY(cudaMemcpyAsync(&batch_bytes,
-                                  output_batch_row_offsets.data() + num_rows_in_batch,
-                                  sizeof(size_type),
-                                  cudaMemcpyDefault,
-                                  stream.get()));
-    cudf::detail::sync_stream(stream);
+    std::array<void*, 2> dsts{&batch_bytes, nullptr};
+    std::array<void const*, 2> srcs{output_batch_row_offsets.data() + num_rows_in_batch, nullptr};
+    std::array<std::size_t, 2> sizes{sizeof(size_type), 0};
+    std::size_t copy_count = 1;
 
     // The output_batch_row_offsets vector is used as the offset column of the returned data. This
     // needs to be individually allocated, but the kernel needs a contiguous array of offsets or
     // more global lookups are necessary.
-    if (!all_fixed_width) {
-      CUDF_CUDA_TRY(memcpy_async(batch_row_offsets.data() + last_row_end,
-                                 output_batch_row_offsets.data(),
-                                 num_rows_in_batch * sizeof(size_type),
-                                 stream));
+    if (!all_fixed_width && num_rows_in_batch > 0) {
+      dsts[copy_count]  = batch_row_offsets.data() + last_row_end;
+      srcs[copy_count]  = output_batch_row_offsets.data();
+      sizes[copy_count] = num_rows_in_batch * sizeof(size_type);
+      ++copy_count;
     }
+
+    CUDF_CUDA_TRY(spark_rapids_jni::memcpy_batch_async(
+      dsts.data(), srcs.data(), sizes.data(), copy_count, stream));
+    stream.sync();
 
     batch_row_boundaries.push_back(row_end);
     row_batches.push_back({batch_bytes, num_rows_in_batch, std::move(output_batch_row_offsets)});
@@ -2532,11 +2537,26 @@ std::unique_ptr<table> convert_from_rows(lists_column_view const& input,
         dev_validity_tile_infos,
         child.data<int8_t>());
 
+    auto const num_string_cols = string_lengths.size();
     std::vector<cuda::device_buffer<size_type>> string_col_offsets;
     std::vector<cuda::device_buffer<char>> string_data_cols;
     std::vector<size_type*> string_col_offset_ptrs;
     std::vector<char*> string_data_col_ptrs;
-    for (auto& col_string_lengths : string_lengths) {
+    string_col_offsets.reserve(num_string_cols);
+    string_data_cols.reserve(num_string_cols);
+    string_col_offset_ptrs.reserve(num_string_cols);
+    string_data_col_ptrs.reserve(num_string_cols);
+
+    std::vector<size_type> chars_sizes(num_string_cols);
+    std::vector<void*> dsts;
+    std::vector<void const*> srcs;
+    std::vector<std::size_t> sizes;
+    dsts.reserve(num_string_cols);
+    srcs.reserve(num_string_cols);
+    sizes.reserve(num_string_cols);
+
+    for (std::size_t col_idx = 0; col_idx < num_string_cols; ++col_idx) {
+      auto& col_string_lengths = string_lengths[col_idx];
       cuda::device_buffer<size_type> output_string_offsets(stream, mr, num_rows + 1, cuda::no_init);
       auto tmp = cuda::proclaim_return_type<int32_t>(
         [num_rows, col_string_lengths] __device__(auto const& i) {
@@ -2549,19 +2569,23 @@ std::unique_ptr<table> convert_from_rows(lists_column_view const& input,
         bounded_iter + num_rows + 1,
         output_string_offsets.begin());
 
-      // allocate destination string column
-      size_type chars_size;
-      CUDF_CUDA_TRY(cudaMemcpyAsync(&chars_size,
-                                    output_string_offsets.data() + num_rows,
-                                    sizeof(size_type),
-                                    cudaMemcpyDefault,
-                                    stream.get()));
-      cudf::detail::sync_stream(stream);
-      cuda::device_buffer<char> string_data(stream, mr, chars_size, cuda::no_init);
-
+      dsts.push_back(&chars_sizes[col_idx]);
+      srcs.push_back(output_string_offsets.data() + num_rows);
+      sizes.push_back(sizeof(size_type));
       string_col_offset_ptrs.push_back(output_string_offsets.data());
-      string_data_col_ptrs.push_back(string_data.data());
       string_col_offsets.push_back(std::move(output_string_offsets));
+    }
+
+    if (!dsts.empty()) {
+      CUDF_CUDA_TRY(spark_rapids_jni::memcpy_batch_async(
+        dsts.data(), srcs.data(), sizes.data(), dsts.size(), stream));
+      stream.sync();
+    }
+
+    for (std::size_t col_idx = 0; col_idx < num_string_cols; ++col_idx) {
+      // allocate destination string column
+      cuda::device_buffer<char> string_data(stream, mr, chars_sizes[col_idx], cuda::no_init);
+      string_data_col_ptrs.push_back(string_data.data());
       string_data_cols.push_back(std::move(string_data));
     }
     auto dev_string_col_offsets = make_device_uvector_async(
