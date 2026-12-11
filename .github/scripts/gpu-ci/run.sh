@@ -14,7 +14,7 @@ gpu_args=()
 if [[ "$mode" == test ]]; then gpu_args=(--gpus all); fi
 home_dir=${RUNNER_TEMP:?}/jni-home
 mkdir -p "$home_dir/.m2/repository" "$home_dir/.ccache" "$home_dir/.cache/cpm" target
-echo "JNI $CLASSIFIER (${JNI_ARCH:-$(uname -m)}): mode=$mode; Maven, ccache and CPM caches enabled"
+echo "JNI $CLASSIFIER (${JNI_ARCH:-$(uname -m)}): mode=$mode; Maven, sccache and CPM caches enabled"
 auth_dir=
 container_started=false
 
@@ -37,7 +37,10 @@ finish() {
     stopped=false
   fi
   if [[ "$stopped" == true && -n "$auth_dir" ]] &&
-      python3 .github/scripts/gpu-ci/download-auth.py "$auth_dir/netrc" --stage target/gha-evidence; then
+      python3 .github/scripts/gpu-ci/download-auth.py "$auth_dir/netrc" \
+        --aws-credentials "$auth_dir/aws_credentials" \
+        --token-file "$auth_dir/sccache_dist_token" \
+        --stage target/gha-evidence; then
     [[ -z "${GITHUB_OUTPUT:-}" ]] || echo 'publish-safe=true' >> "$GITHUB_OUTPUT"
   else
     echo '::warning::Could not safely collect diagnostics; evidence and cache uploads are disabled.'
@@ -49,11 +52,16 @@ trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# Only approved PR workers receive this read-only, short-lived token. The file is
-# outside caches/workspace and mounted read-only; approved build code can read it.
-# No PAT, publishing credential or token environment variable enters the container.
+# Only approved PR workers receive these short-lived credentials. The files live
+# outside caches/workspace and are mounted read-only; approved build code can read
+# them. No PAT, publishing credential or raw token env var enters docker run args.
 auth_dir=$(mktemp -d "$RUNNER_TEMP/jni-download-auth.XXXXXXXX")
-(umask 077; : > "$auth_dir/netrc")
+(
+  umask 077
+  : > "$auth_dir/netrc"
+  : > "$auth_dir/aws_credentials"
+  : > "$auth_dir/sccache_dist_token"
+)
 if [[ -n "${GITHUB_DOWNLOAD_TOKEN:-}" ]]; then
   printf 'machine github.com login x-access-token password %s\n' \
     "$GITHUB_DOWNLOAD_TOKEN" > "$auth_dir/netrc"
@@ -62,6 +70,29 @@ if [[ -n "${GITHUB_DOWNLOAD_TOKEN:-}" ]]; then
   unset encoded
 fi
 unset GITHUB_DOWNLOAD_TOKEN
+
+if [[ -n "${AWS_ACCESS_KEY_ID:-}" && -n "${AWS_SECRET_ACCESS_KEY:-}" && -n "${AWS_SESSION_TOKEN:-}" ]]; then
+  printf '::add-mask::%s\n' "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" "$AWS_SESSION_TOKEN"
+  printf '[default]\naws_access_key_id = %s\naws_secret_access_key = %s\naws_session_token = %s\n' \
+    "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" "$AWS_SESSION_TOKEN" > "$auth_dir/aws_credentials"
+fi
+unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+
+if [[ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" && -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]]; then
+  if oidc_jwt=$(curl -fsSL --max-time 30 \
+       -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+       "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=token.rapids.nvidia.com" | jq -er '.value') &&
+     dist_token=$(curl -fsSL --max-time 30 \
+       -H "Authorization: Bearer ${oidc_jwt}" \
+       "https://token.rapids.nvidia.com/gh/token/exchange" | jq -er '.token'); then
+    printf '::add-mask::%s\n' "$dist_token"
+    printf '%s' "$dist_token" > "$auth_dir/sccache_dist_token"
+  else
+    echo '::warning::Failed to obtain sccache-dist OIDC token; continuing without distributed compilation.'
+  fi
+  unset oidc_jwt dist_token
+fi
+unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
 
 # The Docker daemon can have a different group database from the runner.
 runner_gid=$(id -g)
@@ -82,14 +113,16 @@ echo "Workload budget remaining: $remaining seconds"
 
 container_started=true
 set +e
-# Reserve 3x the larger clean CUDA build's ~750 MB footprint, rounded up to 3 GB.
 # Variables in the command below are expanded inside the workload container.
 # shellcheck disable=SC2016
 timeout -k 30s "${remaining}s" docker run --rm --init "${gpu_args[@]}" \
+  --ulimit nofile=65536:65536 \
   --cidfile "$PWD/target/gha-container.cid" --user "$(id -u):$runner_gid" \
   -v "$PWD:/workspace" -v "$home_dir:/home/ci" -v /etc/passwd:/etc/passwd:ro \
   -v "$auth_dir/group:/etc/group:ro" \
   -v "$auth_dir/netrc:/run/secrets/github.netrc:ro" \
+  -v "$auth_dir/aws_credentials:/run/secrets/aws_credentials:ro" \
+  -v "$auth_dir/sccache_dist_token:/run/secrets/sccache_dist_token:ro" \
   -w /workspace -e HOME=/home/ci -e WORKSPACE=/workspace \
   -e "CMAKE_NETRC=${CMAKE_NETRC:-OPTIONAL}" -e CMAKE_NETRC_FILE=/run/secrets/github.netrc \
   -e "CUDA_VER=$CLASSIFIER" \
@@ -97,10 +130,12 @@ timeout -k 30s "${remaining}s" docker run --rm --init "${gpu_args[@]}" \
   -e MAVEN_OPTS='-Duser.home=/home/ci -Dmaven.repo.local=/home/ci/.m2/repository' \
   -e "MVN_SETTINGS=/workspace/.github/scripts/gpu-ci/${MVN_SETTINGS_FILE:-settings.xml}" \
   -e "PARALLEL_LEVEL=${PARALLEL_LEVEL:-}" \
-  -e CCACHE_DIR=/home/ci/.ccache -e CCACHE_BASEDIR=/workspace -e CCACHE_MAXSIZE=3G -e CCACHE_STATSLOG \
+  -e CCACHE_DIR=/home/ci/.ccache -e CCACHE_BASEDIR=/workspace -e CCACHE_MAXSIZE=3G \
   -e CPM_SOURCE_CACHE=/home/ci/.cache/cpm \
-  -e CMAKE_C_COMPILER_LAUNCHER=ccache -e CMAKE_CXX_COMPILER_LAUNCHER=ccache \
-  -e CMAKE_CUDA_COMPILER_LAUNCHER=ccache \
+  -e "SCCACHE_BUCKET=${SCCACHE_BUCKET:-rapids-sccache-east}" \
+  -e "SCCACHE_REGION=${SCCACHE_REGION:-us-east-2}" \
+  -e "SCCACHE_S3_KEY_PREFIX=${SCCACHE_S3_KEY_PREFIX:-cudf-spark-jni}" \
+  -e "SCCACHE_S3_PREPROCESSOR_CACHE_KEY_PREFIX=${SCCACHE_S3_PREPROCESSOR_CACHE_KEY_PREFIX:-cudf-spark-jni/preprocessor}" \
   --entrypoint /bin/bash "$JNI_IMAGE" -c '
     set -eo pipefail
     source build/env.sh
@@ -111,8 +146,8 @@ timeout -k 30s "${remaining}s" docker run --rm --init "${gpu_args[@]}" \
       export BUILD_FAULTINJ=OFF
       export BUILD_PROFILER=OFF
     fi
-    # Size compilation where it runs, not from the Docker client cgroup.
-    # Keep 4 GiB per compiler and honor visible cgroup v2/v1 limits.
+    # Size local compilation where it runs, not from the Docker client cgroup.
+    # Keep 4 GiB per local compiler and honor visible cgroup v2/v1 limits.
     cpu_limit=$(nproc)
     memory_kb=$(awk "/MemAvailable:/ {print \$2}" /proc/meminfo)
     [[ "$cpu_limit" =~ ^[1-9][0-9]*$ && "$memory_kb" =~ ^[0-9]+$ ]]
@@ -140,24 +175,101 @@ timeout -k 30s "${remaining}s" docker run --rm --init "${gpu_args[@]}" \
     fi
     memory_jobs=$(( memory_kb / 4194304 ))
     if (( memory_jobs < 1 )); then memory_jobs=1; fi
-    parallel_level=${PARALLEL_LEVEL:-$cpu_limit}
-    [[ "$parallel_level" =~ ^[1-9][0-9]*$ ]]
-    if (( parallel_level > cpu_limit )); then parallel_level=$cpu_limit; fi
-    if (( parallel_level > memory_jobs )); then parallel_level=$memory_jobs; fi
-    echo "Build resources: requested=${PARALLEL_LEVEL:-auto} cpus=$cpu_limit available_memory_kib=$memory_kb parallel_level=$parallel_level"
+    requested_parallel=${PARALLEL_LEVEL:-}
+    local_parallel_level=${requested_parallel:-$cpu_limit}
+    [[ "$local_parallel_level" =~ ^[1-9][0-9]*$ ]]
+    if (( local_parallel_level > cpu_limit )); then local_parallel_level=$cpu_limit; fi
+    if (( local_parallel_level > memory_jobs )); then local_parallel_level=$memory_jobs; fi
+
+    use_sccache=false
+    dist_enabled=false
+    parallel_level=$local_parallel_level
+    if command -v sccache >/dev/null 2>&1 && [[ -s /run/secrets/aws_credentials ]]; then
+      use_sccache=true
+      ulimit -n "$(ulimit -Hn)" || true
+      export AWS_SHARED_CREDENTIALS_FILE=/run/secrets/aws_credentials
+      export SCCACHE_S3_USE_SSL=true
+      export SCCACHE_S3_NO_CREDENTIALS=false
+      export SCCACHE_S3_USE_PREPROCESSOR_CACHE_MODE=true
+      export SCCACHE_IDLE_TIMEOUT=0
+      export SCCACHE_ERROR_LOG=/workspace/target/gha-sccache-server.log
+      export SCCACHE_SERVER_LOG=sccache=info
+      export CMAKE_C_COMPILER_LAUNCHER=sccache
+      export CMAKE_CXX_COMPILER_LAUNCHER=sccache
+      export CMAKE_CUDA_COMPILER_LAUNCHER=sccache
+      sccache_arch=
+      case "$(uname -m)" in
+        x86_64) sccache_arch=amd64 ;;
+        aarch64) sccache_arch=arm64 ;;
+      esac
+      if [[ -n "$sccache_arch" && -s /run/secrets/sccache_dist_token ]]; then
+        set +x
+        SCCACHE_DIST_AUTH_TOKEN=$(< /run/secrets/sccache_dist_token)
+        export SCCACHE_DIST_AUTH_TOKEN
+        set -x
+        export SCCACHE_DIST_AUTH_TYPE=token
+        export SCCACHE_DIST_SCHEDULER_URL="https://${sccache_arch}.linux.sccache.rapids.nvidia.com"
+        export SCCACHE_DIST_MAX_RETRIES=10
+        export SCCACHE_DIST_REQUEST_TIMEOUT=7140
+        export SCCACHE_DIST_FALLBACK_TO_LOCAL_COMPILE=true
+        sccache --stop-server >/dev/null 2>&1 || true
+        dist_status=
+        server_count=
+        if dist_status=$(timeout -k 5s 30s sccache --dist-status 2>/dev/null) &&
+           server_count=$(jq -er "(.SchedulerStatus?[1].servers? // []) | length" <<<"$dist_status") &&
+           (( server_count > 0 )); then
+          dist_enabled=true
+          echo "sccache-dist available: scheduler=${SCCACHE_DIST_SCHEDULER_URL} servers=${server_count}"
+          mem_overhead_kb=$(( cpu_limit * 256 * 1024 + 1048576 ))
+          if (( memory_kb > mem_overhead_kb )); then
+            dist_jobs=$(( (memory_kb - mem_overhead_kb) / 8192 ))
+          else
+            dist_jobs=$local_parallel_level
+          fi
+          if (( dist_jobs < local_parallel_level )); then dist_jobs=$local_parallel_level; fi
+          parallel_level=${requested_parallel:-$dist_jobs}
+          link_pool=$local_parallel_level
+          if (( link_pool > 4 )); then link_pool=4; fi
+          export CMAKE_LINK_POOL_SIZE=$link_pool
+          export NVCC_APPEND_FLAGS="${NVCC_APPEND_FLAGS:+$NVCC_APPEND_FLAGS }-t=100"
+        else
+          echo "::warning::sccache-dist unavailable (servers=${server_count:-unknown}); falling back to S3 cache with local compilation."
+          tail -n 30 "$SCCACHE_ERROR_LOG" 2>/dev/null || :
+          unset SCCACHE_DIST_AUTH_TOKEN SCCACHE_DIST_AUTH_TYPE SCCACHE_DIST_SCHEDULER_URL
+          export SCCACHE_NO_DIST_COMPILE=1
+          sccache --stop-server >/dev/null 2>&1 || true
+        fi
+      else
+        export SCCACHE_NO_DIST_COMPILE=1
+      fi
+      if ! timeout -k 5s 15s sccache --zero-stats; then
+        echo "::warning::Could not reset sccache statistics; continuing with existing counters."
+      fi
+    else
+      export CMAKE_C_COMPILER_LAUNCHER=ccache
+      export CMAKE_CXX_COMPILER_LAUNCHER=ccache
+      export CMAKE_CUDA_COMPILER_LAUNCHER=ccache
+      if ! timeout -k 5s 10s ccache --zero-stats; then
+        echo "::warning::Could not reset ccache statistics; continuing with existing counters."
+      fi
+    fi
+
+    echo "Build resources: requested=${requested_parallel:-auto} cpus=$cpu_limit available_memory_kib=$memory_kb parallel_level=$parallel_level sccache=$use_sccache sccache_dist=$dist_enabled link_pool=${CMAKE_LINK_POOL_SIZE:-unbounded}"
     export PARALLEL_LEVEL=$parallel_level
 
     # Maven user properties must reach verify and every help:evaluate invocation.
     # MAVEN_OPTS system properties do not consistently override POM interpolation.
     mkdir -p .mvn
     printf "\n-Dcuda.version=%s\n" "$CUDA_VER" >> .mvn/maven.config
-    if ! timeout -k 5s 10s ccache --zero-stats; then
-      echo "::warning::Could not reset ccache statistics; continuing with existing counters."
-    fi
     finish_container() {
       status=$?
       printf "total_seconds=%s\n" "$SECONDS" >> target/gha-timing.txt || :
-      timeout -k 5s 10s ccache --show-stats > target/gha-ccache.log 2>&1 || :
+      if [[ "$use_sccache" == true ]]; then
+        timeout -k 5s 15s sccache --show-adv-stats > target/gha-sccache.log 2>&1 || :
+        timeout -k 5s 10s sccache --stop-server >/dev/null 2>&1 || :
+      else
+        timeout -k 5s 10s ccache --show-stats > target/gha-ccache.log 2>&1 || :
+      fi
       exit "$status"
     }
     trap finish_container EXIT
@@ -212,7 +324,9 @@ timeout -k 30s "${remaining}s" docker run --rm --init "${gpu_args[@]}" \
       printf "fuzz_seconds=%s\n" "$((SECONDS - fuzz_start))" >> target/gha-timing.txt || :
     fi
     printf "complete\n" > target/gha-phase.txt || :
-  ' 2>&1 | python3 .github/scripts/gpu-ci/download-auth.py "$auth_dir/netrc" | tee target/gha-premerge.log
+  ' 2>&1 | python3 .github/scripts/gpu-ci/download-auth.py "$auth_dir/netrc" \
+    --aws-credentials "$auth_dir/aws_credentials" \
+    --token-file "$auth_dir/sccache_dist_token" | tee target/gha-premerge.log
 results=("${PIPESTATUS[@]}")
 # Keep the real workload failure even if filtering or tee also failed.
 if (( results[0] != 0 )); then exit "${results[0]}"; fi

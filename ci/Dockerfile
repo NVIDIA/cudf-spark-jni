@@ -33,6 +33,7 @@ FROM --platform=$TARGETPLATFORM nvidia/cuda:$CUDA_VERSION-devel-rockylinux$OS_RE
 ARG TOOLSET_VERSION=14
 ARG CMAKE_VERSION=4.3.6
 ARG CCACHE_VERSION=4.11.2
+ARG SCCACHE_VERSION=0.18.0-rapids.17
 
 # Make it available at runtime and to the inherited images (e.g. Dockerfile.devel)
 ENV TOOLSET_VERSION=${TOOLSET_VERSION}
@@ -43,7 +44,7 @@ ARG CMAKE_ARCH=x86_64
 ### Install basic requirements
 # pin urllib3<2.0 for https://github.com/psf/requests/issues/6432
 RUN dnf --enablerepo=powertools install -y scl-utils gcc-toolset-14 gcc-toolset-${TOOLSET_VERSION} python39 \
-    zlib-devel maven tar wget patch ninja-build git zip && \
+    zlib-devel maven tar wget patch ninja-build git zip jq && \
   alternatives --set python /usr/bin/python3 && \
   python -m pip install requests 'urllib3<2.0'
 
@@ -76,6 +77,21 @@ RUN cd /tmp && wget --quiet https://github.com/ccache/ccache/releases/download/v
       cmake --build . --parallel ${PARALLEL_LEVEL} --target install" && \
    cd ../.. && \
    rm -rf ccache-${CCACHE_VERSION}
+
+# rapidsai/sccache fork for S3 caching and sccache-dist in CI
+RUN cd /tmp && \
+   case "${CMAKE_ARCH}" in \
+      x86_64)  SCCACHE_SHA256="1449e5156d3ae0075bb0edf0b1dbf051a7403848ad9ba14452e471d4d922dfd5" ;; \
+      aarch64) SCCACHE_SHA256="33738151a7e32605d82d14252bcdcbdf5dede63f6070db9b7f6aabb454d73659" ;; \
+      *) echo "Unsupported CMAKE_ARCH: ${CMAKE_ARCH}" >&2; exit 1 ;; \
+   esac && \
+   SCCACHE_DIR="sccache-v${SCCACHE_VERSION}-${CMAKE_ARCH}-unknown-linux-musl" && \
+   SCCACHE_TAR="${SCCACHE_DIR}.tar.gz" && \
+   wget --quiet "https://github.com/rapidsai/sccache/releases/download/v${SCCACHE_VERSION}/${SCCACHE_TAR}" && \
+   echo "${SCCACHE_SHA256}  ${SCCACHE_TAR}" | sha256sum -c - && \
+   tar -C /usr/local/bin -xzf "${SCCACHE_TAR}" --strip-components=1 "${SCCACHE_DIR}/sccache" && \
+   chmod +x /usr/local/bin/sccache && \
+   rm -f "${SCCACHE_TAR}"
 
 ## install a version of boost that is needed for arrow/parquet to work
 RUN cd /usr/local && wget --quiet https://archives.boost.io/release/1.79.0/source/boost_1_79_0.tar.gz && \

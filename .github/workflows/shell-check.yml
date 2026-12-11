@@ -127,6 +127,33 @@ jobs:
               result = subprocess.run(["python3", str(helper), str(netrc)],
                                       input=b"anonymous build\n", capture_output=True, check=True)
               assert result.stdout == b"anonymous build\n"
+              # AWS session credentials and sccache-dist OIDC tokens must also be redacted.
+              aws_creds = root / "aws_credentials"
+              aws_creds.write_text("[default]\naws_access_key_id = AKIATESTKEY\n"
+                                   "aws_secret_access_key = secret/value+123\n"
+                                   "aws_session_token = sess.tok.en==\n")
+              dist_tok = root / "sccache_dist_token"
+              dist_tok.write_text("eyJhbGciOiJSUzI1NiJ9.payload.sig")
+              extra_sample = b"key=AKIATESTKEY secret=secret/value+123 sess=sess.tok.en== jwt=eyJhbGciOiJSUzI1NiJ9.payload.sig ok\n"
+              result = subprocess.run(
+                  ["python3", str(helper), str(netrc),
+                   "--aws-credentials", str(aws_creds), "--token-file", str(dist_tok)],
+                  input=extra_sample, capture_output=True, check=True)
+              for leaked in (b"AKIATESTKEY", b"secret/value+123", b"sess.tok.en==", b"eyJhbGciOiJSUzI1NiJ9.payload.sig"):
+                  assert leaked not in result.stdout
+              assert b" ok\n" in result.stdout
+              aws_creds.write_text("not valid ini")
+              result = subprocess.run(
+                  ["python3", str(helper), str(netrc), "--aws-credentials", str(aws_creds)],
+                  input=extra_sample, capture_output=True)
+              assert result.returncode != 0 and not result.stdout
+              aws_creds.write_text("")
+              dist_tok.write_text("")
+              result = subprocess.run(
+                  ["python3", str(helper), str(netrc),
+                   "--aws-credentials", str(aws_creds), "--token-file", str(dist_tok)],
+                  input=b"fallback build\n", capture_output=True, check=True)
+              assert result.stdout == b"fallback build\n"
           print("GHA credential stream and evidence checks passed")
           PY
 

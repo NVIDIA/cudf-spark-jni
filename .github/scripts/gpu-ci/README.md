@@ -26,10 +26,12 @@ adapts to available CPU and memory. Scheduling details live in the workflow file
 
 ## Build Caches
 
-GPU tests reuse Maven dependencies, ccache and supported CPM sources. Generated
-build trees and test results are not cached; some dependencies still download
-again. Each ccache is limited to 3 GB. Cache restore/upload failures do not replace
-the build or test result.
+GPU tests use `sccache` (backed by S3 with `sccache-dist` distributed compilation) for
+native objects and `actions/cache` for Maven dependencies and supported CPM sources.
+When `sccache-dist` has no available workers or OIDC authentication is unavailable,
+workers fall back to S3-cached local compilation (or local `ccache`). Generated build
+trees and test results are not cached; some dependencies still download again. Cache
+restore/upload failures do not replace the build or test result.
 
 `GPU cache preparation` builds without running tests after merges to main or enabled
 `release/YY.MM` branches, and can be started manually. There is no daily cron.
