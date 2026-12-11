@@ -116,6 +116,26 @@ namespace spark_rapids_jni {
  * continues propagating out of the scope unchanged. If synchronization itself fails, the secondary
  * CUDA error is cleared with `cudaGetLastError()` and logged via `CUDF_LOG_ERROR` without throwing
  * (throwing during stack unwinding would call `std::terminate()`).
+ *
+ * @par Example
+ * Keeping the guard separate lets a single instance protect multiple local staging buffers and
+ * caller-owned host buffers on the same stream without wrapping each buffer individually:
+ * @code{.cpp}
+ * {
+ *   auto staging_a = std::vector<char>(size_a);
+ *   auto staging_b = std::vector<char>(size_b);
+ *   // No-op on normal exit; on exception, drains pending copies of `staging_a`, `staging_b`, and
+ *   // caller-owned `host_dst` before cleanup.
+ *   spark_rapids_jni::stream_sync_on_exception const sync_guard{stream};
+ *   fill(staging_a);
+ *   fill(staging_b);
+ *   CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(d_buf_a, staging_a.data(), size_a, stream));
+ *   CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(d_buf_b, staging_b.data(), size_b, stream));
+ *   CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(host_dst, d_out, out_size, stream));
+ *   do_throwing_work(d_buf_a, d_buf_b, stream);
+ *   stream.sync();  // normal-path sync; sync_guard is a no-op on normal exit
+ * }
+ * @endcode
  */
 class stream_sync_on_exception {
  public:
