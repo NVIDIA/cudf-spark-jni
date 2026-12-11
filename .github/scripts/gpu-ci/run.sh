@@ -227,7 +227,6 @@ timeout -k 30s "${remaining}s" docker run --rm --init "${gpu_args[@]}" \
             dist_jobs=$local_parallel_level
           fi
           if (( dist_jobs < local_parallel_level )); then dist_jobs=$local_parallel_level; fi
-          if (( dist_jobs > 256 )); then dist_jobs=256; fi
           parallel_level=${requested_parallel:-$dist_jobs}
           link_pool=$local_parallel_level
           if (( link_pool > 4 )); then link_pool=4; fi

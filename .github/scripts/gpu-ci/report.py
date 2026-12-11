@@ -20,6 +20,21 @@ def tail(path, lines=80):
         return f"Unavailable: {path} ({error.strerror})"
 
 
+def head(path, lines=60, stop_prefix=None):
+    try:
+        collected = []
+        with Path(path).open("r", encoding="utf-8", errors="replace") as source:
+            for line in source:
+                if stop_prefix and line.startswith(stop_prefix):
+                    break
+                collected.append(line.rstrip("\r\n"))
+                if len(collected) >= lines:
+                    break
+        return "\n".join(collected)
+    except OSError as error:
+        return f"Unavailable: {path} ({error.strerror})"
+
+
 def code(value):
     return f"<code>{html.escape(value or 'unavailable').replace('|', '&#124;')}</code>"
 
@@ -85,7 +100,8 @@ def main():
             sections.append(("sccache server log tail (last 40 lines)",
                              tail("target/gha-sccache-server.log", 40)))
     if Path("target/gha-sccache.log").is_file():
-        sections.append(("sccache statistics", tail("target/gha-sccache.log", 60)))
+        sections.append(("sccache statistics",
+                         head("target/gha-sccache.log", 70, stop_prefix="Successful distributed compiles\n")))
     else:
         sections.append(("ccache statistics", tail("target/gha-ccache.log", 40)))
     report += ["", "Excerpts are bounded; full test, fuzz, CMake and JVM logs are in the artifact."]
