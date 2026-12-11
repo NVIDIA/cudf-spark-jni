@@ -47,8 +47,8 @@ public class JoinPrimitives {
     long rightAddr = gatherMapData[3];
     long rightHandle = gatherMapData[4];
     GatherMap[] maps = new GatherMap[2];
-    maps[0] = new GatherMap(DeviceMemoryBuffer.fromRmm(leftAddr, bufferSize, leftHandle));
-    maps[1] = new GatherMap(DeviceMemoryBuffer.fromRmm(rightAddr, bufferSize, rightHandle));
+    maps[0] = new GatherMap(DeviceMemoryBuffer.fromCuda(leftAddr, bufferSize, leftHandle));
+    maps[1] = new GatherMap(DeviceMemoryBuffer.fromCuda(rightAddr, bufferSize, rightHandle));
     return maps;
   }
 
@@ -56,7 +56,7 @@ public class JoinPrimitives {
    * Helper to convert single gather map data from JNI to GatherMap
    */
   private static GatherMap gatherMapFromJNI(long bufferAddr, long bufferSize, long bufferHandle) {
-    return new GatherMap(DeviceMemoryBuffer.fromRmm(bufferAddr, bufferSize, bufferHandle));
+    return new GatherMap(DeviceMemoryBuffer.fromCuda(bufferAddr, bufferSize, bufferHandle));
   }
 
   // =============================================================================

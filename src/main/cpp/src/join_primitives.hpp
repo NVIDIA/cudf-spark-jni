@@ -24,8 +24,7 @@
 #include <cudf/utilities/memory_resource.hpp>
 #include <cudf/utilities/span.hpp>
 
-#include <rmm/device_uvector.hpp>
-
+#include <cuda/buffer>
 #include <cuda/stream>
 
 #include <memory>
@@ -59,9 +58,9 @@ namespace spark_rapids_jni {
  * @param stream CUDA stream for device operations
  * @param mr Device memory resource for allocation
  *
- * @return Pair of device vectors [left_indices, right_indices] for matching rows
+ * @return Pair of device buffers [left_indices, right_indices] for matching rows
  */
-std::pair<rmm::device_uvector<cudf::size_type>, rmm::device_uvector<cudf::size_type>>
+std::pair<cuda::device_buffer<cudf::size_type>, cuda::device_buffer<cudf::size_type>>
 sort_merge_inner_join(cudf::table_view const& left_keys,
                       cudf::table_view const& right_keys,
                       cudf::sorted is_right_sorted      = cudf::sorted::NO,
@@ -81,9 +80,9 @@ sort_merge_inner_join(cudf::table_view const& left_keys,
  * @param stream CUDA stream for device operations
  * @param mr Device memory resource for allocation
  *
- * @return Pair of device vectors [left_indices, right_indices] for matching rows
+ * @return Pair of device buffers [left_indices, right_indices] for matching rows
  */
-std::pair<rmm::device_uvector<cudf::size_type>, rmm::device_uvector<cudf::size_type>>
+std::pair<cuda::device_buffer<cudf::size_type>, cuda::device_buffer<cudf::size_type>>
 hash_inner_join(cudf::table_view const& left_keys,
                 cudf::table_view const& right_keys,
                 cudf::null_equality compare_nulls = cudf::null_equality::EQUAL,
@@ -109,9 +108,9 @@ hash_inner_join(cudf::table_view const& left_keys,
  * @param stream CUDA stream for device operations
  * @param mr Device memory resource for allocation
  *
- * @return Pair of filtered device vectors [left_indices, right_indices]
+ * @return Pair of filtered device buffers [left_indices, right_indices]
  */
-std::pair<rmm::device_uvector<cudf::size_type>, rmm::device_uvector<cudf::size_type>>
+std::pair<cuda::device_buffer<cudf::size_type>, cuda::device_buffer<cudf::size_type>>
 filter_gather_maps_by_ast(
   cudf::device_span<cudf::size_type const> left_indices,
   cudf::device_span<cudf::size_type const> right_indices,
@@ -138,9 +137,9 @@ filter_gather_maps_by_ast(
  * @param stream CUDA stream for device operations
  * @param mr Device memory resource for allocation
  *
- * @return Pair of device vectors [left_indices, right_indices] for left outer join
+ * @return Pair of device buffers [left_indices, right_indices] for left outer join
  */
-std::pair<rmm::device_uvector<cudf::size_type>, rmm::device_uvector<cudf::size_type>>
+std::pair<cuda::device_buffer<cudf::size_type>, cuda::device_buffer<cudf::size_type>>
 make_left_outer(cudf::device_span<cudf::size_type const> left_indices,
                 cudf::device_span<cudf::size_type const> right_indices,
                 cudf::size_type left_table_size,
@@ -162,9 +161,9 @@ make_left_outer(cudf::device_span<cudf::size_type const> left_indices,
  * @param stream CUDA stream for device operations
  * @param mr Device memory resource for allocation
  *
- * @return Pair of device vectors [left_indices, right_indices] for full outer join
+ * @return Pair of device buffers [left_indices, right_indices] for full outer join
  */
-std::pair<rmm::device_uvector<cudf::size_type>, rmm::device_uvector<cudf::size_type>>
+std::pair<cuda::device_buffer<cudf::size_type>, cuda::device_buffer<cudf::size_type>>
 make_full_outer(cudf::device_span<cudf::size_type const> left_indices,
                 cudf::device_span<cudf::size_type const> right_indices,
                 cudf::size_type left_table_size,
@@ -188,9 +187,9 @@ make_full_outer(cudf::device_span<cudf::size_type const> left_indices,
  * @param stream CUDA stream for device operations
  * @param mr Device memory resource for allocation
  *
- * @return Device vector of unique left indices
+ * @return Device buffer of unique left indices
  */
-rmm::device_uvector<cudf::size_type> make_semi(
+cuda::device_buffer<cudf::size_type> make_semi(
   cudf::device_span<cudf::size_type const> indices,
   cudf::size_type table_size,
   cuda::stream_ref stream           = cudf::get_default_stream(),
@@ -207,9 +206,9 @@ rmm::device_uvector<cudf::size_type> make_semi(
  * @param stream CUDA stream for device operations
  * @param mr Device memory resource for allocation
  *
- * @return Device vector of unmatched left indices
+ * @return Device buffer of unmatched left indices
  */
-rmm::device_uvector<cudf::size_type> make_anti(
+cuda::device_buffer<cudf::size_type> make_anti(
   cudf::device_span<cudf::size_type const> indices,
   cudf::size_type table_size,
   cuda::stream_ref stream           = cudf::get_default_stream(),
