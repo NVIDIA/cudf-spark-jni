@@ -36,6 +36,7 @@ import org.junit.jupiter.api.Test;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -44,6 +45,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ParquetFooterTest {
 
@@ -174,9 +176,14 @@ public class ParquetFooterTest {
         leaf("x", FieldRepetitionType.OPTIONAL),
         leaf("y", FieldRepetitionType.OPTIONAL));
 
-    // One column chunk per leaf column (6 leaves), each with a distinct data page offset.
+    RowGroup rg = makeNestedRowGroup(numRows, 100, 6);
+    return new org.apache.parquet.format.FileMetaData(1, schema, numRows,
+        Collections.singletonList(rg));
+  }
+
+  private static RowGroup makeNestedRowGroup(long numRows, long firstOffset, int columns) {
     List<ColumnChunk> chunks = new ArrayList<>();
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < columns; i++) {
       ColumnMetaData cmd = new ColumnMetaData(
           Type.INT32,
           Collections.singletonList(Encoding.PLAIN),
@@ -185,16 +192,15 @@ public class ParquetFooterTest {
           numRows,
           200,
           100,
-          100L + i);
-      ColumnChunk cc = new ColumnChunk(100L + i);
+          firstOffset + i);
+      ColumnChunk cc = new ColumnChunk(firstOffset + i);
       cc.setMeta_data(cmd);
       chunks.add(cc);
     }
-    RowGroup rg = new RowGroup(chunks, 600, numRows);
-    rg.setTotal_compressed_size(600);
-
-    return new org.apache.parquet.format.FileMetaData(1, schema, numRows,
-        Collections.singletonList(rg));
+    long compressedSize = 100L * columns;
+    RowGroup rg = new RowGroup(chunks, compressedSize, numRows);
+    rg.setTotal_compressed_size(compressedSize);
+    return rg;
   }
 
   /**
@@ -232,9 +238,14 @@ public class ParquetFooterTest {
    */
   private static ParquetFooter readFooter(byte[] footerBytes, long partOffset, long partLength,
       ParquetFooter.StructElement schema) throws Exception {
+    return readFooter(footerBytes, partOffset, partLength, schema, false);
+  }
+
+  private static ParquetFooter readFooter(byte[] footerBytes, long partOffset, long partLength,
+      ParquetFooter.StructElement schema, boolean ignoreCase) throws Exception {
     try (HostMemoryBuffer buffer = HostMemoryBuffer.allocate(footerBytes.length)) {
       buffer.setBytes(0, footerBytes, 0, footerBytes.length);
-      return ParquetFooter.readAndFilter(buffer, partOffset, partLength, schema, false);
+      return ParquetFooter.readAndFilter(buffer, partOffset, partLength, schema, ignoreCase);
     }
   }
 
@@ -250,6 +261,198 @@ public class ParquetFooterTest {
     rg.setFile_offset(fileOffset);
     rg.setTotal_compressed_size(compressedSize);
     return rg;
+  }
+
+  private static byte[] serializeFilteredFooter(ParquetFooter footer) throws Exception {
+    try (HostMemoryBuffer out = footer.serializeThriftFile()) {
+      int total = (int) out.getLength();
+      byte[] framed = new byte[total];
+      out.getBytes(framed, 0, 0, total);
+      return framed;
+    }
+  }
+
+  private static org.apache.parquet.format.FileMetaData readSerializedFooter(byte[] framed)
+      throws IOException {
+    return Util.readFileMetaData(new ByteArrayInputStream(framed, 4, framed.length - 12));
+  }
+
+  private static List<String> readPrunedNames(byte[] footerBytes,
+      ParquetFooter.StructElement schema, boolean ignoreCase) throws Exception {
+    try (ParquetFooter footer = readFooter(footerBytes, 0, -1, schema, ignoreCase)) {
+      List<SchemaElement> elements = readSerializedFooter(serializeFilteredFooter(footer)).getSchema();
+      List<String> names = new ArrayList<>();
+      for (int i = 1; i < elements.size(); i++) {
+        names.add(elements.get(i).getName());
+      }
+      return names;
+    }
+  }
+
+  @Test
+  void caseInsensitiveUnicodeColumnNames() throws Exception {
+    // Final sigma, dotted I, and a supplementary-plane uppercase Deseret letter.
+    String sigma = "\u039F\u0394\u039F\u03A3";
+    String dottedI = "\u0130D";
+    String deseret = "\uD801\uDC00";
+    String parent = "\u00C4USSER";
+    List<SchemaElement> schema = Arrays.asList(
+        group("schema", 6, null, null),
+        leaf("ASCII", FieldRepetitionType.OPTIONAL),
+        leaf(sigma, FieldRepetitionType.OPTIONAL),
+        leaf(dottedI, FieldRepetitionType.OPTIONAL),
+        leaf(deseret, FieldRepetitionType.OPTIONAL),
+        leaf("\u540D\u5B57", FieldRepetitionType.OPTIONAL),
+        group(parent, 2, FieldRepetitionType.OPTIONAL, null),
+        leaf(sigma, FieldRepetitionType.OPTIONAL),
+        leaf("other", FieldRepetitionType.OPTIONAL));
+    byte[] footerBytes = serialize(new org.apache.parquet.format.FileMetaData(
+        1, schema, 0, Collections.emptyList()));
+
+    ParquetFooter.ValueElement value = new ParquetFooter.ValueElement();
+    ParquetFooter.StructElement projected = ParquetFooter.StructElement.builder()
+        .addChild("ascii", value)
+        .addChild(sigma, value)
+        .addChild(dottedI, value)
+        .addChild(deseret, value)
+        .addChild("\u00E4usser", ParquetFooter.StructElement.builder()
+            .addChild(sigma, value).build())
+        .build();
+    assertEquals(Arrays.asList("ASCII", sigma, dottedI, deseret, parent, sigma),
+        readPrunedNames(footerBytes, projected, true));
+
+    ParquetFooter.StructElement exactCase = ParquetFooter.StructElement.builder()
+        .addChild(deseret, value)
+        .addChild("\u00E4usser", ParquetFooter.StructElement.builder()
+            .addChild(sigma, value).build())
+        .build();
+    assertEquals(Collections.singletonList(deseret),
+        readPrunedNames(footerBytes, exactCase, false));
+  }
+
+  @Test
+  void malformedUtf8InUnselectedColumnName() throws Exception {
+    List<SchemaElement> schema = Arrays.asList(
+        group("schema", 2, null, null),
+        leaf(COL_NAME, FieldRepetitionType.OPTIONAL),
+        leaf("bad_field", FieldRepetitionType.OPTIONAL));
+    byte[] footerBytes = serialize(new org.apache.parquet.format.FileMetaData(
+        1, schema, 0, Collections.emptyList()));
+    // ISO-8859-1 maps one byte to one character, so the index is the byte offset.
+    int offset = new String(footerBytes, StandardCharsets.ISO_8859_1).indexOf("bad_field");
+    assertTrue(offset >= 0);
+    footerBytes[offset] = (byte) 0xFF;
+
+    assertEquals(Collections.singletonList(COL_NAME),
+        readPrunedNames(footerBytes, makeReadSchema(), true));
+  }
+
+  @Test
+  void preservesAmbiguousSiblingsBeforePruningTheirChildren() throws Exception {
+    ParquetFooter.StructElement projected = ParquetFooter.StructElement.builder()
+        .addChild(COL_NAME, new ParquetFooter.ValueElement())
+        .addChild("K", ParquetFooter.StructElement.builder()
+            .addChild("x", new ParquetFooter.ValueElement())
+            .build())
+        .build();
+    for (String ambiguousName : Arrays.asList("k", "\u212A")) {
+      List<SchemaElement> schema = Arrays.asList(
+          group("schema", 3, null, null),
+          group("K", 1, FieldRepetitionType.OPTIONAL, null),
+          leaf("x", FieldRepetitionType.OPTIONAL),
+          group(ambiguousName, 1, FieldRepetitionType.OPTIONAL, null),
+          leaf("y", FieldRepetitionType.OPTIONAL),
+          leaf(COL_NAME, FieldRepetitionType.OPTIONAL));
+      byte[] footerBytes = serialize(new org.apache.parquet.format.FileMetaData(
+          1, schema, 0, Collections.emptyList()));
+
+      // Spark needs to see both matches even though the second struct has no x child.
+      assertEquals(Arrays.asList("K", "x", ambiguousName, "y", COL_NAME),
+          readPrunedNames(footerBytes, projected, true));
+      assertEquals(Arrays.asList("K", "x", COL_NAME),
+          readPrunedNames(footerBytes, projected, false));
+      assertEquals(Collections.singletonList(COL_NAME),
+          readPrunedNames(footerBytes, makeReadSchema(), true));
+    }
+  }
+
+  @Test
+  void preservesAmbiguousSiblingsBeforeCheckingTheirTypes() throws Exception {
+    List<SchemaElement> schema = Arrays.asList(
+        group("schema", 2, null, null),
+        leaf("K", FieldRepetitionType.OPTIONAL),
+        group("k", 1, FieldRepetitionType.OPTIONAL, null),
+        leaf("x", FieldRepetitionType.OPTIONAL));
+    byte[] footerBytes = serialize(new org.apache.parquet.format.FileMetaData(
+        1, schema, 0, Collections.emptyList()));
+    ParquetFooter.StructElement projected = ParquetFooter.StructElement.builder()
+        .addChild("k", ParquetFooter.StructElement.builder()
+            .addChild("x", new ParquetFooter.ValueElement())
+            .build())
+        .build();
+
+    // The first candidate is a leaf. Spark reports ambiguity before checking the type.
+    assertEquals(Arrays.asList("K", "k", "x"), readPrunedNames(footerBytes, projected, true));
+  }
+
+  @Test
+  void rejectsNegativeChildCountInsideSelectedStruct() throws Exception {
+    List<SchemaElement> schema = Arrays.asList(
+        group("schema", 2, null, null),
+        group("s", 3, FieldRepetitionType.OPTIONAL, null),
+        group("u", 2, FieldRepetitionType.OPTIONAL, null),
+        leaf("a", FieldRepetitionType.OPTIONAL),
+        leaf("b", FieldRepetitionType.OPTIONAL),
+        group("negative", -1, FieldRepetitionType.OPTIONAL, null),
+        leaf("c", FieldRepetitionType.OPTIONAL),
+        leaf("z", FieldRepetitionType.OPTIONAL));
+    byte[] bytes = serialize(new org.apache.parquet.format.FileMetaData(
+        1, schema, 10, Collections.singletonList(makeNestedRowGroup(10, 100, 4))));
+
+    for (boolean ignoreCase : new boolean[]{false, true}) {
+      CudfException error = assertThrows(CudfException.class,
+          () -> readPrunedNames(bytes, makeNestedAndSiblingProjection(), ignoreCase));
+      assertTrue(error.getMessage().contains("Negative Parquet schema child count"));
+    }
+  }
+
+  @Test
+  void caseInsensitivePruningFallsBackToScanningWhenIndexCannotBeBuilt() throws Exception {
+    List<SchemaElement> schema = Arrays.asList(
+        group("schema", 3, null, null),
+        group("s", 2, FieldRepetitionType.OPTIONAL, null),
+        group("u", 2, FieldRepetitionType.OPTIONAL, null),
+        leaf("a", FieldRepetitionType.OPTIONAL),
+        leaf("b", FieldRepetitionType.OPTIONAL),
+        leaf("c", FieldRepetitionType.OPTIONAL),
+        leaf("z", FieldRepetitionType.OPTIONAL),
+        group("truncated", 1, FieldRepetitionType.OPTIONAL, null));
+    byte[] bytes = serialize(new org.apache.parquet.format.FileMetaData(
+        1, schema, 30, Arrays.asList(makeNestedRowGroup(10, 100, 4),
+            makeNestedRowGroup(20, 1100, 4))));
+    ParquetFooter.StructElement projection = makeNestedAndSiblingProjection();
+
+    // Selecting s triggers indexing at u. The truncated final group prevents the index
+    // from being built, but both columns still have valid metadata in the later row group.
+    try (ParquetFooter insensitive = readFooter(bytes, 1000, 500, projection, true);
+         ParquetFooter sensitive = readFooter(bytes, 1000, 500, projection, false)) {
+      assertEquals(2, insensitive.getNumColumns());
+      assertArrayEquals(new long[]{10}, insensitive.getRowIndexOffsets());
+      byte[] serialized = serializeFilteredFooter(insensitive);
+      assertArrayEquals(serializeFilteredFooter(sensitive), serialized);
+      List<ColumnChunk> chunks = readSerializedFooter(serialized).getRow_groups().get(0).getColumns();
+      assertEquals(2, chunks.size());
+      assertEquals(1102, chunks.get(0).getMeta_data().getData_page_offset());
+      assertEquals(1103, chunks.get(1).getMeta_data().getData_page_offset());
+    }
+  }
+
+  private static ParquetFooter.StructElement makeNestedAndSiblingProjection() {
+    ParquetFooter.ValueElement value = new ParquetFooter.ValueElement();
+    return ParquetFooter.StructElement.builder()
+        .addChild("s", ParquetFooter.StructElement.builder().addChild("c", value).build())
+        .addChild("z", value)
+        .build();
   }
 
   // ---- shared test data ----
@@ -414,6 +617,86 @@ public class ParquetFooterTest {
     try (ParquetFooter footer = readFooter(bytes, 0, -1, makePrunedReadSchema())) {
       assertEquals(3, footer.getNumColumns());
       assertEquals(1234, footer.getNumRows());
+    }
+  }
+
+  @Test
+  void caseInsensitivePruningKeepsChunkIndexesAfterSkippingNestedGroups() throws Exception {
+    byte[] bytes = serialize(makeNestedFooter(1234));
+    ParquetFooter.ValueElement value = new ParquetFooter.ValueElement();
+    ParquetFooter.MapElement map = new ParquetFooter.MapElement(value, value);
+    ParquetFooter.ListElement list = new ParquetFooter.ListElement(value);
+    ParquetFooter.StructElement insensitive = ParquetFooter.StructElement.builder()
+        .addChild("PROPS", map)
+        .addChild("NAMES", list)
+        .addChild("NESTED", ParquetFooter.StructElement.builder().addChild("Y", value).build())
+        .build();
+    ParquetFooter.StructElement sensitive = ParquetFooter.StructElement.builder()
+        .addChild("props", map)
+        .addChild("names", list)
+        .addChild("nested", ParquetFooter.StructElement.builder().addChild("y", value).build())
+        .build();
+
+    try (ParquetFooter indexed = readFooter(bytes, 0, -1, insensitive, true);
+         ParquetFooter inline = readFooter(bytes, 0, -1, sensitive, false)) {
+      assertEquals(3, indexed.getNumColumns());
+      byte[] serialized = serializeFilteredFooter(indexed);
+      assertArrayEquals(serializeFilteredFooter(inline), serialized);
+
+      List<ColumnChunk> chunks = readSerializedFooter(serialized).getRow_groups().get(0).getColumns();
+      assertEquals(4, chunks.size());
+      assertEquals(101, chunks.get(0).getMeta_data().getData_page_offset());
+      assertEquals(102, chunks.get(1).getMeta_data().getData_page_offset());
+      assertEquals(103, chunks.get(2).getMeta_data().getData_page_offset());
+      assertEquals(105, chunks.get(3).getMeta_data().getData_page_offset());
+    }
+  }
+
+  @Test
+  void ambiguousListOfMapsKeepsAllColumnsInLaterRowGroup() throws Exception {
+    List<SchemaElement> schema = Arrays.asList(
+        group("schema", 2, FieldRepetitionType.REQUIRED, null),
+        leaf("unused", FieldRepetitionType.OPTIONAL),
+        group("entries", 1, FieldRepetitionType.OPTIONAL, ConvertedType.LIST),
+        group("list", 1, FieldRepetitionType.REPEATED, null),
+        group("element", 1, FieldRepetitionType.OPTIONAL, ConvertedType.MAP),
+        group("key_value", 2, FieldRepetitionType.REPEATED, null),
+        leaf("key", FieldRepetitionType.REQUIRED),
+        group("value", 2, FieldRepetitionType.OPTIONAL, null),
+        leaf("A", FieldRepetitionType.OPTIONAL),
+        leaf("a", FieldRepetitionType.OPTIONAL));
+    org.apache.parquet.format.FileMetaData original = new org.apache.parquet.format.FileMetaData(
+        1, schema, 30, Arrays.asList(makeNestedRowGroup(10, 100, 4),
+            makeNestedRowGroup(20, 1100, 4)));
+    List<ColumnOrder> columnOrders =
+        Collections.nCopies(4, ColumnOrder.TYPE_ORDER(new TypeDefinedOrder()));
+    original.setColumn_orders(columnOrders);
+    byte[] bytes = serialize(original);
+    ParquetFooter.ValueElement value = new ParquetFooter.ValueElement();
+    ParquetFooter.StructElement mapValue = ParquetFooter.StructElement.builder()
+        .addChild("a", value)
+        .build();
+    ParquetFooter.StructElement projection = ParquetFooter.StructElement.builder()
+        .addChild("entries", new ParquetFooter.ListElement(new ParquetFooter.MapElement(
+            value, mapValue)))
+        .build();
+
+    // The split includes only the second row group's midpoint. Its chunks must still
+    // match the full schema so Spark can report both candidates in the map value.
+    try (ParquetFooter footer = readFooter(bytes, 1000, 500, projection, true)) {
+      assertEquals(2, footer.getNumColumns());
+      assertEquals(20, footer.getNumRows());
+      assertArrayEquals(new long[]{10}, footer.getRowIndexOffsets());
+      org.apache.parquet.format.FileMetaData metadata =
+          readSerializedFooter(serializeFilteredFooter(footer));
+      assertEquals(schema, metadata.getSchema());
+      assertEquals(columnOrders, metadata.getColumn_orders());
+      assertEquals(1, metadata.getRow_groups().size());
+      List<ColumnChunk> chunks = metadata.getRow_groups().get(0).getColumns();
+      assertEquals(4, chunks.size());
+      for (int i = 0; i < chunks.size(); i++) {
+        assertEquals(1100 + i, chunks.get(i).getMeta_data().getData_page_offset());
+      }
     }
   }
 

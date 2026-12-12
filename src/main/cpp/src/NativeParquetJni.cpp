@@ -23,12 +23,16 @@
 #include <cudf/io/parquet_schema.hpp>
 #include <cudf/utilities/span.hpp>
 
+#include <algorithm>
 #include <bit>
+#include <cstdint>
 #include <cstring>
-#include <cwctype>
+#include <exception>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace rapids {
@@ -36,48 +40,73 @@ namespace jni {
 
 namespace pq = cudf::io::parquet;
 
-/**
- * Convert a string to lower case. It uses std::tolower per character which has limitations
- * and may not produce the exact same result as the JVM does. This is probably good enough
- * for now.
- */
-std::string unicode_to_lower(std::string const& input)
-{
-  std::mbstate_t to_wc_state = std::mbstate_t();
-  char const* mbstr          = input.data();
-  // get the size of the wide character result
-  std::size_t wide_size   = std::mbsrtowcs(nullptr, &mbstr, 0, &to_wc_state);
-  auto const invalid_size = std::numeric_limits<std::size_t>::max();
-  if (wide_size == invalid_size) { throw std::invalid_argument("invalid character sequence"); }
+// The native pruner and ParquetFooter.depthFirstNames must produce the same
+// UTF-8 lookup key for case-insensitive matching. A missed match can surface as
+// a column of NULLs. Java supplies Locale.ROOT lowercasing for non-ASCII names.
+// This object, its JNIEnv, and its class reference stay on the calling JNI thread
+// for one readAndFilter invocation.
+class column_name_normalizer {
+ public:
+  column_name_normalizer(JNIEnv* env, jclass footer_class, bool ignore_case)
+    : env(env), footer_class(footer_class), ignore_case(ignore_case)
+  {
+  }
 
-  std::vector<wchar_t> wide(wide_size + 1);
-  // Set a null so we can get a proper output size from wcstombs. This is because
-  // we pass in a max length of 0, so it will only stop when it see the null character.
-  wide.back() = 0;
-  if (std::mbsrtowcs(wide.data(), &mbstr, wide_size, &to_wc_state) != wide_size) {
-    throw std::runtime_error("error during wide char converstion");
+  bool is_case_insensitive() const { return ignore_case; }
+
+  std::string operator()(std::string const& name)
+  {
+    if (!ignore_case) { return name; }
+
+    if (std::all_of(name.begin(), name.end(), [](unsigned char ch) { return ch < 0x80; })) {
+      return lowercase_ascii(name);
+    }
+    return lowercase_via_java(name);
   }
-  for (auto wit = wide.begin(); wit != wide.end(); ++wit) {
-    *wit = std::towlower(*wit);
+
+ private:
+  static std::string lowercase_ascii(std::string name)
+  {
+    for (auto& ch : name) {
+      if (ch >= 'A' && ch <= 'Z') { ch += 'a' - 'A'; }
+    }
+    return name;
   }
-  // Get the multi-byte result size
-  std::mbstate_t from_wc_state = std::mbstate_t();
-  wchar_t const* wcstr         = wide.data();
-  std::size_t mb_size          = std::wcsrtombs(nullptr, &wcstr, 0, &from_wc_state);
-  if (mb_size == invalid_size) {
-    throw std::invalid_argument("unsupported wide character sequence");
+
+  std::string lowercase_via_java(std::string const& name)
+  {
+    if (name.size() > std::numeric_limits<jsize>::max()) {
+      throw std::invalid_argument("Parquet column name exceeds the maximum Java array length");
+    }
+    if (lowercase_method == nullptr) {
+      lowercase_method = env->GetStaticMethodID(footer_class, "lowercaseColumnName", "([B)[B");
+      cudf::jni::check_java_exception(env);
+    }
+
+    auto const size  = static_cast<jsize>(name.size());
+    auto const input = env->NewByteArray(size);
+    cudf::jni::check_java_exception(env);
+    env->SetByteArrayRegion(input, 0, size, reinterpret_cast<jbyte const*>(name.data()));
+    cudf::jni::check_java_exception(env);
+    auto const output =
+      static_cast<jbyteArray>(env->CallStaticObjectMethod(footer_class, lowercase_method, input));
+    // DeleteLocalRef is safe even if the Java callback left an exception pending.
+    env->DeleteLocalRef(input);
+    cudf::jni::check_java_exception(env);
+
+    auto const output_size = env->GetArrayLength(output);
+    std::string lower(output_size, '\0');
+    env->GetByteArrayRegion(output, 0, output_size, reinterpret_cast<jbyte*>(lower.data()));
+    env->DeleteLocalRef(output);
+    cudf::jni::check_java_exception(env);
+    return lower;
   }
-  // We are allocating a fixed size string so we can put the data directly into it
-  // instead of going through a NUL terminated char* first. The NUL fill char is
-  // just because we need to pass in a fill char. The value does not matter
-  // because it will be overwritten. std::string itself will insert a NUL
-  // terminator on the buffer it allocates internally. We don't need to worry about it.
-  std::string ret(mb_size, '\0');
-  if (std::wcsrtombs(ret.data(), &wcstr, mb_size, &from_wc_state) != mb_size) {
-    throw std::runtime_error("error during multibyte char converstion");
-  }
-  return ret;
-}
+
+  JNIEnv* const env;
+  jclass const footer_class;
+  bool const ignore_case;
+  jmethodID lowercase_method = nullptr;
+};
 
 /**
  * Holds a set of "maps" that are used to rewrite various parts of the parquet metadata.
@@ -117,10 +146,109 @@ struct parquet_footer_with_row_group_offsets {
  */
 enum class Tag { VALUE = 0, STRUCT, LIST, MAP };
 
+static int32_t checked_num_children(pq::SchemaElement const& element)
+{
+  if (element.num_children < 0) { throw std::runtime_error("Negative Parquet schema child count"); }
+  return element.num_children;
+}
+
+// The decoded footer stores schema nodes in depth-first order. A deep projection can need to
+// skip the same subtree at several levels while checking for ambiguous siblings.
+class schema_traversal {
+ public:
+  explicit schema_traversal(std::vector<pq::SchemaElement> const& elements) : elements(elements) {}
+
+  std::size_t size() const { return elements.size(); }
+  pq::SchemaElement const& operator[](std::size_t index) const { return elements[index]; }
+  pq::SchemaElement const& at(std::size_t index) const { return elements.at(index); }
+
+  void skip(std::size_t& schema_index, std::size_t& chunk_index) const
+  {
+    if (subtrees.empty()) {
+      scan_subtree(schema_index, chunk_index, false);
+    } else {
+      auto const& extent = subtrees[schema_index];
+      schema_index       = extent.end_index;
+      chunk_index += extent.leaf_count;
+    }
+  }
+
+  // A selected subtree will be visited again after checking its siblings. Build the index
+  // only when it contains another branching group and might otherwise be scanned repeatedly.
+  void skip_selected(std::size_t& schema_index, std::size_t& chunk_index)
+  {
+    if (index_attempted) {
+      skip(schema_index, chunk_index);
+      return;
+    }
+    auto const start       = schema_index;
+    auto const start_chunk = chunk_index;
+    if (scan_subtree(schema_index, chunk_index, true)) {
+      index_subtrees();
+      schema_index = start;
+      chunk_index  = start_chunk;
+      skip(schema_index, chunk_index);
+    }
+  }
+
+ private:
+  struct subtree_extent {
+    uint32_t end_index;
+    uint32_t leaf_count;
+  };
+
+  // Return true if the scan stopped at a branching descendant. In that case the cursors
+  // point inside the subtree, and skip_selected rewinds them before skipping it again.
+  bool scan_subtree(std::size_t& schema_index, std::size_t& chunk_index, bool stop_at_branch) const
+  {
+    auto const start  = schema_index;
+    int64_t remaining = 1;
+    while (remaining > 0 && schema_index < elements.size()) {
+      auto const& element     = elements[schema_index];
+      auto const num_children = checked_num_children(element);
+      if (stop_at_branch && schema_index != start && num_children > 1) { return true; }
+      if (element.type != pq::Type::UNDEFINED) { ++chunk_index; }
+      remaining += static_cast<int64_t>(num_children) - 1;
+      ++schema_index;
+    }
+    return false;
+  }
+
+  void index_subtrees()
+  {
+    // At most eight bytes per schema node, allocated once per footer. If the index cannot be
+    // built, subsequent skips scan the schema as usual.
+    index_attempted = true;
+    if (elements.size() > std::numeric_limits<uint32_t>::max()) { return; }
+
+    std::vector<subtree_extent> extents(elements.size());
+    for (std::size_t index = elements.size(); index > 0;) {
+      --index;
+      auto const& node = elements[index];
+      if (node.num_children < 0) { return; }
+      auto end_index      = static_cast<uint32_t>(index + 1);
+      uint32_t leaf_count = node.type != pq::Type::UNDEFINED ? 1 : 0;
+      // Children already have extents, so this visits each immediate child once.
+      for (int32_t child = 0; child < node.num_children; ++child) {
+        if (end_index >= elements.size()) { return; }
+        auto const& extent = extents[end_index];
+        end_index          = extent.end_index;
+        leaf_count += extent.leaf_count;
+      }
+      extents[index] = {end_index, leaf_count};
+    }
+    subtrees = std::move(extents);
+  }
+
+  std::vector<pq::SchemaElement> const& elements;
+  std::vector<subtree_extent> subtrees;
+  bool index_attempted = false;
+};
+
 /**
- * This class will handle processing column pruning for a schema. It is written as a class because
- * of JNI we are sending the names of the columns as a depth first list, like parquet does
- * internally.
+ * Prune columns using the requested schema in depth-first order. The result must preserve
+ * every candidate needed by the caller's schema resolution. If a requested name is ambiguous,
+ * keep the original column metadata so Spark can report the duplicate field.
  */
 class column_pruner {
  public:
@@ -143,11 +271,11 @@ class column_pruner {
   column_pruner() : children(), tag(Tag::STRUCT) {}
 
   /**
-   * Given a schema from a parquet file create a set of pruning maps to prune columns from the rest
-   * of the footer
+   * Build column pruning maps, or leave the footer's columns intact if the projection is
+   * ambiguous. The caller can then resolve the original schema using Spark's rules.
    */
-  column_pruning_maps filter_schema(std::vector<pq::SchemaElement> const& schema,
-                                    bool const ignore_case) const
+  std::optional<column_pruning_maps> filter_schema(std::vector<pq::SchemaElement> const& schema,
+                                                   column_name_normalizer& normalize_name) const
   {
     SRJ_FUNC_RANGE();
 
@@ -158,116 +286,121 @@ class column_pruner {
     std::size_t current_input_schema_index = 0;
     std::size_t next_input_chunk_index     = 0;
 
-    filter_schema(schema,
-                  ignore_case,
-                  current_input_schema_index,
-                  next_input_chunk_index,
-                  chunk_map,
-                  schema_map,
-                  schema_num_children);
+    schema_traversal traversal(schema);
+    try {
+      filter_schema(traversal,
+                    normalize_name,
+                    current_input_schema_index,
+                    next_input_chunk_index,
+                    chunk_map,
+                    schema_map,
+                    schema_num_children);
+    } catch (ambiguous_field const&) {
+      return std::nullopt;
+    }
 
     return column_pruning_maps{
       std::move(schema_map), std::move(schema_num_children), std::move(chunk_map)};
   }
 
  private:
-  std::string get_name(pq::SchemaElement& elem, bool const normalize_case = false) const
+  // This can unwind from any depth and is handled by the public filter_schema overload.
+  struct ambiguous_field : std::exception {
+    char const* what() const noexcept override { return "Ambiguous Parquet field"; }
+  };
+
+  struct child_selection {
+    column_pruner const* pruner;
+    std::size_t schema_index;
+    std::size_t chunk_index;
+  };
+
+  std::vector<child_selection> collect_unambiguous_children(schema_traversal& schema,
+                                                            column_name_normalizer& normalize_name,
+                                                            int num_children,
+                                                            std::size_t& schema_index,
+                                                            std::size_t& chunk_index) const
   {
-    return normalize_case ? unicode_to_lower(elem.name) : elem.name;
-  }
+    std::vector<child_selection> selections;
+    std::unordered_set<column_pruner const*> seen;
+    bool const single_request = children.size() == 1;
+    for (int child = 0; child < num_children && schema_index < schema.size(); ++child) {
+      auto const found = children.find(normalize_name(schema[schema_index].name));
+      if (found == children.end()) {
+        schema.skip(schema_index, chunk_index);
+        continue;
+      }
 
-  int get_num_children(pq::SchemaElement& elem) const { return elem.num_children; }
-
-  void skip(std::vector<pq::SchemaElement> const& schema,
-            std::size_t& current_input_schema_index,
-            std::size_t& next_input_chunk_index) const
-  {
-    // We want to skip everything referenced by the current_input_schema_index and its children.
-    // But we do have to update the chunk indexes as we go.
-    int num_to_skip = 1;
-    while (num_to_skip > 0 && current_input_schema_index < schema.size()) {
-      auto schema_item = schema[current_input_schema_index];
-      bool is_leaf     = schema_item.type != pq::Type::UNDEFINED;
-      if (is_leaf) { ++next_input_chunk_index; }
-
-      num_to_skip += schema_item.num_children;
-
-      --num_to_skip;
-      ++current_input_schema_index;
+      auto const* pruner   = &found->second;
+      bool const duplicate = single_request ? !selections.empty() : !seen.insert(pruner).second;
+      if (duplicate) { throw ambiguous_field{}; }
+      selections.push_back({pruner, schema_index, chunk_index});
+      schema.skip_selected(schema_index, chunk_index);
     }
+    return selections;
   }
 
   /**
    * filter_schema, but specific to Tag::STRUCT.
    */
-  void filter_schema_struct(std::vector<pq::SchemaElement> const& schema,
-                            bool const ignore_case,
+  void filter_schema_struct(schema_traversal& schema,
+                            column_name_normalizer& normalize_name,
                             std::size_t& current_input_schema_index,
                             std::size_t& next_input_chunk_index,
                             std::vector<int>& chunk_map,
                             std::vector<int>& schema_map,
                             std::vector<int>& schema_num_children) const
   {
-    // First verify that we found a struct, like we expected to find.
-    auto struct_schema_item = schema.at(current_input_schema_index);
-    bool is_leaf            = struct_schema_item.type != pq::Type::UNDEFINED;
-    if (is_leaf) { throw std::runtime_error("Found a leaf node, but expected to find a struct"); }
+    auto const& struct_schema_item = schema.at(current_input_schema_index);
+    if (struct_schema_item.type != pq::Type::UNDEFINED) {
+      throw std::runtime_error("Found a leaf node, but expected to find a struct");
+    }
 
-    int num_children = get_num_children(struct_schema_item);
+    auto const num_children = checked_num_children(struct_schema_item);
 
-    // Save the current index (the position of this struct in the full schema).
-    // We'll need this to add it to the pruned schema map if it qualifies.
-    int struct_index = current_input_schema_index;
+    // Reserve the struct's position in the pruned schema before adding its children.
+    auto const struct_map_position = schema_map.size();
+    schema_map.push_back(current_input_schema_index++);
+    schema_num_children.push_back(0);
 
-    // We add the Struct to schema_map (with a placeholder for child count).
-    // But we might remove it later if no children match. This ensures parent-before-children
-    // ordering in schema_map.
-    schema_map.push_back(struct_index);
-    schema_num_children.push_back(0);  // Placeholder for child count
+    auto prune_child = [&](column_pruner const& child) {
+      auto const before_child_size = schema_map.size();
+      child.filter_schema(schema,
+                          normalize_name,
+                          current_input_schema_index,
+                          next_input_chunk_index,
+                          chunk_map,
+                          schema_map,
+                          schema_num_children);
+      if (schema_map.size() > before_child_size) { ++schema_num_children[struct_map_position]; }
+    };
 
-    // This is necessary to update the child count accurately.
-    // Since we just added a new element to schema_num_children, its position is the last index.
-    int struct_map_position = schema_num_children.size() - 1;
-    // Move to first child
-    ++current_input_schema_index;
-    int matched_children_count = 0;
-
-    // For a STRUCT we want to look for all of the children that match the name and let each of them
-    // handle updating things themselves.
-    for (int child_id = 0; child_id < num_children && current_input_schema_index < schema.size();
-         child_id++) {
-      auto schema_item = schema[current_input_schema_index];
-      std::string name = get_name(schema_item, ignore_case);
-      auto found       = children.find(name);
-
-      if (found != children.end()) {
-        // Record the current size of schema_map before processing the child
-        // This helps determine if the child was retained after processing.
-        auto const before_child_size = schema_map.size();
-        found->second.filter_schema(schema,
-                                    ignore_case,
-                                    current_input_schema_index,
-                                    next_input_chunk_index,
-                                    chunk_map,
-                                    schema_map,
-                                    schema_num_children);
-
-        // If the size of schema_map has increased, it means that child was successfully
-        // included
-        if (schema_map.size() > before_child_size) {
-          ++matched_children_count;
-          // Update the child count for the struct
-          schema_num_children[struct_map_position]++;
+    if (normalize_name.is_case_insensitive() && num_children > 1) {
+      // Spark checks sibling ambiguity before resolving any children.
+      auto const selections = collect_unambiguous_children(
+        schema, normalize_name, num_children, current_input_schema_index, next_input_chunk_index);
+      auto const end_schema_index = current_input_schema_index;
+      auto const end_chunk_index  = next_input_chunk_index;
+      for (auto const& selection : selections) {
+        current_input_schema_index = selection.schema_index;
+        next_input_chunk_index     = selection.chunk_index;
+        prune_child(*selection.pruner);
+      }
+      current_input_schema_index = end_schema_index;
+      next_input_chunk_index     = end_chunk_index;
+    } else {
+      for (int child = 0; child < num_children && current_input_schema_index < schema.size();
+           ++child) {
+        auto const found = children.find(normalize_name(schema[current_input_schema_index].name));
+        if (found == children.end()) {
+          schema.skip(current_input_schema_index, next_input_chunk_index);
+        } else {
+          prune_child(found->second);
         }
-      } else {
-        // No match was found so skip the child.
-        skip(schema, current_input_schema_index, next_input_chunk_index);
       }
     }
 
-    // If the below condition is true, it means none of this struct's children
-    // were included. We should remove it from `schema_map` and `schema_num_children`.
-    if (matched_children_count == 0) {
+    if (schema_num_children[struct_map_position] == 0) {
       schema_map.pop_back();
       schema_num_children.pop_back();
     }
@@ -276,7 +409,7 @@ class column_pruner {
   /**
    * filter_schema, but specific to Tag::VALUE.
    */
-  void filter_schema_value(std::vector<pq::SchemaElement> const& schema,
+  void filter_schema_value(schema_traversal& schema,
                            std::size_t& current_input_schema_index,
                            std::size_t& next_input_chunk_index,
                            std::vector<int>& chunk_map,
@@ -286,7 +419,7 @@ class column_pruner {
     auto schema_item = schema.at(current_input_schema_index);
     bool is_leaf     = schema_item.type != pq::Type::UNDEFINED;
     if (!is_leaf) { throw std::runtime_error("found a non-leaf entry when reading a leaf value"); }
-    if (get_num_children(schema_item) != 0) {
+    if (checked_num_children(schema_item) != 0) {
       throw std::runtime_error("found an entry with children when reading a leaf value");
     }
     schema_map.push_back(current_input_schema_index);
@@ -299,8 +432,8 @@ class column_pruner {
   /**
    * filter_schema, but specific to Tag::LIST.
    */
-  void filter_schema_list(std::vector<pq::SchemaElement> const& schema,
-                          bool const ignore_case,
+  void filter_schema_list(schema_traversal& schema,
+                          column_name_normalizer& normalize_name,
                           std::size_t& current_input_schema_index,
                           std::size_t& next_input_chunk_index,
                           std::vector<int>& chunk_map,
@@ -338,13 +471,13 @@ class column_pruner {
                                  schema_map,
                                  schema_num_children);
     }
-    auto num_list_children = get_num_children(list_schema_item);
+    auto num_list_children = checked_num_children(list_schema_item);
     if (num_list_children > 1) {
       if (list_schema_item.repetition_type != pq::FieldRepetitionType::REPEATED) {
         throw std::runtime_error("expected list item to be repeating");
       }
       return found.filter_schema(schema,
-                                 ignore_case,
+                                 normalize_name,
                                  current_input_schema_index,
                                  next_input_chunk_index,
                                  chunk_map,
@@ -367,7 +500,7 @@ class column_pruner {
     }
 
     bool repeated_field_is_group    = repeated_field_schema_item.type == pq::Type::UNDEFINED;
-    int repeated_field_num_children = get_num_children(repeated_field_schema_item);
+    int repeated_field_num_children = checked_num_children(repeated_field_schema_item);
     std::string repeated_field_name = repeated_field_schema_item.name;
     if (repeated_field_is_group && repeated_field_num_children == 1 &&
         repeated_field_name != "array" && repeated_field_name != (list_name + "_tuple")) {
@@ -379,7 +512,7 @@ class column_pruner {
 
       // And let the child filter itself.
       found.filter_schema(schema,
-                          ignore_case,
+                          normalize_name,
                           current_input_schema_index,
                           next_input_chunk_index,
                           chunk_map,
@@ -388,7 +521,7 @@ class column_pruner {
     } else {
       // This is for an older format that is some times used where it is just two levels
       found.filter_schema(schema,
-                          ignore_case,
+                          normalize_name,
                           current_input_schema_index,
                           next_input_chunk_index,
                           chunk_map,
@@ -400,8 +533,8 @@ class column_pruner {
   /**
    * filter_schema, but specific to Tag::MAP.
    */
-  void filter_schema_map(std::vector<pq::SchemaElement> const& schema,
-                         bool const ignore_case,
+  void filter_schema_map(schema_traversal& schema,
+                         column_name_normalizer& normalize_name,
                          std::size_t& current_input_schema_index,
                          std::size_t& next_input_chunk_index,
                          std::vector<int>& chunk_map,
@@ -426,7 +559,7 @@ class column_pruner {
          map_schema_item.converted_type != pq::ConvertedType::MAP_KEY_VALUE)) {
       throw std::runtime_error("expected a map type, but it was not found.");
     }
-    if (get_num_children(map_schema_item) != 1) {
+    if (checked_num_children(map_schema_item) != 1) {
       throw std::runtime_error("the structure of the outer map group is not standard");
     }
 
@@ -442,7 +575,7 @@ class column_pruner {
       throw std::runtime_error("found non repeating map child");
     }
 
-    int repeated_field_num_children = get_num_children(repeated_field_schema_item);
+    int repeated_field_num_children = checked_num_children(repeated_field_schema_item);
 
     if (repeated_field_num_children != 1 && repeated_field_num_children != 2) {
       throw std::runtime_error("found map with wrong number of children");
@@ -454,7 +587,7 @@ class column_pruner {
 
     // Process the key...
     key_found.filter_schema(schema,
-                            ignore_case,
+                            normalize_name,
                             current_input_schema_index,
                             next_input_chunk_index,
                             chunk_map,
@@ -463,7 +596,7 @@ class column_pruner {
     if (repeated_field_num_children == 2) {
       // Process the value...
       value_found.filter_schema(schema,
-                                ignore_case,
+                                normalize_name,
                                 current_input_schema_index,
                                 next_input_chunk_index,
                                 chunk_map,
@@ -479,8 +612,8 @@ class column_pruner {
    * current_input_schema_index and next_input_chunk_index are also outputs but are state that is
    * passed to each child and returned when it consumes something.
    */
-  void filter_schema(std::vector<pq::SchemaElement> const& schema,
-                     bool const ignore_case,
+  void filter_schema(schema_traversal& schema,
+                     column_name_normalizer& normalize_name,
                      std::size_t& current_input_schema_index,
                      std::size_t& next_input_chunk_index,
                      std::vector<int>& chunk_map,
@@ -490,7 +623,7 @@ class column_pruner {
     switch (tag) {
       case Tag::STRUCT:
         filter_schema_struct(schema,
-                             ignore_case,
+                             normalize_name,
                              current_input_schema_index,
                              next_input_chunk_index,
                              chunk_map,
@@ -507,7 +640,7 @@ class column_pruner {
         break;
       case Tag::LIST:
         filter_schema_list(schema,
-                           ignore_case,
+                           normalize_name,
                            current_input_schema_index,
                            next_input_chunk_index,
                            chunk_map,
@@ -516,7 +649,7 @@ class column_pruner {
         break;
       case Tag::MAP:
         filter_schema_map(schema,
-                          ignore_case,
+                          normalize_name,
                           current_input_schema_index,
                           next_input_chunk_index,
                           chunk_map,
@@ -703,7 +836,7 @@ extern "C" {
 
 JNIEXPORT long JNICALL
 Java_com_nvidia_spark_rapids_jni_ParquetFooter_readAndFilter(JNIEnv* env,
-                                                             jclass,
+                                                             jclass footer_class,
                                                              jlong buffer,
                                                              jlong buffer_length,
                                                              jlong part_offset,
@@ -727,7 +860,7 @@ Java_com_nvidia_spark_rapids_jni_ParquetFooter_readAndFilter(JNIEnv* env,
         std::span<uint8_t const>(std::bit_cast<uint8_t const*>(buffer), len),
         cudf::io::parquet::experimental::thrift_mismatch_policy::COMPAT));
 
-    // Get the filter for the columns first...
+    // cuDF's native_jstringArray converts requested names from JNI modified UTF-8 to UTF-8.
     cudf::jni::native_jstringArray n_filter_col_names(env, filter_col_names);
     cudf::jni::native_jintArray n_num_children(env, num_children);
     cudf::jni::native_jintArray n_tags(env, tags);
@@ -741,24 +874,26 @@ Java_com_nvidia_spark_rapids_jni_ParquetFooter_readAndFilter(JNIEnv* env,
                                       std::vector(n_num_children.begin(), n_num_children.end()),
                                       tags,
                                       parent_num_children);
-    auto filter = pruner.filter_schema(meta->schema, ignore_case);
+    rapids::jni::column_name_normalizer normalize_name(env, footer_class, ignore_case);
+    auto filter = pruner.filter_schema(meta->schema, normalize_name);
 
-    // start by filtering the schema and the chunks
-    std::size_t new_schema_size = filter.schema_map.size();
-    std::vector<rapids::jni::pq::SchemaElement> new_schema(new_schema_size);
-    for (std::size_t i = 0; i < new_schema_size; ++i) {
-      int orig_index             = filter.schema_map[i];
-      int new_num_children       = filter.schema_num_children[i];
-      new_schema[i]              = meta->schema[orig_index];
-      new_schema[i].num_children = new_num_children;
-    }
-    meta->schema = std::move(new_schema);
-    if (meta->column_orders.has_value()) {
-      std::vector<rapids::jni::pq::ColumnOrder> new_order;
-      for (auto it = filter.chunk_map.begin(); it != filter.chunk_map.end(); ++it) {
-        new_order.push_back((*meta->column_orders)[*it]);
+    if (filter) {
+      std::size_t new_schema_size = filter->schema_map.size();
+      std::vector<rapids::jni::pq::SchemaElement> new_schema(new_schema_size);
+      for (std::size_t i = 0; i < new_schema_size; ++i) {
+        int orig_index             = filter->schema_map[i];
+        int new_num_children       = filter->schema_num_children[i];
+        new_schema[i]              = meta->schema[orig_index];
+        new_schema[i].num_children = new_num_children;
       }
-      meta->column_orders = std::move(new_order);
+      meta->schema = std::move(new_schema);
+      if (meta->column_orders.has_value()) {
+        std::vector<rapids::jni::pq::ColumnOrder> new_order;
+        for (auto it = filter->chunk_map.begin(); it != filter->chunk_map.end(); ++it) {
+          new_order.push_back((*meta->column_orders)[*it]);
+        }
+        meta->column_orders = std::move(new_order);
+      }
     }
     // Build the footer wrapper that pairs metadata with row index offsets.
     auto footer  = std::make_unique<rapids::jni::parquet_footer_with_row_group_offsets>();
@@ -777,7 +912,7 @@ Java_com_nvidia_spark_rapids_jni_ParquetFooter_readAndFilter(JNIEnv* env,
         cumulative += rg.num_rows;
       }
     }
-    rapids::jni::filter_columns(footer->meta->row_groups, filter.chunk_map);
+    if (filter) { rapids::jni::filter_columns(footer->meta->row_groups, filter->chunk_map); }
 
     return cudf::jni::release_as_jlong(footer);
   }
