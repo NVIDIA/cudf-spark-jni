@@ -92,29 +92,46 @@ public class KudoHostMergeResult implements AutoCloseable {
       Schema schema, ColumnViewInfo[] columnInfoList, Runnable syncStream) {
     try (DeviceMemoryBuffer deviceMemBuf = DeviceMemoryBuffer.allocate(hostBuf.getLength())) {
       boolean submitted = false;
-      boolean synced = false;
+      boolean syncAttempted = false;
+      Throwable primary = null;
       try {
         if (hostBuf.getLength() > 0) {
           submitted = true;
           deviceMemBuf.copyFromHostBufferAsync(hostBuf, Cuda.DEFAULT_STREAM);
         }
 
+        Table t;
         try (TableBuilder builder = new TableBuilder(columnInfoList, deviceMemBuf)) {
-          Table t = Visitors.visitSchema(schema, builder);
-
-          syncStream.run();
-          synced = true;
-          return t;
+          t = Visitors.visitSchema(schema, builder);
         } catch (Exception e) {
           throw new RuntimeException(e);
         }
+
+        syncAttempted = true;
+        try {
+          syncStream.run();
+        } catch (Throwable syncErr) {
+          try {
+            t.close();
+          } catch (Throwable closeErr) {
+            syncErr.addSuppressed(closeErr);
+          }
+          throw syncErr;
+        }
+        return t;
+      } catch (Throwable t) {
+        primary = t;
+        throw t;
       } finally {
-        if (submitted && !synced) {
+        if (submitted && !syncAttempted) {
           // Drain the deferred H2D copy before closing deviceMemBuf or returning so
           // the caller can safely close or reuse hostBuf; never mask the primary throw.
           try {
             syncStream.run();
-          } catch (Throwable ignored) {
+          } catch (Throwable syncErr) {
+            if (primary != null && syncErr != primary) {
+              primary.addSuppressed(syncErr);
+            }
           }
         }
       }

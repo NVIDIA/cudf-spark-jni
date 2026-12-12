@@ -16,17 +16,22 @@
 
 #pragma once
 
-#include <cudf/logger.hpp>
-#include <cudf/utilities/default_stream.hpp>
-#include <cudf/utilities/error.hpp>
-
 #include <cuda/stream>
 #include <cuda_runtime_api.h>
 
 #include <cstddef>
-#include <exception>
+#include <vector>
 
 namespace spark_rapids_jni {
+
+/**
+ * @brief Parallel pointer and size arrays for a `memcpy_batch_async` call.
+ */
+struct batched_copies {
+  std::vector<void*> dsts;
+  std::vector<void const*> srcs;
+  std::vector<std::size_t> sizes;
+};
 
 /**
  * @brief Wrapper around cudaMemcpyBatchAsync
@@ -91,83 +96,5 @@ namespace spark_rapids_jni {
                                        void const* src,
                                        size_t count,
                                        cuda::stream_ref stream);
-
-/**
- * @brief RAII guard that synchronizes a CUDA stream if the enclosing scope exits via an exception.
- *
- * @par Where to construct
- * Construct this guard in the same scope as any host buffer (pinned or pageable) whose address may
- * be enqueued into an H2D or D2H copy (`memcpy_async` / `memcpy_batch_async`) on @p stream,
- * whenever throwing operations (such as allocations, stream forks/joins, or kernel launches) can
- * run between submitting the copy and synchronizing @p stream. Do not construct this guard when
- * `stream.sync()` runs immediately after the copy with no throwing work in between, because
- * `memcpy_batch_async` already drains @p stream internally before returning an error.
- *
- * @par Declaration-order invariant
- * Declare the guard immediately *after* the host buffers it protects (and before enqueuing the
- * copy). Because C++ destroys local objects in reverse declaration order, the guard's destructor
- * drains @p stream during stack unwinding before those host buffers are destroyed.
- *
- * @par Exception-only drain semantics
- * Normal scope exit is a zero-cost no-op (no manual disarm is required), so the guard works for
- * both synchronous and asynchronous functions. Only when an active exception unwinds the scope
- * (`std::uncaught_exceptions()` increased since construction) does the destructor call
- * `cudaStreamSynchronize`. The destructor does not catch or swallow the active exception, so it
- * continues propagating out of the scope unchanged. If synchronization itself fails, the secondary
- * CUDA error is cleared with `cudaGetLastError()` and logged via `CUDF_LOG_ERROR` without throwing
- * (throwing during stack unwinding would call `std::terminate()`).
- *
- * @par Example
- * Keeping the guard separate lets a single instance protect multiple local staging buffers and
- * caller-owned host buffers on the same stream without wrapping each buffer individually:
- * @code{.cpp}
- * {
- *   auto staging_a = std::vector<char>(size_a);
- *   auto staging_b = std::vector<char>(size_b);
- *   // No-op on normal exit; on exception, drains pending copies of `staging_a`, `staging_b`, and
- *   // caller-owned `host_dst` before cleanup.
- *   spark_rapids_jni::stream_sync_on_exception const sync_guard{stream};
- *   fill(staging_a);
- *   fill(staging_b);
- *   CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(d_buf_a, staging_a.data(), size_a, stream));
- *   CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(d_buf_b, staging_b.data(), size_b, stream));
- *   CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(host_dst, d_out, out_size, stream));
- *   do_throwing_work(d_buf_a, d_buf_b, stream);
- *   stream.sync();  // normal-path sync; sync_guard is a no-op on normal exit
- * }
- * @endcode
- */
-class stream_sync_on_exception {
- public:
-  explicit stream_sync_on_exception(cuda::stream_ref stream) noexcept : stream_{stream} {}
-
-  stream_sync_on_exception(stream_sync_on_exception const&)            = delete;
-  stream_sync_on_exception& operator=(stream_sync_on_exception const&) = delete;
-  stream_sync_on_exception(stream_sync_on_exception&&)                 = delete;
-  stream_sync_on_exception& operator=(stream_sync_on_exception&&)      = delete;
-
-  ~stream_sync_on_exception() noexcept
-  {
-    if (std::uncaught_exceptions() > uncaught_) {
-      auto const status = cudaStreamSynchronize(stream_.get());
-      if (status != cudaSuccess) {
-        // Clear only when synchronizing fails: unlike drain_stream_on_error (which follows a failed
-        // copy inside the library), a successful sync here produced no CUDA error, and calling
-        // cudaGetLastError() unconditionally could silently discard an unrelated unchecked error in
-        // the caller's thread-local CUDA error slot.
-        static_cast<void>(cudaGetLastError());
-        try {
-          CUDF_LOG_ERROR("Failed to synchronize stream during exception unwind: %s",
-                         cudaGetErrorString(status));
-        } catch (...) {
-        }
-      }
-    }
-  }
-
- private:
-  cuda::stream_ref stream_;
-  int uncaught_{std::uncaught_exceptions()};
-};
 
 }  // namespace spark_rapids_jni

@@ -165,6 +165,7 @@ public class HostTable implements AutoCloseable {
       primary = t;
       throw t;
     } finally {
+      Throwable cleanupErr = null;
       if (!done) {
         // Allocation, H2D submission, event ordering, or table construction threw; drain
         // any pending work on stream before freeing devBuffer or unwinding. Never mask
@@ -172,12 +173,9 @@ public class HostTable implements AutoCloseable {
         try {
           syncStream.run();
         } catch (Throwable t2) {
-          if (primary != null && t2 != primary) {
-            primary.addSuppressed(t2);
-          }
+          cleanupErr = recordCleanupError(primary, cleanupErr, t2);
         }
       }
-      Throwable cleanupErr = null;
       // always close columns because Table incremented refcounts
       if (columns != null) {
         for (ColumnVector c : columns) {
@@ -185,13 +183,7 @@ public class HostTable implements AutoCloseable {
             try {
               c.close();
             } catch (Throwable t2) {
-              if (primary != null) {
-                primary.addSuppressed(t2);
-              } else if (cleanupErr == null) {
-                cleanupErr = t2;
-              } else {
-                cleanupErr.addSuppressed(t2);
-              }
+              cleanupErr = recordCleanupError(primary, cleanupErr, t2);
             }
           }
         }
@@ -202,13 +194,7 @@ public class HostTable implements AutoCloseable {
             try {
               freeDeviceColumnView(viewHandle);
             } catch (Throwable t2) {
-              if (primary != null) {
-                primary.addSuppressed(t2);
-              } else if (cleanupErr == null) {
-                cleanupErr = t2;
-              } else {
-                cleanupErr.addSuppressed(t2);
-              }
+              cleanupErr = recordCleanupError(primary, cleanupErr, t2);
             }
           }
         }
@@ -217,13 +203,7 @@ public class HostTable implements AutoCloseable {
         try {
           devBuffer.close();
         } catch (Throwable t2) {
-          if (primary != null) {
-            primary.addSuppressed(t2);
-          } else if (cleanupErr == null) {
-            cleanupErr = t2;
-          } else {
-            cleanupErr.addSuppressed(t2);
-          }
+          cleanupErr = recordCleanupError(primary, cleanupErr, t2);
         }
       }
       if (primary == null && cleanupErr != null) {
@@ -232,15 +212,13 @@ public class HostTable implements AutoCloseable {
         try {
           syncStream.run();
         } catch (Throwable t2) {
-          if (t2 != cleanupErr) {
-            cleanupErr.addSuppressed(t2);
-          }
+          cleanupErr = recordCleanupError(primary, cleanupErr, t2);
         }
         if (table != null) {
           try {
             table.close();
           } catch (Throwable t2) {
-            cleanupErr.addSuppressed(t2);
+            cleanupErr = recordCleanupError(primary, cleanupErr, t2);
           }
         }
         if (cleanupErr instanceof Error) {
@@ -250,6 +228,27 @@ public class HostTable implements AutoCloseable {
       }
     }
     return table;
+  }
+
+  /**
+   * Attaches a cleanup failure to {@code primary} when one is already propagating, or otherwise
+   * records it as (or suppresses it onto) {@code cleanupErr}. Ignores self-suppression.
+   */
+  private static Throwable recordCleanupError(
+      Throwable primary, Throwable cleanupErr, Throwable err) {
+    if (primary != null) {
+      if (err != primary) {
+        primary.addSuppressed(err);
+      }
+      return cleanupErr;
+    }
+    if (cleanupErr == null) {
+      return err;
+    }
+    if (err != cleanupErr) {
+      cleanupErr.addSuppressed(err);
+    }
+    return cleanupErr;
   }
 
   /**

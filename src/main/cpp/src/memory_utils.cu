@@ -30,12 +30,6 @@ namespace {
 // Each pack's size is rounded up to a multiple of this. Matches libcudf's BUFFER_PADDING_MULTIPLE.
 constexpr std::size_t padding_multiple = 8;
 
-struct batched_copies {
-  std::vector<void*> dsts;
-  std::vector<void const*> srcs;
-  std::vector<std::size_t> sizes;
-};
-
 // Add copies of `buffers` packed back to back into `destination`. Buffers adjacent in host memory
 // move as one copy, but runs never extend across destinations.
 void add_packed_copies(std::span<std::span<uint8_t const> const> buffers,
@@ -120,12 +114,15 @@ std::vector<std::unique_ptr<rmm::device_buffer>> copy_packed_async(
         copies.dsts.data(), copies.srcs.data(), copies.sizes.data(), copies.dsts.size(), stream));
     } catch (...) {
       // On error, block until any copies already queued finish, since the caller may then free
-      // their buffers
+      // their buffers.
       if (auto const status = cudaStreamSynchronize(stream.get()); status != cudaSuccess) {
-        // Clear it, so a later unrelated check doesn't report it
-        cudaGetLastError();
-        CUDF_LOG_ERROR("Failed to wait for copies after a copy error: %s",
-                       cudaGetErrorString(status));
+        // Clear it, so a later unrelated check doesn't report it.
+        static_cast<void>(cudaGetLastError());
+        try {
+          CUDF_LOG_ERROR("Failed to wait for copies after a copy error: %s",
+                         cudaGetErrorString(status));
+        } catch (...) {
+        }
       }
       throw;
     }
