@@ -36,6 +36,7 @@ import org.junit.jupiter.api.Test;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -44,6 +45,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ParquetFooterTest {
 
@@ -250,6 +252,85 @@ public class ParquetFooterTest {
     rg.setFile_offset(fileOffset);
     rg.setTotal_compressed_size(compressedSize);
     return rg;
+  }
+
+  private static List<String> readPrunedNames(byte[] footerBytes,
+      ParquetFooter.StructElement schema, boolean ignoreCase) throws Exception {
+    try (HostMemoryBuffer buffer = HostMemoryBuffer.allocate(footerBytes.length)) {
+      buffer.setBytes(0, footerBytes, 0, footerBytes.length);
+      try (ParquetFooter footer = ParquetFooter.readAndFilter(buffer, 0, -1, schema, ignoreCase);
+           HostMemoryBuffer out = footer.serializeThriftFile()) {
+        int total = (int) out.getLength();
+        byte[] framed = new byte[total];
+        out.getBytes(framed, 0, 0, total);
+        org.apache.parquet.format.FileMetaData reparsed =
+            Util.readFileMetaData(new ByteArrayInputStream(framed, 4, total - 12));
+        List<String> names = new ArrayList<>();
+        List<SchemaElement> elements = reparsed.getSchema();
+        for (int i = 1; i < elements.size(); i++) {
+          names.add(elements.get(i).getName());
+        }
+        return names;
+      }
+    }
+  }
+
+  @Test
+  void caseInsensitiveUnicodeColumnNames() throws Exception {
+    // Final sigma, dotted I, and a supplementary-plane uppercase Deseret letter.
+    String sigma = "\u039F\u0394\u039F\u03A3";
+    String dottedI = "\u0130D";
+    String deseret = "\uD801\uDC00";
+    String parent = "\u00C4USSER";
+    List<SchemaElement> schema = Arrays.asList(
+        group("schema", 6, null, null),
+        leaf("ASCII", FieldRepetitionType.OPTIONAL),
+        leaf(sigma, FieldRepetitionType.OPTIONAL),
+        leaf(dottedI, FieldRepetitionType.OPTIONAL),
+        leaf(deseret, FieldRepetitionType.OPTIONAL),
+        leaf("\u540D\u5B57", FieldRepetitionType.OPTIONAL),
+        group(parent, 2, FieldRepetitionType.OPTIONAL, null),
+        leaf(sigma, FieldRepetitionType.OPTIONAL),
+        leaf("other", FieldRepetitionType.OPTIONAL));
+    byte[] footerBytes = serialize(new org.apache.parquet.format.FileMetaData(
+        1, schema, 0, Collections.emptyList()));
+
+    ParquetFooter.ValueElement value = new ParquetFooter.ValueElement();
+    ParquetFooter.StructElement projected = ParquetFooter.StructElement.builder()
+        .addChild("ascii", value)
+        .addChild(sigma, value)
+        .addChild(dottedI, value)
+        .addChild(deseret, value)
+        .addChild("\u00E4usser", ParquetFooter.StructElement.builder()
+            .addChild(sigma, value).build())
+        .build();
+    assertEquals(Arrays.asList("ASCII", sigma, dottedI, deseret, parent, sigma),
+        readPrunedNames(footerBytes, projected, true));
+
+    ParquetFooter.StructElement exactCase = ParquetFooter.StructElement.builder()
+        .addChild(deseret, value)
+        .addChild("\u00E4usser", ParquetFooter.StructElement.builder()
+            .addChild(sigma, value).build())
+        .build();
+    assertEquals(Collections.singletonList(deseret),
+        readPrunedNames(footerBytes, exactCase, false));
+  }
+
+  @Test
+  void malformedUtf8InUnselectedColumnName() throws Exception {
+    List<SchemaElement> schema = Arrays.asList(
+        group("schema", 2, null, null),
+        leaf(COL_NAME, FieldRepetitionType.OPTIONAL),
+        leaf("bad_field", FieldRepetitionType.OPTIONAL));
+    byte[] footerBytes = serialize(new org.apache.parquet.format.FileMetaData(
+        1, schema, 0, Collections.emptyList()));
+    // ISO-8859-1 maps one byte to one character, so the index is the byte offset.
+    int offset = new String(footerBytes, StandardCharsets.ISO_8859_1).indexOf("bad_field");
+    assertTrue(offset >= 0);
+    footerBytes[offset] = (byte) 0xFF;
+
+    assertEquals(Collections.singletonList(COL_NAME),
+        readPrunedNames(footerBytes, makeReadSchema(), true));
   }
 
   // ---- shared test data ----
