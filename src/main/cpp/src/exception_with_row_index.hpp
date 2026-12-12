@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, NVIDIA CORPORATION.
+ * Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -18,10 +18,9 @@
 
 #include <cudf/types.hpp>
 
-namespace spark_rapids_jni {
+#include <stdexcept>
 
-constexpr char const* JNI_EXCEPTION_WITH_ROW_INDEX_CLASS =
-  "com/nvidia/spark/rapids/jni/ExceptionWithRowIndex";
+namespace spark_rapids_jni {
 
 /**
  * @brief Exception class indicating which row in a column caused an error.
@@ -49,6 +48,10 @@ class exception_with_row_index : public std::runtime_error {
   cudf::size_type _row_index;
 };
 
+#ifdef JNIEXPORT
+constexpr char const* JNI_EXCEPTION_WITH_ROW_INDEX_CLASS =
+  "com/nvidia/spark/rapids/jni/ExceptionWithRowIndex";
+
 // catch a exception_with_row_index exception and throw a Java exception.
 // This macro is used in JNI functions to throw an ExceptionWithRowIndex if error occurs
 // ExceptionWithRowIndex contains the row number that caused the exception
@@ -70,4 +73,6 @@ class exception_with_row_index : public std::runtime_error {
   }                                                                                         \
   CATCH_SPECIAL_EXCEPTION(env, ret_val)                                                     \
   CATCH_STD_EXCEPTION(env, ret_val)
+#endif
+
 }  // namespace spark_rapids_jni

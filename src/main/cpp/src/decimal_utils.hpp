@@ -19,6 +19,7 @@
 #include <cudf/column/column_view.hpp>
 #include <cudf/table/table.hpp>
 #include <cudf/utilities/default_stream.hpp>
+#include <cudf/utilities/memory_resource.hpp>
 
 #include <cuda/stream>
 
@@ -31,7 +32,8 @@ std::unique_ptr<cudf::table> multiply_decimal128(
   cudf::column_view const& b,
   int32_t product_scale,
   bool const cast_interim_result,
-  cuda::stream_ref stream = cudf::get_default_stream());
+  cuda::stream_ref stream           = cudf::get_default_stream(),
+  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
 
 std::unique_ptr<cudf::table> divide_decimal128(
   cudf::column_view const& a,

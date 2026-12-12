@@ -53,8 +53,13 @@ function(ConfigureTest CMAKE_TEST_NAME)
     target_compile_definitions(
         ${CMAKE_TEST_NAME} PRIVATE THRUST_FORCE_32_BIT_OFFSET_TYPE=1 CCCL_AVOID_SORT_UNROLL=1
     )
-    target_link_libraries(${CMAKE_TEST_NAME} PRIVATE spark_rapids_jni_test_common
-                                                     spark_rapids_jni)
+    if(TARGET spark_rapids_jni)
+      target_link_libraries(${CMAKE_TEST_NAME} PRIVATE spark_rapids_jni_test_common
+                                                       spark_rapids_jni)
+    else()
+      target_link_libraries(${CMAKE_TEST_NAME} PRIVATE spark_rapids_jni_test_common
+                                                       cudf_spark::cudf_spark_lib)
+    endif()
     add_test(NAME ${CMAKE_TEST_NAME} COMMAND ${CMAKE_TEST_NAME})
     install(
         TARGETS ${CMAKE_TEST_NAME}
@@ -64,9 +69,61 @@ function(ConfigureTest CMAKE_TEST_NAME)
     )
 endfunction(ConfigureTest)
 
+function(ConfigureNativeExprTest CMAKE_TEST_NAME)
+    add_executable(${CMAKE_TEST_NAME} ${ARGN})
+    target_compile_options(${CMAKE_TEST_NAME}
+                PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CUDF_CXX_FLAGS}>"
+                        "$<$<COMPILE_LANGUAGE:CUDA>:${CUDF_CUDA_FLAGS}>")
+    set_target_properties(
+        ${CMAKE_TEST_NAME}
+        PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/gtests>"
+                   INSTALL_RPATH "\$ORIGIN/../../../lib"
+                   CXX_STANDARD 20
+                   CXX_STANDARD_REQUIRED ON
+                   CXX_EXTENSIONS ON
+                   CUDA_STANDARD 20
+                   CUDA_STANDARD_REQUIRED ON
+    )
+    target_compile_definitions(
+        ${CMAKE_TEST_NAME} PRIVATE THRUST_FORCE_32_BIT_OFFSET_TYPE=1 CCCL_AVOID_SORT_UNROLL=1
+    )
+    target_link_libraries(${CMAKE_TEST_NAME} PRIVATE spark_rapids_jni_test_common
+                                                     cudf_spark::cudf_spark_lib)
+    add_test(NAME ${CMAKE_TEST_NAME} COMMAND ${CMAKE_TEST_NAME})
+    install(
+        TARGETS ${CMAKE_TEST_NAME}
+        COMPONENT testing
+        DESTINATION bin/gtests
+        EXCLUDE_FROM_ALL
+    )
+endfunction(ConfigureNativeExprTest)
+
 ###################################################################################################
 ### test sources ##################################################################################
 ###################################################################################################
+
+if(BUILD_NATIVE_LIB)
+  ConfigureNativeExprTest(CUDF_SPARK_LIB
+      cudf_spark_lib.cpp)
+endif()
+
+if(NOT TARGET spark_rapids_jni)
+  if(TARGET cudf_spark::cudf_spark_lib)
+    ConfigureTest(CUDA_MEMCPY
+        cuda_memcpy_test.cu)
+
+    ConfigureTest(EXCEPTION_WITH_ROW_INDEX
+        exception_with_row_index.cpp)
+
+    ConfigureTest(MULTIPLY
+        multiply.cpp)
+
+    ConfigureTest(UTILITIES
+        utilities.cpp)
+  endif()
+
+  return()
+endif()
 
 ConfigureTest(CAST_STRING
     cast_string.cpp)
