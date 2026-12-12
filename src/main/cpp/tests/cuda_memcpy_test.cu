@@ -14,22 +14,24 @@
  * limitations under the License.
  */
 
-// Tests for the vendored `spark_rapids_jni::memcpy_batch_async` and
-// `memcpy_async`: batched D2D copies, sizes spanning the 128 KiB prefer-overlap
-// threshold, zero-count no-ops, invalid-entry filtering, and raw cudaError_t
-// error propagation on the default-stream fallback path.
+// Tests for `spark_rapids_jni::memcpy_batch_async` and `memcpy_async`:
+// batched D2D copies, sizes spanning the 128 KiB prefer-overlap threshold,
+// zero-count no-ops, invalid-entry filtering, raw cudaError_t error
+// propagation and failure-path draining on the default-stream fallback path,
+// and host-destination synchronization.
 
 #include "cuda_memcpy.hpp"
 
 #include <cudf_test/base_fixture.hpp>
 
 #include <cudf/utilities/default_stream.hpp>
+#include <cudf/utilities/error.hpp>
 
 #include <rmm/device_buffer.hpp>
 
 #include <cuda_runtime_api.h>
 
-#include <algorithm>
+#include <cstddef>
 #include <cstring>
 #include <numeric>
 #include <vector>

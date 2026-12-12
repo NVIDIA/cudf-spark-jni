@@ -33,6 +33,8 @@ import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.slf4j.Logger;
@@ -116,6 +118,206 @@ public class KudoSerializerTest extends CudfTestBase {
       if (allocated[0] != null && allocated[0].getRefCount() > 0) {
         allocated[0].close();
       }
+    }
+  }
+
+  @Test
+  public void testToTableStaticDrainsStreamOnException() {
+    ColumnViewInfo colInfo = new ColumnViewInfo(
+        DType.INT32,
+        new ColumnOffsetInfo(ColumnOffsetInfo.INVALID_OFFSET, 0,
+            ColumnOffsetInfo.INVALID_OFFSET, 0, 0, Integer.BYTES),
+        0, 1);
+    AtomicInteger syncCalls = new AtomicInteger();
+    AtomicBoolean hostBufOpenDuringSync = new AtomicBoolean();
+    try (HostMemoryBuffer hostBuf = HostMemoryBuffer.allocate(64)) {
+      hostBuf.setInt(0, 42);
+      Runnable spySync = () -> {
+        hostBufOpenDuringSync.set(hostBuf.getRefCount() > 0);
+        syncCalls.incrementAndGet();
+        Cuda.DEFAULT_STREAM.sync();
+      };
+      RuntimeException thrown = assertThrows(RuntimeException.class,
+          () -> KudoHostMergeResult.toTableStatic(
+              hostBuf, null, new ColumnViewInfo[]{colInfo}, spySync));
+      assertInstanceOf(NullPointerException.class, thrown.getCause());
+      assertEquals(1, syncCalls.get());
+      assertTrue(hostBufOpenDuringSync.get());
+    }
+  }
+
+  @Test
+  public void testToTableStaticDrainsStreamOnError() {
+    Schema.Builder schemaBuilder = Schema.builder();
+    schemaBuilder.addColumn(DType.INT32, "a");
+    Schema schema = schemaBuilder.build();
+    AssertionError expected = new AssertionError("simulated error after async H2D");
+    ColumnViewInfo throwingInfo = new ColumnViewInfo(
+        DType.INT32,
+        new ColumnOffsetInfo(ColumnOffsetInfo.INVALID_OFFSET, 0,
+            ColumnOffsetInfo.INVALID_OFFSET, 0, 0, Integer.BYTES),
+        0, 1) {
+      @Override
+      ColumnView buildColumnView(DeviceMemoryBuffer buffer, ColumnView[] childrenView) {
+        throw expected;
+      }
+    };
+    AtomicInteger syncCalls = new AtomicInteger();
+    AtomicBoolean hostBufOpenDuringSync = new AtomicBoolean();
+    try (HostMemoryBuffer hostBuf = HostMemoryBuffer.allocate(64)) {
+      hostBuf.setInt(0, 42);
+      Runnable spySync = () -> {
+        hostBufOpenDuringSync.set(hostBuf.getRefCount() > 0);
+        syncCalls.incrementAndGet();
+        Cuda.DEFAULT_STREAM.sync();
+      };
+      AssertionError thrown = assertThrows(AssertionError.class,
+          () -> KudoHostMergeResult.toTableStatic(
+              hostBuf, schema, new ColumnViewInfo[]{throwingInfo}, spySync));
+      assertSame(expected, thrown);
+      assertEquals(1, syncCalls.get());
+      assertTrue(hostBufOpenDuringSync.get());
+    }
+  }
+
+  @Test
+  public void testToTableStaticClosesTableAndDoesNotDoubleSyncOnSyncFailure() {
+    Schema.Builder schemaBuilder = Schema.builder();
+    schemaBuilder.addColumn(DType.INT32, "a");
+    Schema schema = schemaBuilder.build();
+    DeviceMemoryBuffer[] capturedBuf = new DeviceMemoryBuffer[1];
+    AtomicBoolean devBufferClosedToZero = new AtomicBoolean();
+    ColumnViewInfo capturingInfo = new ColumnViewInfo(
+        DType.INT32,
+        new ColumnOffsetInfo(ColumnOffsetInfo.INVALID_OFFSET, 0,
+            ColumnOffsetInfo.INVALID_OFFSET, 0, 0, Integer.BYTES),
+        0, 1) {
+      @Override
+      ColumnView buildColumnView(DeviceMemoryBuffer buffer, ColumnView[] childrenView) {
+        capturedBuf[0] = buffer;
+        buffer.setEventHandler(refCount -> {
+          if (refCount == 0) {
+            devBufferClosedToZero.set(true);
+          }
+        });
+        return super.buildColumnView(buffer, childrenView);
+      }
+    };
+    RuntimeException syncFailure = new RuntimeException("simulated sync failure");
+    AtomicInteger syncCalls = new AtomicInteger();
+    try (HostMemoryBuffer hostBuf = HostMemoryBuffer.allocate(64)) {
+      hostBuf.setInt(0, 42);
+      Runnable spySync = () -> {
+        syncCalls.incrementAndGet();
+        // Drain the real stream before simulating a sync failure so table.close() is safe.
+        Cuda.DEFAULT_STREAM.sync();
+        throw syncFailure;
+      };
+      RuntimeException thrown = assertThrows(RuntimeException.class,
+          () -> KudoHostMergeResult.toTableStatic(
+              hostBuf, schema, new ColumnViewInfo[]{capturingInfo}, spySync));
+      assertSame(syncFailure, thrown);
+      assertEquals(1, syncCalls.get());
+      assertTrue(devBufferClosedToZero.get());
+      assertNotNull(capturedBuf[0]);
+      assertEquals(0, capturedBuf[0].getRefCount());
+      assertEquals(0, thrown.getSuppressed().length);
+    }
+  }
+
+  @Test
+  public void testToTableStaticPreservesSyncFailureWhenTableCloseThrows() {
+    Schema.Builder schemaBuilder = Schema.builder();
+    schemaBuilder.addColumn(DType.INT32, "a");
+    Schema schema = schemaBuilder.build();
+    RuntimeException syncFailure = new RuntimeException("simulated sync failure");
+    RuntimeException closeFailure = new RuntimeException("simulated table close failure");
+    AtomicInteger syncCalls = new AtomicInteger();
+    AtomicBoolean tableCloseFired = new AtomicBoolean();
+    AtomicBoolean devBufferClosedToZero = new AtomicBoolean();
+    ColumnViewInfo throwingCloseInfo = new ColumnViewInfo(
+        DType.INT32,
+        new ColumnOffsetInfo(ColumnOffsetInfo.INVALID_OFFSET, 0,
+            ColumnOffsetInfo.INVALID_OFFSET, 0, 0, Integer.BYTES),
+        0, 1) {
+      @Override
+      ColumnView buildColumnView(DeviceMemoryBuffer buffer, ColumnView[] childrenView) {
+        buffer.setEventHandler(refCount -> {
+          // Table.close() decrements refCount while the outer try-with-resources still holds a
+          // reference, so throwing on refCount > 0 exercises the Table.close() catch path.
+          if (refCount > 0 && tableCloseFired.compareAndSet(false, true)) {
+            throw closeFailure;
+          }
+          if (refCount == 0) {
+            devBufferClosedToZero.set(true);
+          }
+        });
+        return super.buildColumnView(buffer, childrenView);
+      }
+    };
+    try (HostMemoryBuffer hostBuf = HostMemoryBuffer.allocate(64)) {
+      hostBuf.setInt(0, 42);
+      Runnable spySync = () -> {
+        syncCalls.incrementAndGet();
+        // Drain the real stream before simulating a sync failure so table.close() is safe.
+        Cuda.DEFAULT_STREAM.sync();
+        throw syncFailure;
+      };
+      RuntimeException thrown = assertThrows(RuntimeException.class,
+          () -> KudoHostMergeResult.toTableStatic(
+              hostBuf, schema, new ColumnViewInfo[]{throwingCloseInfo}, spySync));
+      assertSame(syncFailure, thrown);
+      assertEquals(1, syncCalls.get());
+      assertTrue(tableCloseFired.get());
+      assertTrue(devBufferClosedToZero.get());
+      assertEquals(1, thrown.getSuppressed().length);
+      Throwable cur = thrown.getSuppressed()[0];
+      boolean found = false;
+      while (cur != null) {
+        if (cur == closeFailure) {
+          found = true;
+          break;
+        }
+        cur = cur.getCause();
+      }
+      assertTrue(found,
+          "expected closeFailure in suppressed cause chain: " + thrown.getSuppressed()[0]);
+    }
+  }
+
+  @Test
+  public void testToTableStaticAttachesFinallySyncFailureAsSuppressed() {
+    Schema.Builder schemaBuilder = Schema.builder();
+    schemaBuilder.addColumn(DType.INT32, "a");
+    Schema schema = schemaBuilder.build();
+    AssertionError primaryFailure = new AssertionError("simulated error after async H2D");
+    RuntimeException syncFailure = new RuntimeException("simulated finally sync failure");
+    ColumnViewInfo throwingInfo = new ColumnViewInfo(
+        DType.INT32,
+        new ColumnOffsetInfo(ColumnOffsetInfo.INVALID_OFFSET, 0,
+            ColumnOffsetInfo.INVALID_OFFSET, 0, 0, Integer.BYTES),
+        0, 1) {
+      @Override
+      ColumnView buildColumnView(DeviceMemoryBuffer buffer, ColumnView[] childrenView) {
+        throw primaryFailure;
+      }
+    };
+    AtomicInteger syncCalls = new AtomicInteger();
+    try (HostMemoryBuffer hostBuf = HostMemoryBuffer.allocate(64)) {
+      hostBuf.setInt(0, 42);
+      Runnable spySync = () -> {
+        syncCalls.incrementAndGet();
+        // Drain the real stream before simulating a sync failure so cleanup is safe.
+        Cuda.DEFAULT_STREAM.sync();
+        throw syncFailure;
+      };
+      AssertionError thrown = assertThrows(AssertionError.class,
+          () -> KudoHostMergeResult.toTableStatic(
+              hostBuf, schema, new ColumnViewInfo[]{throwingInfo}, spySync));
+      assertSame(primaryFailure, thrown);
+      assertEquals(1, syncCalls.get());
+      assertEquals(1, thrown.getSuppressed().length);
+      assertSame(syncFailure, thrown.getSuppressed()[0]);
     }
   }
 

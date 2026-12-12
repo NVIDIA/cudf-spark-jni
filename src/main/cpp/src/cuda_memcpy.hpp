@@ -16,14 +16,22 @@
 
 #pragma once
 
-#include <cudf/utilities/default_stream.hpp>
-#include <cudf/utilities/error.hpp>
-
 #include <cuda/stream>
+#include <cuda_runtime_api.h>
 
 #include <cstddef>
+#include <vector>
 
 namespace spark_rapids_jni {
+
+/**
+ * @brief Parallel pointer and size arrays for a `memcpy_batch_async` call.
+ */
+struct batched_copies {
+  std::vector<void*> dsts;
+  std::vector<void const*> srcs;
+  std::vector<std::size_t> sizes;
+};
 
 /**
  * @brief Wrapper around cudaMemcpyBatchAsync
@@ -46,10 +54,11 @@ namespace spark_rapids_jni {
  * On failure both paths make a best-effort drain of the stream before returning:
  * a successful same-stream wait covers all work already submitted to that
  * stream, but a failed or unsupported sync (e.g. on an invalid or capturing
- * stream) is not a completion certificate; the drain's own error is swallowed
- * and the original submission status is still returned. The failure-path drains
- * are this project's addition and diverge from the cudf upstream wrapper on the
- * failure path.
+ * stream) is not a completion certificate. Any sticky CUDA error (from the
+ * failed copy or a failed drain) is cleared with `cudaGetLastError()`, a drain
+ * failure is logged via `CUDF_LOG_ERROR`, and the original submission status is
+ * still returned. The failure-path drains are this project's addition and
+ * diverge from the cudf upstream wrapper on the failure path.
  *
  * @param dsts Host pointer to a list of destination pointers.
  * @param srcs Host pointer to a list of source pointers.

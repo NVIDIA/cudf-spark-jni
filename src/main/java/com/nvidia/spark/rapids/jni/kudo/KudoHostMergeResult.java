@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024-2025, NVIDIA CORPORATION.
+ * Copyright (c) 2024-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -85,18 +85,55 @@ public class KudoHostMergeResult implements AutoCloseable {
    */
   public static Table toTableStatic(HostMemoryBuffer hostBuf,
       Schema schema, ColumnViewInfo[] columnInfoList) {
+    return toTableStatic(hostBuf, schema, columnInfoList, Cuda.DEFAULT_STREAM::sync);
+  }
+
+  static Table toTableStatic(HostMemoryBuffer hostBuf,
+      Schema schema, ColumnViewInfo[] columnInfoList, Runnable syncStream) {
     try (DeviceMemoryBuffer deviceMemBuf = DeviceMemoryBuffer.allocate(hostBuf.getLength())) {
-      if (hostBuf.getLength() > 0) {
-        deviceMemBuf.copyFromHostBufferAsync(hostBuf, Cuda.DEFAULT_STREAM);
-      }
+      boolean submitted = false;
+      boolean syncAttempted = false;
+      Throwable primary = null;
+      try {
+        if (hostBuf.getLength() > 0) {
+          submitted = true;
+          deviceMemBuf.copyFromHostBufferAsync(hostBuf, Cuda.DEFAULT_STREAM);
+        }
 
-      try (TableBuilder builder = new TableBuilder(columnInfoList, deviceMemBuf)) {
-        Table t = Visitors.visitSchema(schema, builder);
+        Table t;
+        try (TableBuilder builder = new TableBuilder(columnInfoList, deviceMemBuf)) {
+          t = Visitors.visitSchema(schema, builder);
+        } catch (Exception e) {
+          throw new RuntimeException(e);
+        }
 
-        Cuda.DEFAULT_STREAM.sync();
+        syncAttempted = true;
+        try {
+          syncStream.run();
+        } catch (Throwable syncErr) {
+          try {
+            t.close();
+          } catch (Throwable closeErr) {
+            syncErr.addSuppressed(closeErr);
+          }
+          throw syncErr;
+        }
         return t;
-      } catch (Exception e) {
-        throw new RuntimeException(e);
+      } catch (Throwable t) {
+        primary = t;
+        throw t;
+      } finally {
+        if (submitted && !syncAttempted) {
+          // Drain the deferred H2D copy before closing deviceMemBuf or returning so
+          // the caller can safely close or reuse hostBuf; never mask the primary throw.
+          try {
+            syncStream.run();
+          } catch (Throwable syncErr) {
+            if (primary != null && syncErr != primary) {
+              primary.addSuppressed(syncErr);
+            }
+          }
+        }
       }
     }
   }

@@ -19,12 +19,15 @@
 #include "host_table_view.hpp"
 #include "jni_utils.hpp"
 
+#include <cudf/logger.hpp>
 #include <cudf/strings/strings_column_view.hpp>
 #include <cudf/types.hpp>
+#include <cudf/utilities/error.hpp>
 #include <cudf/utilities/traits.hpp>
 
 #include <rmm/aligned.hpp>
 
+#include <cuda/stream>
 #include <cuda_runtime_api.h>
 
 #include <algorithm>
@@ -37,6 +40,7 @@
 
 namespace {
 
+using spark_rapids_jni::batched_copies;
 using spark_rapids_jni::host_column_view;
 using spark_rapids_jni::host_table_view;
 
@@ -84,45 +88,56 @@ std::size_t host_buffer_size(cudf::table_view const& t, cudaStream_t stream)
     });
 }
 
-uint8_t* copy_to_host_async(
-  void const* src, uint8_t* dest, std::size_t size, uint8_t const* dest_end, cudaStream_t stream)
+uint8_t* enqueue_copy_to_host(
+  void const* src, uint8_t* dest, std::size_t size, uint8_t const* dest_end, batched_copies& copies)
 {
-  if (dest + size > dest_end) { throw std::runtime_error("buffer overflow"); }
-  // The deferred copy stays safe only through the caller contract: the Java
-  // caller drains the stream before any native free on error paths and
-  // synchronizes before freeing the host buffer on the success path. This
-  // wrapper additionally drains on a failed submission.
-  CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(dest, src, size, cuda::stream_ref{stream}));
+  if (size > static_cast<std::size_t>(dest_end - dest)) {
+    throw std::runtime_error("buffer overflow");
+  }
+  // Skip zero-size copies so the CUDA <13 / default-stream fallback path never
+  // receives an empty entry.
+  if (size > 0) {
+    copies.dsts.push_back(dest);
+    copies.srcs.push_back(src);
+    copies.sizes.push_back(size);
+  }
   return dest + size;
 }
 
-uint8_t* build_host_column_view_async(cudf::column_view const& dev_col,
-                                      uint8_t* bp,
-                                      uint8_t const* bp_end,
-                                      cudaStream_t stream,
-                                      std::vector<host_column_view>& host_cols)
+uint8_t* layout_host_column(cudf::column_view const& dev_col,
+                            uint8_t* bp,
+                            uint8_t const* bp_end,
+                            cudaStream_t stream,
+                            std::vector<host_column_view>& host_cols,
+                            batched_copies& copies)
 {
   void const* host_data = nullptr;
   void const* dev_data  = dev_col.data<uint8_t>();
   if (dev_data != nullptr) {
-    host_data          = bp;
-    auto data_size     = get_data_size(dev_col, stream);
-    auto padded_bp_end = bp + pad_size(data_size);
-    bp                 = copy_to_host_async(dev_data, bp, data_size, bp_end, stream);
-    while (bp != padded_bp_end) {
-      *bp++ = 0;
+    host_data              = bp;
+    auto const data_size   = get_data_size(dev_col, stream);
+    auto const padded_size = pad_size(data_size);
+    if (padded_size > static_cast<std::size_t>(bp_end - bp)) {
+      throw std::runtime_error("buffer overflow");
     }
+    // Zero all padding tails on the CPU during this walk, before any async D2H
+    // copy is submitted, so CPU zeroing cannot race a deferred GPU write on the
+    // same cache line (either within a column or across adjacent columns when
+    // the host buffer is not 64-byte aligned).
+    if (padded_size > data_size) { std::fill(bp + data_size, bp + padded_size, uint8_t{0}); }
+    enqueue_copy_to_host(dev_data, bp, data_size, bp_end, copies);
+    bp += padded_size;
   }
   cudf::bitmask_type const* host_null_mask = nullptr;
   if (dev_col.has_nulls()) {
     host_null_mask = std::bit_cast<cudf::bitmask_type const*>(bp);
     auto mask_size = cudf::bitmask_allocation_size_bytes(dev_col.size());
-    bp             = copy_to_host_async(dev_col.null_mask(), bp, mask_size, bp_end, stream);
+    bp             = enqueue_copy_to_host(dev_col.null_mask(), bp, mask_size, bp_end, copies);
   }
   std::vector<host_column_view> children;
   children.reserve(dev_col.num_children());
   std::for_each(dev_col.child_begin(), dev_col.child_end(), [&](cudf::column_view const& child) {
-    bp = build_host_column_view_async(child, bp, bp_end, stream, children);
+    bp = layout_host_column(child, bp, bp_end, stream, children, copies);
   });
   host_cols.push_back(host_column_view(
     dev_col.type(), dev_col.size(), host_data, host_null_mask, dev_col.null_count(), children));
@@ -138,10 +153,37 @@ std::unique_ptr<host_table_view> to_host_table_async(cudf::table_view const& dev
   uint8_t const* buffer_end = buffer + buffer_size;
   std::vector<host_column_view> cols;
   cols.reserve(dev_table.num_columns());
+  batched_copies copies;
   std::for_each(dev_table.begin(), dev_table.end(), [&](cudf::column_view const& dev_col) {
-    bp = build_host_column_view_async(dev_col, bp, buffer_end, stream, cols);
+    bp = layout_host_column(dev_col, bp, buffer_end, stream, cols, copies);
   });
-  return std::make_unique<host_table_view>(cols);
+  // Construct the host_table_view before submitting the batch so any host-side
+  // allocation failure unwinds with zero D2H copies queued.
+  auto host_table = std::make_unique<host_table_view>(cols);
+  if (!copies.dsts.empty()) {
+    try {
+      // All CPU padding fills and bounds checks have completed above; submit all D2H copies in one
+      // batch. Java synchronizes before reading or freeing the host buffer.
+      CUDF_CUDA_TRY(spark_rapids_jni::memcpy_batch_async(copies.dsts.data(),
+                                                         copies.srcs.data(),
+                                                         copies.sizes.data(),
+                                                         copies.dsts.size(),
+                                                         cuda::stream_ref{stream}));
+    } catch (...) {
+      // Drain any queued D2H copies before unwinding returns to Java, which closes the host buffer
+      // on failure.
+      if (auto const status = cudaStreamSynchronize(stream); status != cudaSuccess) {
+        static_cast<void>(cudaGetLastError());
+        try {
+          CUDF_LOG_ERROR("Failed to wait for copies after a copy error: %s",
+                         cudaGetErrorString(status));
+        } catch (...) {
+        }
+      }
+      throw;
+    }
+  }
+  return host_table;
 }
 
 cudf::column_view to_device_column(host_column_view const& host_col, jlong host_to_dev_offset)
@@ -203,20 +245,12 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_HostTable_copyFromTable
   JNI_TRY
   {
     cudf::jni::auto_set_device(env);
-    auto table       = std::bit_cast<cudf::table_view const*>(table_handle);
-    auto buffer      = std::bit_cast<uint8_t*>(host_address);
-    auto buffer_size = static_cast<std::size_t>(host_size);
-    auto stream      = std::bit_cast<cudaStream_t>(jstream);
-    try {
-      auto host_table_view = to_host_table_async(*table, buffer, buffer_size, stream);
-      return std::bit_cast<jlong>(host_table_view.release());
-    } catch (...) {
-      // On failure, some deferred D2H copies may already be queued on the
-      // stream; they must complete before the Java caller closes the host
-      // buffer in its catch, or they write to freed memory.
-      static_cast<void>(cudaStreamSynchronize(stream));
-      throw;
-    }
+    auto table           = std::bit_cast<cudf::table_view const*>(table_handle);
+    auto buffer          = std::bit_cast<uint8_t*>(host_address);
+    auto buffer_size     = static_cast<std::size_t>(host_size);
+    auto stream          = std::bit_cast<cudaStream_t>(jstream);
+    auto host_table_view = to_host_table_async(*table, buffer, buffer_size, stream);
+    return std::bit_cast<jlong>(host_table_view.release());
   }
   JNI_CATCH(env, 0);
 }
