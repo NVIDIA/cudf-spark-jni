@@ -167,6 +167,7 @@ include(${rapids-cmake-dir}/cpm/cuco.cmake)
 rapids_cpm_cuco()
 
 # Get the compilation flags and definitions from cudf.
+find_package(zstd CONFIG REQUIRED)
 get_target_property(CUDF_CXX_FLAGS cudf::cudf CUDF_CXX_FLAGS)
 get_target_property(CUDF_CUDA_FLAGS cudf::cudf CUDF_CUDA_FLAGS)
 get_target_property(CUDF_CXX_DEFINITIONS cudf::cudf CUDF_CXX_DEFINITIONS)
@@ -228,6 +229,7 @@ add_library(
   src/SubStringIndexJni.cpp
   src/TaskPriorityJni.cpp
   src/ZOrderJni.cpp
+  src/ZstdMemoryEstimatorJni.cpp
   src/iceberg/IcebergBucketJni.cpp
   src/iceberg/IcebergDateTimeUtilJni.cpp
   src/iceberg/IcebergTruncateJni.cpp
@@ -352,6 +354,7 @@ target_link_libraries(
     cuco::cuco
     spdlog::spdlog_header_only
     ${ARROW_LIB}
+    zstd::libzstd_static
 )
 if(HIDE_PRIVATE_CUDA_SYMBOLS)
   # These toolkit implementation symbols are not part of the cuDF or JNI ABI. Localizing them keeps
