@@ -166,8 +166,10 @@ endif()
 include(${rapids-cmake-dir}/cpm/cuco.cmake)
 rapids_cpm_cuco()
 
-# Get the compilation flags and definitions from cudf.
+# Zstd
 find_package(zstd CONFIG REQUIRED)
+
+# Get the compilation flags and definitions from cudf.
 get_target_property(CUDF_CXX_FLAGS cudf::cudf CUDF_CXX_FLAGS)
 get_target_property(CUDF_CUDA_FLAGS cudf::cudf CUDF_CUDA_FLAGS)
 get_target_property(CUDF_CXX_DEFINITIONS cudf::cudf CUDF_CXX_DEFINITIONS)

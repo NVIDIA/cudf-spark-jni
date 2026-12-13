@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#include "error.hpp"
+
 #ifndef ZSTD_STATIC_LINKING_ONLY
 #define ZSTD_STATIC_LINKING_ONLY
 #endif
@@ -24,14 +26,12 @@ extern "C" {
 JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_ZstdMemoryEstimator_estimateDStreamSize(
   JNIEnv* env, jclass, jbyteArray bytes, jint length)
 {
-  if (bytes == nullptr) {
-    env->ThrowNew(env->FindClass("java/lang/NullPointerException"), "header");
-    return 0;
-  }
-  if (length < 0 || length > ZSTD_FRAMEHEADERSIZE_MAX || length > env->GetArrayLength(bytes)) {
-    env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), "Invalid header length");
-    return 0;
-  }
+  JNI_NULL_CHECK(env, bytes, "header", 0);
+  JNI_ARG_CHECK(
+    env,
+    length >= 0 && length <= ZSTD_FRAMEHEADERSIZE_MAX && length <= env->GetArrayLength(bytes),
+    "Invalid header length",
+    0);
   unsigned char header[ZSTD_FRAMEHEADERSIZE_MAX]{};
   env->GetByteArrayRegion(bytes, 0, length, reinterpret_cast<jbyte*>(header));
   if (env->ExceptionCheck()) { return 0; }
