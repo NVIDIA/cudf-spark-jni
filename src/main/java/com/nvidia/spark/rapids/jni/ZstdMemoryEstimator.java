@@ -34,6 +34,16 @@ public final class ZstdMemoryEstimator {
    * This estimates the Zstd build linked into RAPIDS JNI, not necessarily Spark's build.
    * It excludes Java buffers and dictionaries and is not a bound for later concatenated
    * frames with larger windows. Callers must account for those assumptions explicitly.
+   *
+   * @param header bytes containing a prefix of the first Zstd frame
+   * @param length number of prefix bytes to inspect, from 0 to 18 inclusive and no greater
+   *               than {@code header.length}
+   * @return estimated native workspace size in bytes, or the negative required header length
+   *         if more header bytes are needed
+   * @throws NullPointerException if {@code header} is null
+   * @throws IllegalArgumentException if {@code length} is outside the accepted range or exceeds
+   *                                  {@code header.length}
+   * @throws IOException if the frame header is invalid
    */
   public static native long estimateDStreamSize(byte[] header, int length) throws IOException;
 
