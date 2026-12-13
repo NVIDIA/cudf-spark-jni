@@ -31,7 +31,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_ZOrder_interleaveBits(
     cudf::jni::native_jpointerArray<cudf::column_view> n_input_columns(env, input_columns);
     cudf::table_view tbl(n_input_columns.get_dereferenced());
 
-    return cudf::jni::ptr_as_jlong(spark_rapids_jni::interleave_bits(tbl).release());
+    return cudf::jni::ptr_as_jlong(cudf_spark_jni::interleave_bits(tbl).release());
   }
   JNI_CATCH(env, 0);
 }
@@ -47,7 +47,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_ZOrder_hilbertIndex(
     cudf::jni::native_jpointerArray<cudf::column_view> n_input_columns(env, input_columns);
     cudf::table_view tbl(n_input_columns.get_dereferenced());
 
-    return cudf::jni::ptr_as_jlong(spark_rapids_jni::hilbert_index(num_bits, tbl).release());
+    return cudf::jni::ptr_as_jlong(cudf_spark_jni::hilbert_index(num_bits, tbl).release());
   }
   JNI_CATCH(env, 0);
 }

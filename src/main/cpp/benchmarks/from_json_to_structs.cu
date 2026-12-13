@@ -83,18 +83,18 @@ void BM_from_json_to_structs(nvbench::state& state)
   state.set_cuda_stream(nvbench::make_cuda_stream_view(cudf::get_default_stream().get()));
   state.exec(nvbench::exec_tag::sync, [&](nvbench::launch&) {
     [[maybe_unused]] auto const output =
-      spark_rapids_jni::from_json_to_structs(cudf::strings_column_view{input->view()},
-                                             col_names,
-                                             num_children,
-                                             types,
-                                             scales,
-                                             precisions,
-                                             /*normalize_single_quotes=*/true,
-                                             /*allow_leading_zeros=*/true,
-                                             /*allow_nonnumeric_numbers=*/true,
-                                             /*allow_unquoted_control=*/true,
-                                             /*is_us_locale=*/true,
-                                             /*decimal_digit_values=*/{});
+      cudf_spark_jni::from_json_to_structs(cudf::strings_column_view{input->view()},
+                                           col_names,
+                                           num_children,
+                                           types,
+                                           scales,
+                                           precisions,
+                                           /*normalize_single_quotes=*/true,
+                                           /*allow_leading_zeros=*/true,
+                                           /*allow_nonnumeric_numbers=*/true,
+                                           /*allow_unquoted_control=*/true,
+                                           /*is_us_locale=*/true,
+                                           /*decimal_digit_values=*/{});
   });
 
   state.add_buffer_size(num_rows, "rows", "Rows");

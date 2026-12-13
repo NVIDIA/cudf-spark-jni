@@ -29,7 +29,7 @@
 #include <cuda/stream>
 #include <thrust/tabulate.h>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 // the year of epoch day 1970-01-01
@@ -53,7 +53,7 @@ struct years_from_epoch_for_date_fn {
   __device__ int32_t operator()(int32_t row_index) const
   {
     int32_t year, month, day;
-    spark_rapids_jni::date_time_utils::to_date(dates[row_index], year, month, day);
+    cudf_spark_jni::date_time_utils::to_date(dates[row_index], year, month, day);
     return year - EPOCH_YEAR;
   }
 };
@@ -68,7 +68,7 @@ struct years_from_epoch_for_ts_fn {
   {
     int days = static_cast<int>(integer_utils::floor_div(tss[row_index], MICROS_PER_DAY));
     int32_t year, month, day;
-    spark_rapids_jni::date_time_utils::to_date(days, year, month, day);
+    cudf_spark_jni::date_time_utils::to_date(days, year, month, day);
     return year - EPOCH_YEAR;
   }
 };
@@ -82,7 +82,7 @@ struct months_from_epoch_for_date_fn {
   __device__ int32_t operator()(int32_t row_index) const
   {
     int32_t year, month, day;
-    spark_rapids_jni::date_time_utils::to_date(dates[row_index], year, month, day);
+    cudf_spark_jni::date_time_utils::to_date(dates[row_index], year, month, day);
     return (year - EPOCH_YEAR) * MONTHS_PER_YEAR + (month - EPOCH_MONTH);
   }
 };
@@ -97,7 +97,7 @@ struct months_from_epoch_for_ts_fn {
   {
     int days = static_cast<int>(integer_utils::floor_div(tss[row_index], MICROS_PER_DAY));
     int32_t year, month, day;
-    spark_rapids_jni::date_time_utils::to_date(days, year, month, day);
+    cudf_spark_jni::date_time_utils::to_date(days, year, month, day);
     return (year - EPOCH_YEAR) * MONTHS_PER_YEAR + (month - EPOCH_MONTH);
   }
 };
@@ -283,4 +283,4 @@ std::unique_ptr<cudf::column> hours_from_epoch(cudf::column_view const& input,
   return compute_hours_from_epoch(input, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

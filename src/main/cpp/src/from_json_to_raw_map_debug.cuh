@@ -27,7 +27,7 @@
 #include <iostream>
 #include <sstream>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 // Configure CMake with -DDEBUG_FROM_JSON=ON to enable debugging.
 constexpr bool debug_from_json = []() {
@@ -151,4 +151,4 @@ inline void print_output_spark_map(std::unique_ptr<cudf::column> const& list_off
   std::cerr << ss.str() << std::endl;
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

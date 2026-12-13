@@ -29,7 +29,7 @@
 #include <tuple>
 #include <vector>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 /// @brief Maximum JSON path depth
 constexpr int MAX_JSON_PATH_DEPTH = 16;
@@ -101,4 +101,4 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object_multiple_paths(
   cuda::stream_ref stream           = cudf::get_default_stream(),
   rmm::device_async_resource_ref mr = rmm::mr::get_current_device_resource_ref());
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

@@ -57,7 +57,7 @@ int32_t positive_modulo(int32_t hash, int32_t partitions)
 
 void expect_hash_pmod(cudf::table_view input, uint32_t seed)
 {
-  auto const hashes      = spark_rapids_jni::murmur_hash3_32(input, seed);
+  auto const hashes      = cudf_spark_jni::murmur_hash3_32(input, seed);
   auto const host_hashes = cudf::test::to_host<int32_t>(*hashes).first;
   for (auto const partitions : {1, 100, 200, std::numeric_limits<int32_t>::max()}) {
     SCOPED_TRACE(partitions);
@@ -67,7 +67,7 @@ void expect_hash_pmod(cudf::table_view input, uint32_t seed)
     });
     cudf::test::fixed_width_column_wrapper<int32_t> expected(expected_values.begin(),
                                                              expected_values.end());
-    auto const actual = spark_rapids_jni::murmur_hash3_32_pmod(input, partitions, seed);
+    auto const actual = cudf_spark_jni::murmur_hash3_32_pmod(input, partitions, seed);
     EXPECT_FALSE(actual->nullable());
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, actual->view());
   }
@@ -106,8 +106,8 @@ TEST_F(SparkHashPmodTest, SparkReferenceAndSlicedKeys)
   // -1287750896 and -1980733329.
   cudf::test::fixed_width_column_wrapper<int32_t> const expected100{67, 18, 78, 4, 71};
   cudf::test::fixed_width_column_wrapper<int32_t> const expected200{67, 18, 78, 104, 71};
-  auto const output100 = spark_rapids_jni::murmur_hash3_32_pmod(input, 100, 42);
-  auto const output200 = spark_rapids_jni::murmur_hash3_32_pmod(input, 200, 42);
+  auto const output100 = cudf_spark_jni::murmur_hash3_32_pmod(input, 100, 42);
+  auto const output200 = cudf_spark_jni::murmur_hash3_32_pmod(input, 200, 42);
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected100, output100->view());
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected200, output200->view());
 }
@@ -155,7 +155,7 @@ TEST_F(SparkHashPmodTest, SignedHashBoundaries)
     for (auto const partitions : {1, 2, 3, 100, 200, 256, max - 1, max}) {
       SCOPED_TRACE(::testing::Message() << hash << "/" << partitions);
       auto const output =
-        spark_rapids_jni::murmur_hash3_32_pmod(input, partitions, std::bit_cast<uint32_t>(hash));
+        cudf_spark_jni::murmur_hash3_32_pmod(input, partitions, std::bit_cast<uint32_t>(hash));
       cudf::test::fixed_width_column_wrapper<int32_t> const expected{
         positive_modulo(hash, partitions)};
       CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, output->view());
@@ -163,7 +163,7 @@ TEST_F(SparkHashPmodTest, SignedHashBoundaries)
     }
   }
   // The default seed must remain consistent with the unfused hash API.
-  auto const output = spark_rapids_jni::murmur_hash3_32_pmod(input, 100);
+  auto const output = cudf_spark_jni::murmur_hash3_32_pmod(input, 100);
   cudf::test::fixed_width_column_wrapper<int32_t> const zero{0};
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(zero, output->view());
 }
@@ -171,7 +171,7 @@ TEST_F(SparkHashPmodTest, SignedHashBoundaries)
 TEST_F(SparkHashPmodTest, EmptyInput)
 {
   cudf::test::fixed_width_column_wrapper<int32_t> const empty{};
-  auto const output = spark_rapids_jni::murmur_hash3_32_pmod(cudf::table_view{{empty}}, 100, 42);
+  auto const output = cudf_spark_jni::murmur_hash3_32_pmod(cudf::table_view{{empty}}, 100, 42);
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(empty, output->view());
 }
 
@@ -179,7 +179,7 @@ TEST_F(SparkHashPmodTest, NonDefaultStreamAndResources)
 {
   cudf::test::strings_column_wrapper const keys{"", "one", "two", "three", "four"};
   auto const input = cudf::table_view{{keys, keys, keys}};
-  auto const hash  = spark_rapids_jni::murmur_hash3_32(input, 42);
+  auto const hash  = cudf_spark_jni::murmur_hash3_32(input, 42);
   auto const host  = cudf::test::to_host<int32_t>(*hash).first;
   std::vector<int32_t> expected_values(host.size());
   std::transform(host.begin(), host.end(), expected_values.begin(), [](auto value) {
@@ -194,7 +194,7 @@ TEST_F(SparkHashPmodTest, NonDefaultStreamAndResources)
   std::unique_ptr<cudf::column> output;
   {
     auto current = cudf::test::scoped_current_device_resource{temporary_mr};
-    output       = spark_rapids_jni::murmur_hash3_32_pmod(input, 200, 42, stream, output_mr);
+    output       = cudf_spark_jni::murmur_hash3_32_pmod(input, 200, 42, stream, output_mr);
     stream.sync();
   }
   EXPECT_GT(output_mr.get_bytes_counter().value, 0);
@@ -214,15 +214,14 @@ TEST_F(SparkHashPmodTest, InvalidPartitionCount)
   for (auto const partitions : {0, -1, std::numeric_limits<int32_t>::min()}) {
     SCOPED_TRACE(partitions);
     for (auto const& input : {cudf::table_view{{values}}, cudf::table_view{{empty}}}) {
-      EXPECT_THROW(spark_rapids_jni::murmur_hash3_32_pmod(input, partitions, 42),
-                   cudf::logic_error);
+      EXPECT_THROW(cudf_spark_jni::murmur_hash3_32_pmod(input, partitions, 42), cudf::logic_error);
     }
   }
 }
 
 TEST_F(SparkHashPmodTest, NoInputColumns)
 {
-  EXPECT_THROW(spark_rapids_jni::murmur_hash3_32_pmod(cudf::table_view{}, 100, 42),
+  EXPECT_THROW(cudf_spark_jni::murmur_hash3_32_pmod(cudf::table_view{}, 100, 42),
                cudf::logic_error);
 }
 
@@ -235,6 +234,6 @@ TEST_F(SparkHashPmodTest, UnsupportedListOfStruct)
                             cudf::test::structs_column_wrapper{{child}}.release(),
                             0,
                             cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
-  EXPECT_THROW(spark_rapids_jni::murmur_hash3_32_pmod(cudf::table_view{{*list}}, 100, 42),
+  EXPECT_THROW(cudf_spark_jni::murmur_hash3_32_pmod(cudf::table_view{{*list}}, 100, 42),
                cudf::logic_error);
 }

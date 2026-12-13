@@ -65,7 +65,7 @@ class ProtobufHelpersTest : public cudf::test::BaseFixture {};
 
 namespace {
 
-namespace protobuf = spark_rapids_jni::protobuf;
+namespace protobuf = cudf_spark_jni::protobuf;
 
 protobuf::protobuf_decode_context make_numeric_enum_context(int64_t default_value)
 {
@@ -143,7 +143,7 @@ TEST_F(ProtobufHelpersTest, AtomicFlagBufferIsPaddedAndZeroed)
     }
     EXPECT_EQ(0u, reinterpret_cast<std::uintptr_t>(flags.data()) % alignof(uint32_t));
     std::vector<uint8_t> bytes(flags.size());
-    CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(bytes.data(), flags.data(), bytes.size(), stream));
+    CUDF_CUDA_TRY(cudf_spark_jni::memcpy_async(bytes.data(), flags.data(), bytes.size(), stream));
     stream.sync();
     EXPECT_EQ(std::vector<uint8_t>(bytes.size(), 0), bytes);
   }
@@ -155,10 +155,10 @@ TEST_F(ProtobufHelpersTest, NullMaskFromPaddedValidUsesZeroLogicalRows)
 
   std::array<bool, 1> h_valid{false};
   rmm::device_uvector<bool> valid(h_valid.size(), stream);
-  CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
+  CUDF_CUDA_TRY(cudf_spark_jni::memcpy_async(
     valid.data(), h_valid.data(), h_valid.size() * sizeof(bool), stream));
 
-  auto [mask, null_count] = spark_rapids_jni::protobuf::detail::make_null_mask_from_valid(
+  auto [mask, null_count] = cudf_spark_jni::protobuf::detail::make_null_mask_from_valid(
     valid, 0, stream, cudf::get_current_device_resource_ref());
 
   EXPECT_EQ(0u, mask.size());
@@ -175,17 +175,17 @@ TEST_F(ProtobufHelpersTest, NullMaskFromPaddedValidIgnoresTail)
 
   std::array<bool, 3> h_valid{true, false, false};
   rmm::device_uvector<bool> valid(h_valid.size(), stream);
-  CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
+  CUDF_CUDA_TRY(cudf_spark_jni::memcpy_async(
     valid.data(), h_valid.data(), h_valid.size() * sizeof(bool), stream));
 
-  auto [mask, null_count] = spark_rapids_jni::protobuf::detail::make_null_mask_from_valid(
+  auto [mask, null_count] = cudf_spark_jni::protobuf::detail::make_null_mask_from_valid(
     valid, 2, stream, cudf::get_current_device_resource_ref());
 
   EXPECT_EQ(cudf::bitmask_allocation_size_words(2), mask.size());
   EXPECT_EQ(1, null_count);
 
   std::vector<cudf::bitmask_type> h_mask(mask.size());
-  CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
+  CUDF_CUDA_TRY(cudf_spark_jni::memcpy_async(
     h_mask.data(), mask.data(), mask.size() * sizeof(cudf::bitmask_type), stream));
   // The batch API defers both operations: the H2D source read of `h_valid` above, and the D2H
   // destination write into `h_mask` here. The sync completes both before `h_valid` is destroyed
@@ -202,10 +202,10 @@ TEST_F(ProtobufHelpersTest, NullMaskFromAllValidRowsIsEmpty)
 
   std::array<bool, 2> h_valid{true, true};
   rmm::device_uvector<bool> valid(h_valid.size(), stream);
-  CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
+  CUDF_CUDA_TRY(cudf_spark_jni::memcpy_async(
     valid.data(), h_valid.data(), h_valid.size() * sizeof(bool), stream));
 
-  auto [mask, null_count] = spark_rapids_jni::protobuf::detail::make_null_mask_from_valid(
+  auto [mask, null_count] = cudf_spark_jni::protobuf::detail::make_null_mask_from_valid(
     valid, h_valid.size(), stream, cudf::get_current_device_resource_ref());
 
   EXPECT_EQ(0u, mask.size());
@@ -216,18 +216,18 @@ TEST_F(ProtobufHelpersTest, NullMaskFromAllValidRowsIsEmpty)
   stream.sync();
 }
 
-namespace spark_rapids_jni::protobuf::detail {
+namespace cudf_spark_jni::protobuf::detail {
 
 std::ostream& operator<<(std::ostream& out, field_location const& location)
 {
   return out << "{offset=" << location.offset << ", length=" << location.length << "}";
 }
 
-}  // namespace spark_rapids_jni::protobuf::detail
+}  // namespace cudf_spark_jni::protobuf::detail
 
 namespace {
 
-namespace protobuf_detail = spark_rapids_jni::protobuf::detail;
+namespace protobuf_detail = cudf_spark_jni::protobuf::detail;
 using protobuf_detail::field_location;
 
 // Named accessors avoid member-pointer template arguments in NVCC's generated host stubs.

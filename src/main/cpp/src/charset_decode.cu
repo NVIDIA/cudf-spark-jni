@@ -30,7 +30,7 @@
 
 #include <stdexcept>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 
@@ -271,4 +271,4 @@ decode_result decode_charset(cudf::column_view const& input,
   }
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

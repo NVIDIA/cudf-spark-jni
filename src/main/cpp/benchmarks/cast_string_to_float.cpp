@@ -73,10 +73,10 @@ void string_to_float(nvbench::state& state)
   auto const string_col = cudf::strings::from_floats(float_col.view());
 
   state.exec(nvbench::exec_tag::sync, [&](nvbench::launch& launch) {
-    auto rows = spark_rapids_jni::string_to_float(cudf::data_type{cudf::type_id::FLOAT32},
-                                                  string_col->view(),
-                                                  false,
-                                                  cudf::get_default_stream());
+    auto rows = cudf_spark_jni::string_to_float(cudf::data_type{cudf::type_id::FLOAT32},
+                                                string_col->view(),
+                                                false,
+                                                cudf::get_default_stream());
   });
 }
 
@@ -105,10 +105,10 @@ void string_to_double_helper_off(nvbench::state& state)
   auto const string_col = cudf::strings::from_floats(float_col.view());
 
   state.exec(nvbench::exec_tag::sync, [&](nvbench::launch& launch) {
-    auto rows = spark_rapids_jni::string_to_float(cudf::data_type{cudf::type_id::FLOAT64},
-                                                  string_col->view(),
-                                                  false,
-                                                  cudf::get_default_stream());
+    auto rows = cudf_spark_jni::string_to_float(cudf::data_type{cudf::type_id::FLOAT64},
+                                                string_col->view(),
+                                                false,
+                                                cudf::get_default_stream());
   });
 }
 
@@ -130,8 +130,8 @@ void string_to_double_helper_on(nvbench::state& state)
   auto const stream = cudf::get_default_stream();
 
   state.exec(nvbench::exec_tag::sync, [&](nvbench::launch& launch) {
-    auto rows = spark_rapids_jni::string_to_float(
-      cudf::data_type{cudf::type_id::FLOAT64}, scv, false, stream);
+    auto rows =
+      cudf_spark_jni::string_to_float(cudf::data_type{cudf::type_id::FLOAT64}, scv, false, stream);
   });
 }
 

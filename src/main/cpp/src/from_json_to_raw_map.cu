@@ -59,7 +59,7 @@
 #include <thrust/transform.h>
 #include <thrust/uninitialized_fill.h>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 using namespace cudf::io::json;
 
@@ -1467,7 +1467,7 @@ __device__ cudf::size_type render_nested(cudf::device_span<PdaTokenT const> toke
     }
     if (depth == 0) { break; }  // the matching close was just emitted
   }
-  return spark_rapids_jni::detail::clamp_render_size(size);
+  return cudf_spark_jni::detail::clamp_render_size(size);
 }
 
 // Convert token positions to node ranges and rendering categories for each valid node, fused in
@@ -2617,4 +2617,4 @@ std::unique_ptr<cudf::column> from_json_to_raw_map_array_values(
   return result;
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

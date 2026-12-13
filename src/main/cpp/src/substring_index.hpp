@@ -21,7 +21,7 @@
 
 #include <rmm/mr/per_device_resource.hpp>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 /**
  * @brief Returns the substring of strings before count occurrence of the delimiter delim.
@@ -37,4 +37,4 @@ std::unique_ptr<cudf::column> substring_index(
   cudf::size_type count,
   rmm::device_async_resource_ref mr = rmm::mr::get_current_device_resource_ref());
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

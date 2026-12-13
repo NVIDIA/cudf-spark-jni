@@ -23,7 +23,7 @@
 
 #include <cuda/stream>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 constexpr int64_t DEFAULT_XXHASH64_SEED = 42;
 constexpr int MAX_STACK_DEPTH           = 8;
@@ -158,4 +158,4 @@ std::unique_ptr<cudf::column> sha512_nulls_preserved(
   cuda::stream_ref stream           = cudf::get_default_stream(),
   rmm::device_async_resource_ref mr = rmm::mr::get_current_device_resource_ref());
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni
