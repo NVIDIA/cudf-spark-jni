@@ -30,7 +30,7 @@
 #include <cuda/std/type_traits>
 #include <cuda/stream>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace detail {
 namespace {
@@ -135,4 +135,4 @@ std::unique_ptr<cudf::column> format_float(cudf::column_view const& floats,
   return detail::format_float(floats, digits, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

@@ -37,8 +37,8 @@
 
 namespace {
 
-using spark_rapids_jni::host_column_view;
-using spark_rapids_jni::host_table_view;
+using cudf_spark_jni::host_column_view;
+using cudf_spark_jni::host_table_view;
 
 // Padding sizes to 64-byte for compatibility with Arrow
 std::size_t pad_size(std::size_t size) { return rmm::align_up(size, 64); }
@@ -92,7 +92,7 @@ uint8_t* copy_to_host_async(
   // caller drains the stream before any native free on error paths and
   // synchronizes before freeing the host buffer on the success path. This
   // wrapper additionally drains on a failed submission.
-  CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(dest, src, size, cuda::stream_ref{stream}));
+  CUDF_CUDA_TRY(cudf_spark_jni::memcpy_async(dest, src, size, cuda::stream_ref{stream}));
   return dest + size;
 }
 
@@ -230,7 +230,7 @@ JNIEXPORT jlongArray JNICALL Java_com_nvidia_spark_rapids_jni_HostTable_toDevice
   JNI_TRY
   {
     cudf::jni::auto_set_device(env);
-    auto host_table       = std::bit_cast<spark_rapids_jni::host_table_view const*>(table_handle);
+    auto host_table       = std::bit_cast<cudf_spark_jni::host_table_view const*>(table_handle);
     auto column_view_ptrs = to_device_column_views(*host_table, host_to_dev_offset);
     cudf::jni::native_jlongArray handles(env, static_cast<int>(column_view_ptrs.size()));
     std::transform(

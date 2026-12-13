@@ -32,7 +32,7 @@
 #include <thrust/iterator/counting_iterator.h>
 #include <thrust/transform.h>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 
@@ -133,4 +133,4 @@ std::unique_ptr<cudf::column> literal_range_pattern(cudf::strings_column_view co
   return find_literal_range_pattern(input, prefix, range_len, start, end, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

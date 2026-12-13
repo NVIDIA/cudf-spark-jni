@@ -26,7 +26,7 @@
 #include <thrust/find.h>
 #include <thrust/iterator/counting_iterator.h>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 
@@ -109,7 +109,7 @@ void throw_row_error_if_any(cudf::column_view const& input,
                       itr_end,
                       row_invalid_unary_fn{input.null_mask(), result.null_mask()});
     auto const has_error = first_row_idx_with_error != itr_end;
-    if (has_error) { throw spark_rapids_jni::exception_with_row_index(*first_row_idx_with_error); }
+    if (has_error) { throw cudf_spark_jni::exception_with_row_index(*first_row_idx_with_error); }
   }
 }
 
@@ -132,7 +132,7 @@ void throw_row_error_if_any(cudf::column_view const& input1,
     itr_end,
     row_invalid_binary_fn{input1.null_mask(), input2.null_mask(), result.null_mask()});
   auto const has_error = first_row_idx_with_error != itr_end;
-  if (has_error) { throw spark_rapids_jni::exception_with_row_index(*first_row_idx_with_error); }
+  if (has_error) { throw cudf_spark_jni::exception_with_row_index(*first_row_idx_with_error); }
 }
 
 void throw_row_error_if_any(cudf::column_view const& input1,
@@ -157,7 +157,7 @@ void throw_row_error_if_any(cudf::column_view const& input1,
     row_invalid_ternary_fn{
       input1.null_mask(), input2.null_mask(), input3.null_mask(), result.null_mask()});
   auto const has_error = first_row_idx_with_error != itr_end;
-  if (has_error) { throw spark_rapids_jni::exception_with_row_index(*first_row_idx_with_error); }
+  if (has_error) { throw cudf_spark_jni::exception_with_row_index(*first_row_idx_with_error); }
 }
 
 void throw_row_error_if_any(cudf::column_view const& input1,
@@ -185,4 +185,4 @@ void throw_row_error_if_any(cudf::scalar const& input1,
 {
   throw_row_error_if_any(input2, input1, result, stream);
 }
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

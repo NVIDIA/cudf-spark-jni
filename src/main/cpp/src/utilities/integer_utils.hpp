@@ -24,7 +24,7 @@
 #include <cuda/std/limits>
 #include <cuda/std/utility>
 
-namespace spark_rapids_jni::util {
+namespace cudf_spark_jni::util {
 
 /**
  * @brief Round a nonnegative value up to a positive multiple, checking for overflow.
@@ -46,4 +46,4 @@ CUDF_HOST_DEVICE constexpr T round_up_safe(T value, T multiple)
   return cuda::round_up(value, multiple);
 }
 
-}  // namespace spark_rapids_jni::util
+}  // namespace cudf_spark_jni::util

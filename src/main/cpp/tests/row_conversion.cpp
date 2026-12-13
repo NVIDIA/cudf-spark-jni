@@ -45,14 +45,13 @@ TEST_F(ColumnToRowTests, Single)
   cudf::table_view in(std::vector<cudf::column_view>{a});
   std::vector<cudf::data_type> schema = {cudf::data_type{cudf::type_id::INT32}};
 
-  auto old_rows = spark_rapids_jni::convert_to_rows_fixed_width_optimized(in);
-  auto new_rows = spark_rapids_jni::convert_to_rows(in);
+  auto old_rows = cudf_spark_jni::convert_to_rows_fixed_width_optimized(in);
+  auto new_rows = cudf_spark_jni::convert_to_rows(in);
 
   EXPECT_EQ(old_rows.size(), new_rows.size());
   for (uint i = 0; i < old_rows.size(); ++i) {
-    auto new_tbl =
-      spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*new_rows[i]), schema);
-    auto old_tbl = spark_rapids_jni::convert_from_rows_fixed_width_optimized(
+    auto new_tbl = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*new_rows[i]), schema);
+    auto old_tbl = cudf_spark_jni::convert_from_rows_fixed_width_optimized(
       cudf::lists_column_view(*old_rows[i]), schema);
 
     CUDF_TEST_EXPECT_TABLES_EQUIVALENT(*old_tbl, *new_tbl);
@@ -67,7 +66,7 @@ TEST_F(ColumnToRowTests, SimpleString)
   cudf::table_view in(std::vector<cudf::column_view>{a, b});
   std::vector<cudf::data_type> schema = {cudf::data_type{cudf::type_id::INT32}};
 
-  auto new_rows = spark_rapids_jni::convert_to_rows(in);
+  auto new_rows = cudf_spark_jni::convert_to_rows(in);
 
   EXPECT_EQ(new_rows[0]->size(), 5);
 }
@@ -84,7 +83,7 @@ TEST_F(ColumnToRowTests, DoubleString)
                                         "dlrow"});
   cudf::table_view in(std::vector<cudf::column_view>{a, b, c});
 
-  auto new_rows = spark_rapids_jni::convert_to_rows(in);
+  auto new_rows = cudf_spark_jni::convert_to_rows(in);
 
   EXPECT_EQ(new_rows[0]->size(), 5);
 }
@@ -107,10 +106,10 @@ TEST_F(ColumnToRowTests, BigStrings)
     "a",
     "good test",
     "is required to produce reasonable confidence that this is working"};
-  auto num_generator = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto num_generator = cudf_spark_jni::util::make_counting_transform_iterator(
     0, [](auto i) -> int32_t { return rand(); });
   auto string_generator =
-    spark_rapids_jni::util::make_counting_transform_iterator(0, [&](auto i) -> char const* {
+    cudf_spark_jni::util::make_counting_transform_iterator(0, [&](auto i) -> char const* {
       return TEST_STRINGS[rand() % (sizeof(TEST_STRINGS) / sizeof(TEST_STRINGS[0]))];
     });
 
@@ -136,7 +135,7 @@ TEST_F(ColumnToRowTests, BigStrings)
   }
 
   cudf::table_view in(views);
-  auto new_rows = spark_rapids_jni::convert_to_rows(in);
+  auto new_rows = cudf_spark_jni::convert_to_rows(in);
 
   EXPECT_EQ(new_rows[0]->size(), num_rows);
 }
@@ -165,10 +164,10 @@ TEST_F(ColumnToRowTests, ManyStrings)
     "lots of choices of strings and sizes is sure to test the offset calculation code to ensure "
     "that even a really long string ends up in the correct spot for the final destination allowing "
     "for even crazy run-on sentences to be inserted into the data"};
-  auto num_generator = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto num_generator = cudf_spark_jni::util::make_counting_transform_iterator(
     0, [](auto i) -> int32_t { return rand(); });
   auto string_generator =
-    spark_rapids_jni::util::make_counting_transform_iterator(0, [&](auto i) -> char const* {
+    cudf_spark_jni::util::make_counting_transform_iterator(0, [&](auto i) -> char const* {
       return TEST_STRINGS[rand() % (sizeof(TEST_STRINGS) / sizeof(TEST_STRINGS[0]))];
     });
 
@@ -194,7 +193,7 @@ TEST_F(ColumnToRowTests, ManyStrings)
   }
 
   cudf::table_view in(views);
-  auto new_rows = spark_rapids_jni::convert_to_rows(in);
+  auto new_rows = cudf_spark_jni::convert_to_rows(in);
 
   EXPECT_EQ(new_rows[0]->size(), num_rows);
 }
@@ -205,15 +204,14 @@ TEST_F(ColumnToRowTests, Simple)
   cudf::table_view in(std::vector<cudf::column_view>{a});
   std::vector<cudf::data_type> schema = {cudf::data_type{cudf::type_id::INT32}};
 
-  auto old_rows = spark_rapids_jni::convert_to_rows_fixed_width_optimized(in);
-  auto new_rows = spark_rapids_jni::convert_to_rows(in);
+  auto old_rows = cudf_spark_jni::convert_to_rows_fixed_width_optimized(in);
+  auto new_rows = cudf_spark_jni::convert_to_rows(in);
 
   EXPECT_EQ(old_rows.size(), new_rows.size());
   for (uint i = 0; i < old_rows.size(); ++i) {
-    auto old_tbl = spark_rapids_jni::convert_from_rows_fixed_width_optimized(
+    auto old_tbl = cudf_spark_jni::convert_from_rows_fixed_width_optimized(
       cudf::lists_column_view(*old_rows[i]), schema);
-    auto new_tbl =
-      spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
+    auto new_tbl = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
 
     CUDF_TEST_EXPECT_TABLES_EQUIVALENT(*old_tbl, *new_tbl);
   }
@@ -221,22 +219,21 @@ TEST_F(ColumnToRowTests, Simple)
 
 TEST_F(ColumnToRowTests, Tall)
 {
-  auto r = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto r = cudf_spark_jni::util::make_counting_transform_iterator(
     0, [](auto i) -> int32_t { return rand(); });
   cudf::test::fixed_width_column_wrapper<int32_t> a(r, r + (size_t)4096);
   cudf::table_view in(std::vector<cudf::column_view>{a});
   std::vector<cudf::data_type> schema = {cudf::data_type{cudf::type_id::INT32}};
 
-  auto old_rows = spark_rapids_jni::convert_to_rows_fixed_width_optimized(in);
-  auto new_rows = spark_rapids_jni::convert_to_rows(in);
+  auto old_rows = cudf_spark_jni::convert_to_rows_fixed_width_optimized(in);
+  auto new_rows = cudf_spark_jni::convert_to_rows(in);
 
   EXPECT_EQ(old_rows.size(), new_rows.size());
 
   for (uint i = 0; i < old_rows.size(); ++i) {
-    auto old_tbl = spark_rapids_jni::convert_from_rows_fixed_width_optimized(
+    auto old_tbl = cudf_spark_jni::convert_from_rows_fixed_width_optimized(
       cudf::lists_column_view(*old_rows[i]), schema);
-    auto new_tbl =
-      spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
+    auto new_tbl = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
 
     CUDF_TEST_EXPECT_TABLES_EQUIVALENT(*old_tbl, *new_tbl);
   }
@@ -255,15 +252,14 @@ TEST_F(ColumnToRowTests, Wide)
   }
   cudf::table_view in(views);
 
-  auto old_rows = spark_rapids_jni::convert_to_rows_fixed_width_optimized(in);
-  auto new_rows = spark_rapids_jni::convert_to_rows(in);
+  auto old_rows = cudf_spark_jni::convert_to_rows_fixed_width_optimized(in);
+  auto new_rows = cudf_spark_jni::convert_to_rows(in);
 
   EXPECT_EQ(old_rows.size(), new_rows.size());
   for (uint i = 0; i < old_rows.size(); ++i) {
-    auto old_tbl = spark_rapids_jni::convert_from_rows_fixed_width_optimized(
+    auto old_tbl = cudf_spark_jni::convert_from_rows_fixed_width_optimized(
       cudf::lists_column_view(*old_rows[i]), schema);
-    auto new_tbl =
-      spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
+    auto new_tbl = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
 
     CUDF_TEST_EXPECT_TABLES_EQUIVALENT(*old_tbl, *new_tbl);
   }
@@ -283,16 +279,15 @@ TEST_F(ColumnToRowTests, SingleByteWide)
   }
   cudf::table_view in(views);
 
-  auto old_rows = spark_rapids_jni::convert_to_rows_fixed_width_optimized(in);
-  auto new_rows = spark_rapids_jni::convert_to_rows(in);
+  auto old_rows = cudf_spark_jni::convert_to_rows_fixed_width_optimized(in);
+  auto new_rows = cudf_spark_jni::convert_to_rows(in);
 
   EXPECT_EQ(old_rows.size(), new_rows.size());
 
   for (uint i = 0; i < old_rows.size(); ++i) {
-    auto old_tbl = spark_rapids_jni::convert_from_rows_fixed_width_optimized(
+    auto old_tbl = cudf_spark_jni::convert_from_rows_fixed_width_optimized(
       cudf::lists_column_view(*old_rows[i]), schema);
-    auto new_tbl =
-      spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
+    auto new_tbl = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
 
     CUDF_TEST_EXPECT_TABLES_EQUIVALENT(*old_tbl, *new_tbl);
   }
@@ -300,7 +295,7 @@ TEST_F(ColumnToRowTests, SingleByteWide)
 
 TEST_F(ColumnToRowTests, Non2Power)
 {
-  auto r = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto r = cudf_spark_jni::util::make_counting_transform_iterator(
     0, [](auto i) -> int32_t { return rand(); });
   std::vector<cudf::test::fixed_width_column_wrapper<int32_t>> cols;
   std::vector<cudf::column_view> views;
@@ -315,16 +310,15 @@ TEST_F(ColumnToRowTests, Non2Power)
   }
   cudf::table_view in(views);
 
-  auto old_rows = spark_rapids_jni::convert_to_rows_fixed_width_optimized(in);
-  auto new_rows = spark_rapids_jni::convert_to_rows(in);
+  auto old_rows = cudf_spark_jni::convert_to_rows_fixed_width_optimized(in);
+  auto new_rows = cudf_spark_jni::convert_to_rows(in);
 
   EXPECT_EQ(old_rows.size(), new_rows.size());
 
   for (uint i = 0; i < old_rows.size(); ++i) {
-    auto old_tbl = spark_rapids_jni::convert_from_rows_fixed_width_optimized(
+    auto old_tbl = cudf_spark_jni::convert_from_rows_fixed_width_optimized(
       cudf::lists_column_view(*old_rows[i]), schema);
-    auto new_tbl =
-      spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
+    auto new_tbl = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
 
     for (int j = 0; j < old_tbl->num_columns(); ++j) {
       CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(old_tbl->get_column(j), new_tbl->get_column(j));
@@ -336,7 +330,7 @@ TEST_F(ColumnToRowTests, Non2Power)
 
 TEST_F(ColumnToRowTests, Big)
 {
-  auto r = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto r = cudf_spark_jni::util::make_counting_transform_iterator(
     0, [](auto i) -> int32_t { return rand(); });
   std::vector<cudf::test::fixed_width_column_wrapper<int32_t>> cols;
   std::vector<cudf::column_view> views;
@@ -352,16 +346,15 @@ TEST_F(ColumnToRowTests, Big)
   }
   cudf::table_view in(views);
 
-  auto old_rows = spark_rapids_jni::convert_to_rows_fixed_width_optimized(in);
-  auto new_rows = spark_rapids_jni::convert_to_rows(in);
+  auto old_rows = cudf_spark_jni::convert_to_rows_fixed_width_optimized(in);
+  auto new_rows = cudf_spark_jni::convert_to_rows(in);
 
   EXPECT_EQ(old_rows.size(), new_rows.size());
 
   for (uint i = 0; i < old_rows.size(); ++i) {
-    auto old_tbl = spark_rapids_jni::convert_from_rows_fixed_width_optimized(
+    auto old_tbl = cudf_spark_jni::convert_from_rows_fixed_width_optimized(
       cudf::lists_column_view(*old_rows[i]), schema);
-    auto new_tbl =
-      spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
+    auto new_tbl = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
 
     for (int j = 0; j < old_tbl->num_columns(); ++j) {
       CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(old_tbl->get_column(j), new_tbl->get_column(j));
@@ -373,7 +366,7 @@ TEST_F(ColumnToRowTests, Big)
 
 TEST_F(ColumnToRowTests, Bigger)
 {
-  auto r = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto r = cudf_spark_jni::util::make_counting_transform_iterator(
     0, [](auto i) -> int32_t { return rand(); });
   std::vector<cudf::test::fixed_width_column_wrapper<int32_t>> cols;
   std::vector<cudf::column_view> views;
@@ -389,15 +382,14 @@ TEST_F(ColumnToRowTests, Bigger)
   }
   cudf::table_view in(views);
 
-  auto old_rows = spark_rapids_jni::convert_to_rows_fixed_width_optimized(in);
-  auto new_rows = spark_rapids_jni::convert_to_rows(in);
+  auto old_rows = cudf_spark_jni::convert_to_rows_fixed_width_optimized(in);
+  auto new_rows = cudf_spark_jni::convert_to_rows(in);
 
   EXPECT_EQ(old_rows.size(), new_rows.size());
   for (uint i = 0; i < old_rows.size(); ++i) {
-    auto old_tbl = spark_rapids_jni::convert_from_rows_fixed_width_optimized(
+    auto old_tbl = cudf_spark_jni::convert_from_rows_fixed_width_optimized(
       cudf::lists_column_view(*old_rows[i]), schema);
-    auto new_tbl =
-      spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
+    auto new_tbl = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
 
     for (int j = 0; j < old_tbl->num_columns(); ++j) {
       CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(old_tbl->get_column(j), new_tbl->get_column(j));
@@ -409,7 +401,7 @@ TEST_F(ColumnToRowTests, Bigger)
 
 TEST_F(ColumnToRowTests, Biggest)
 {
-  auto r = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto r = cudf_spark_jni::util::make_counting_transform_iterator(
     0, [](auto i) -> int32_t { return rand(); });
   std::vector<cudf::test::fixed_width_column_wrapper<int32_t>> cols;
   std::vector<cudf::column_view> views;
@@ -425,16 +417,15 @@ TEST_F(ColumnToRowTests, Biggest)
   }
   cudf::table_view in(views);
 
-  auto old_rows = spark_rapids_jni::convert_to_rows_fixed_width_optimized(in);
-  auto new_rows = spark_rapids_jni::convert_to_rows(in);
+  auto old_rows = cudf_spark_jni::convert_to_rows_fixed_width_optimized(in);
+  auto new_rows = cudf_spark_jni::convert_to_rows(in);
 
   EXPECT_EQ(old_rows.size(), new_rows.size());
 
   for (uint i = 0; i < old_rows.size(); ++i) {
-    auto old_tbl = spark_rapids_jni::convert_from_rows_fixed_width_optimized(
+    auto old_tbl = cudf_spark_jni::convert_from_rows_fixed_width_optimized(
       cudf::lists_column_view(*old_rows[i]), schema);
-    auto new_tbl =
-      spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
+    auto new_tbl = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
 
     for (int j = 0; j < old_tbl->num_columns(); ++j) {
       CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(old_tbl->get_column(j), new_tbl->get_column(j));
@@ -484,7 +475,7 @@ TEST_F(ColumnToRowTests, PivotLikeLayout)
   }
   views.emplace_back(int_col);
 
-  auto rows = spark_rapids_jni::convert_to_rows(cudf::table_view(views));
+  auto rows = cudf_spark_jni::convert_to_rows(cudf::table_view(views));
   ASSERT_EQ(rows.size(), 1u);
 
   // JCUDF row layout: [Longs][INT32][validity bits][pad to 8B].
@@ -521,9 +512,9 @@ TEST_F(ColumnToRowTests, Decimal128RoundTrip)
   cudf::table_view in({col});
   std::vector<cudf::data_type> schema{cudf::data_type{cudf::type_id::DECIMAL128, -2}};
 
-  auto rows = spark_rapids_jni::convert_to_rows(in);
+  auto rows = cudf_spark_jni::convert_to_rows(in);
   ASSERT_EQ(rows.size(), 1u);
-  auto result = spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*rows[0]), schema);
+  auto result = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*rows[0]), schema);
   CUDF_TEST_EXPECT_TABLES_EQUIVALENT(in, *result);
 }
 
@@ -544,7 +535,7 @@ TEST_F(ColumnToRowTests, TileBoundaryWideInt32RoundTrip)
   constexpr int num_cols = 500;
   constexpr int num_rows = 64;
 
-  auto data_iter = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto data_iter = cudf_spark_jni::util::make_counting_transform_iterator(
     0, [](auto i) -> int32_t { return static_cast<int32_t>(i * 2654435761u); });
 
   std::vector<cudf::test::fixed_width_column_wrapper<int32_t>> cols;
@@ -562,9 +553,9 @@ TEST_F(ColumnToRowTests, TileBoundaryWideInt32RoundTrip)
 
   // Repeat to give a non-deterministic tile-write race more chances to surface.
   for (int iter = 0; iter < 8; ++iter) {
-    auto rows = spark_rapids_jni::convert_to_rows(in);
+    auto rows = cudf_spark_jni::convert_to_rows(in);
     ASSERT_EQ(rows.size(), 1u);
-    auto result = spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*rows[0]), schema);
+    auto result = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*rows[0]), schema);
     CUDF_TEST_EXPECT_TABLES_EQUIVALENT(in, *result);
   }
 }
@@ -577,7 +568,7 @@ TEST_F(ColumnToRowTests, RejectListColumn)
 {
   cudf::test::lists_column_wrapper<int32_t> list_col{{1, 2}, {3}, {4, 5, 6}};
   cudf::table_view in({list_col});
-  EXPECT_THROW(spark_rapids_jni::convert_to_rows(in), cudf::logic_error);
+  EXPECT_THROW(cudf_spark_jni::convert_to_rows(in), cudf::logic_error);
 }
 
 TEST_F(ColumnToRowTests, RejectStructColumn)
@@ -586,7 +577,7 @@ TEST_F(ColumnToRowTests, RejectStructColumn)
   cudf::test::fixed_width_column_wrapper<int64_t> child_b({10L, 20L, 30L});
   cudf::test::structs_column_wrapper struct_col({child_a, child_b});
   cudf::table_view in({struct_col});
-  EXPECT_THROW(spark_rapids_jni::convert_to_rows(in), cudf::logic_error);
+  EXPECT_THROW(cudf_spark_jni::convert_to_rows(in), cudf::logic_error);
 }
 
 // Regression test for cudf-spark-jni#4586: column_view::data<int8_t>() returns
@@ -598,7 +589,7 @@ TEST_F(ColumnToRowTests, RejectSlicedColumn)
   cudf::test::fixed_width_column_wrapper<int32_t> source({10, 11, 12, 13, 14, 15, 16, 17});
   auto sliced = cudf::slice(static_cast<cudf::column_view>(source), {2, 6})[0];
   cudf::table_view in({sliced});
-  EXPECT_THROW(spark_rapids_jni::convert_to_rows(in), cudf::logic_error);
+  EXPECT_THROW(cudf_spark_jni::convert_to_rows(in), cudf::logic_error);
 }
 
 TEST_F(ColumnToRowTests, RejectSlicedColumnFixedWidthOptimized)
@@ -606,29 +597,29 @@ TEST_F(ColumnToRowTests, RejectSlicedColumnFixedWidthOptimized)
   cudf::test::fixed_width_column_wrapper<int32_t> source({10, 11, 12, 13, 14, 15, 16, 17});
   auto sliced = cudf::slice(static_cast<cudf::column_view>(source), {2, 6})[0];
   cudf::table_view in({sliced});
-  EXPECT_THROW(spark_rapids_jni::convert_to_rows_fixed_width_optimized(in), cudf::logic_error);
+  EXPECT_THROW(cudf_spark_jni::convert_to_rows_fixed_width_optimized(in), cudf::logic_error);
 }
 
 TEST_F(ColumnToRowTests, RejectStringColumnInFixedWidthOptimized)
 {
   cudf::test::strings_column_wrapper col({"a", "bb", "ccc"});
   cudf::table_view in({col});
-  EXPECT_THROW(spark_rapids_jni::convert_to_rows_fixed_width_optimized(in), cudf::logic_error);
+  EXPECT_THROW(cudf_spark_jni::convert_to_rows_fixed_width_optimized(in), cudf::logic_error);
 }
 
 TEST_F(RowToColumnTests, RejectUnsupportedSchema)
 {
   cudf::test::fixed_width_column_wrapper<int32_t> col({1, 2, 3});
   cudf::table_view in({col});
-  auto rows = spark_rapids_jni::convert_to_rows(in);
+  auto rows = cudf_spark_jni::convert_to_rows(in);
   ASSERT_EQ(rows.size(), 1u);
 
   std::vector<cudf::data_type> list_schema{cudf::data_type{cudf::type_id::LIST}};
-  EXPECT_THROW(spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*rows[0]), list_schema),
+  EXPECT_THROW(cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*rows[0]), list_schema),
                cudf::logic_error);
 
   std::vector<cudf::data_type> string_schema{cudf::data_type{cudf::type_id::STRING}};
-  EXPECT_THROW(spark_rapids_jni::convert_from_rows_fixed_width_optimized(
+  EXPECT_THROW(cudf_spark_jni::convert_from_rows_fixed_width_optimized(
                  cudf::lists_column_view(*rows[0]), string_schema),
                cudf::logic_error);
 }
@@ -637,14 +628,14 @@ TEST_F(RowToColumnTests, RejectSlicedRowList)
 {
   cudf::test::fixed_width_column_wrapper<int32_t> col({1, 2, 3});
   cudf::table_view in({col});
-  auto rows = spark_rapids_jni::convert_to_rows(in);
+  auto rows = cudf_spark_jni::convert_to_rows(in);
   ASSERT_EQ(rows.size(), 1u);
   auto sliced = cudf::slice(rows[0]->view(), {1, 3})[0];
   std::vector<cudf::data_type> schema{cudf::data_type{cudf::type_id::INT32}};
 
-  EXPECT_THROW(spark_rapids_jni::convert_from_rows(cudf::lists_column_view(sliced), schema),
+  EXPECT_THROW(cudf_spark_jni::convert_from_rows(cudf::lists_column_view(sliced), schema),
                cudf::logic_error);
-  EXPECT_THROW(spark_rapids_jni::convert_from_rows_fixed_width_optimized(
+  EXPECT_THROW(cudf_spark_jni::convert_from_rows_fixed_width_optimized(
                  cudf::lists_column_view(sliced), schema),
                cudf::logic_error);
 }
@@ -667,7 +658,7 @@ TEST_F(ColumnToRowTests, DISABLED_HugeStringRowThrows)
   cudf::test::strings_column_wrapper col_b(data.begin(), data.end());
   cudf::table_view in({col_a, col_b});
 
-  EXPECT_THROW(spark_rapids_jni::convert_to_rows(in), cudf::logic_error);
+  EXPECT_THROW(cudf_spark_jni::convert_to_rows(in), cudf::logic_error);
 }
 
 // Regression repro for cudf-spark-jni#4588. Disabled by default for the same memory reason as
@@ -696,14 +687,14 @@ TEST_F(ColumnToRowTests, DISABLED_MultiBatchStringDoesNotSkip)
   std::vector<cudf::data_type> schema{cudf::data_type{cudf::type_id::STRING},
                                       cudf::data_type{cudf::type_id::STRING}};
 
-  auto rows = spark_rapids_jni::convert_to_rows(in);
+  auto rows = cudf_spark_jni::convert_to_rows(in);
   ASSERT_GE(rows.size(), 2u) << "Expected multiple batches; if a single batch fits the issue "
                                 "cannot be reproduced — increase per_col_bytes or num_rows.";
 
   // Reconstruct each batch and compare against the matching row slice of the input.
   std::size_t row_start = 0;
   for (auto& batch : rows) {
-    auto result   = spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*batch), schema);
+    auto result   = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*batch), schema);
     auto in_slice = cudf::slice(in,
                                 {static_cast<cudf::size_type>(row_start),
                                  static_cast<cudf::size_type>(row_start + result->num_rows())})[0];
@@ -717,13 +708,12 @@ TEST_F(RowToColumnTests, Single)
   cudf::test::fixed_width_column_wrapper<int32_t> a({-1});
   cudf::table_view in(std::vector<cudf::column_view>{a});
 
-  auto old_rows = spark_rapids_jni::convert_to_rows(in);
+  auto old_rows = cudf_spark_jni::convert_to_rows(in);
   std::vector<cudf::data_type> schema{cudf::data_type{cudf::type_id::INT32}};
   for (uint i = 0; i < old_rows.size(); ++i) {
-    auto old_tbl = spark_rapids_jni::convert_from_rows_fixed_width_optimized(
+    auto old_tbl = cudf_spark_jni::convert_from_rows_fixed_width_optimized(
       cudf::lists_column_view(*old_rows[i]), schema);
-    auto new_tbl =
-      spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
+    auto new_tbl = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
 
     CUDF_TEST_EXPECT_TABLES_EQUIVALENT(*old_tbl, *new_tbl);
   }
@@ -734,13 +724,12 @@ TEST_F(RowToColumnTests, Simple)
   cudf::test::fixed_width_column_wrapper<int32_t> a({-1, 0, 1});
   cudf::table_view in(std::vector<cudf::column_view>{a});
 
-  auto old_rows = spark_rapids_jni::convert_to_rows_fixed_width_optimized(in);
+  auto old_rows = cudf_spark_jni::convert_to_rows_fixed_width_optimized(in);
   std::vector<cudf::data_type> schema{cudf::data_type{cudf::type_id::INT32}};
   for (uint i = 0; i < old_rows.size(); ++i) {
-    auto old_tbl = spark_rapids_jni::convert_from_rows_fixed_width_optimized(
+    auto old_tbl = cudf_spark_jni::convert_from_rows_fixed_width_optimized(
       cudf::lists_column_view(*old_rows[i]), schema);
-    auto new_tbl =
-      spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
+    auto new_tbl = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
 
     CUDF_TEST_EXPECT_TABLES_EQUIVALENT(*old_tbl, *new_tbl);
   }
@@ -748,22 +737,21 @@ TEST_F(RowToColumnTests, Simple)
 
 TEST_F(RowToColumnTests, Tall)
 {
-  auto r = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto r = cudf_spark_jni::util::make_counting_transform_iterator(
     0, [](auto i) -> int32_t { return rand(); });
   cudf::test::fixed_width_column_wrapper<int32_t> a(r, r + (size_t)4096);
   cudf::table_view in(std::vector<cudf::column_view>{a});
 
-  auto old_rows = spark_rapids_jni::convert_to_rows_fixed_width_optimized(in);
+  auto old_rows = cudf_spark_jni::convert_to_rows_fixed_width_optimized(in);
   std::vector<cudf::data_type> schema;
   schema.reserve(in.num_columns());
   for (auto col = in.begin(); col < in.end(); ++col) {
     schema.push_back(col->type());
   }
   for (uint i = 0; i < old_rows.size(); ++i) {
-    auto old_tbl = spark_rapids_jni::convert_from_rows_fixed_width_optimized(
+    auto old_tbl = cudf_spark_jni::convert_from_rows_fixed_width_optimized(
       cudf::lists_column_view(*old_rows[i]), schema);
-    auto new_tbl =
-      spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
+    auto new_tbl = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
 
     CUDF_TEST_EXPECT_TABLES_EQUIVALENT(*old_tbl, *new_tbl);
   }
@@ -780,7 +768,7 @@ TEST_F(RowToColumnTests, Wide)
   }
   cudf::table_view in(views);
 
-  auto old_rows = spark_rapids_jni::convert_to_rows_fixed_width_optimized(in);
+  auto old_rows = cudf_spark_jni::convert_to_rows_fixed_width_optimized(in);
   std::vector<cudf::data_type> schema;
   schema.reserve(in.num_columns());
   for (auto col = in.begin(); col < in.end(); ++col) {
@@ -788,10 +776,9 @@ TEST_F(RowToColumnTests, Wide)
   }
 
   for (uint i = 0; i < old_rows.size(); ++i) {
-    auto old_tbl = spark_rapids_jni::convert_from_rows_fixed_width_optimized(
+    auto old_tbl = cudf_spark_jni::convert_from_rows_fixed_width_optimized(
       cudf::lists_column_view(*old_rows[i]), schema);
-    auto new_tbl =
-      spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
+    auto new_tbl = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
 
     CUDF_TEST_EXPECT_TABLES_EQUIVALENT(*old_tbl, *new_tbl);
   }
@@ -808,17 +795,16 @@ TEST_F(RowToColumnTests, SingleByteWide)
   }
   cudf::table_view in(views);
 
-  auto old_rows = spark_rapids_jni::convert_to_rows_fixed_width_optimized(in);
+  auto old_rows = cudf_spark_jni::convert_to_rows_fixed_width_optimized(in);
   std::vector<cudf::data_type> schema;
   schema.reserve(in.num_columns());
   for (auto col = in.begin(); col < in.end(); ++col) {
     schema.push_back(col->type());
   }
   for (uint i = 0; i < old_rows.size(); ++i) {
-    auto old_tbl = spark_rapids_jni::convert_from_rows_fixed_width_optimized(
+    auto old_tbl = cudf_spark_jni::convert_from_rows_fixed_width_optimized(
       cudf::lists_column_view(*old_rows[i]), schema);
-    auto new_tbl =
-      spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
+    auto new_tbl = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
 
     CUDF_TEST_EXPECT_TABLES_EQUIVALENT(*old_tbl, *new_tbl);
   }
@@ -853,14 +839,13 @@ TEST_F(RowToColumnTests, AllTypes)
 
   cudf::table_view in({c0, c1, c2, c3, c4, c5, c6, c7});
 
-  auto old_rows = spark_rapids_jni::convert_to_rows_fixed_width_optimized(in);
-  auto new_rows = spark_rapids_jni::convert_to_rows(in);
+  auto old_rows = cudf_spark_jni::convert_to_rows_fixed_width_optimized(in);
+  auto new_rows = cudf_spark_jni::convert_to_rows(in);
 
   for (uint i = 0; i < old_rows.size(); ++i) {
-    auto old_tbl = spark_rapids_jni::convert_from_rows_fixed_width_optimized(
+    auto old_tbl = cudf_spark_jni::convert_from_rows_fixed_width_optimized(
       cudf::lists_column_view(*old_rows[i]), schema);
-    auto new_tbl =
-      spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*new_rows[i]), schema);
+    auto new_tbl = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*new_rows[i]), schema);
 
     CUDF_TEST_EXPECT_TABLES_EQUIVALENT(*old_tbl, *new_tbl);
   }
@@ -879,18 +864,18 @@ TEST_F(RowToColumnTests, AllTypesLarge)
                                                      std::numeric_limits<double>::max());
   std::uniform_int_distribution<int64_t> rand_int64(std::numeric_limits<int64_t>::min(),
                                                     std::numeric_limits<int64_t>::max());
-  auto r = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto r = cudf_spark_jni::util::make_counting_transform_iterator(
     0, [&](auto i) -> int64_t { return rand_int64(re); });
-  auto d = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto d = cudf_spark_jni::util::make_counting_transform_iterator(
     0, [&](auto i) -> double { return rand_double(re); });
 
   auto all_valid =
-    spark_rapids_jni::util::make_counting_transform_iterator(0, [](auto i) { return 1; });
+    cudf_spark_jni::util::make_counting_transform_iterator(0, [](auto i) { return 1; });
   auto none_valid =
-    spark_rapids_jni::util::make_counting_transform_iterator(0, [](auto i) { return 0; });
-  auto most_valid = spark_rapids_jni::util::make_counting_transform_iterator(
+    cudf_spark_jni::util::make_counting_transform_iterator(0, [](auto i) { return 0; });
+  auto most_valid = cudf_spark_jni::util::make_counting_transform_iterator(
     0, [](auto i) { return rand() % 2 == 0 ? 0 : 1; });
-  auto few_valid = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto few_valid = cudf_spark_jni::util::make_counting_transform_iterator(
     0, [](auto i) { return rand() % 13 == 0 ? 1 : 0; });
 
   for (int i = 0; i < 15; ++i) {
@@ -978,14 +963,13 @@ TEST_F(RowToColumnTests, AllTypesLarge)
   std::vector<cudf::column_view> views(cols.begin(), cols.end());
   cudf::table_view in(views);
 
-  auto old_rows = spark_rapids_jni::convert_to_rows_fixed_width_optimized(in);
-  auto new_rows = spark_rapids_jni::convert_to_rows(in);
+  auto old_rows = cudf_spark_jni::convert_to_rows_fixed_width_optimized(in);
+  auto new_rows = cudf_spark_jni::convert_to_rows(in);
 
   for (uint i = 0; i < old_rows.size(); ++i) {
-    auto old_tbl = spark_rapids_jni::convert_from_rows_fixed_width_optimized(
+    auto old_tbl = cudf_spark_jni::convert_from_rows_fixed_width_optimized(
       cudf::lists_column_view(*old_rows[i]), schema);
-    auto new_tbl =
-      spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*new_rows[i]), schema);
+    auto new_tbl = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*new_rows[i]), schema);
 
     CUDF_TEST_EXPECT_TABLES_EQUIVALENT(*old_tbl, *new_tbl);
   }
@@ -993,7 +977,7 @@ TEST_F(RowToColumnTests, AllTypesLarge)
 
 TEST_F(RowToColumnTests, Non2Power)
 {
-  auto r = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto r = cudf_spark_jni::util::make_counting_transform_iterator(
     0, [](auto i) -> int32_t { return rand(); });
   std::vector<cudf::test::fixed_width_column_wrapper<int32_t>> cols;
   std::vector<cudf::column_view> views;
@@ -1008,13 +992,12 @@ TEST_F(RowToColumnTests, Non2Power)
   }
   cudf::table_view in(views);
 
-  auto old_rows = spark_rapids_jni::convert_to_rows_fixed_width_optimized(in);
+  auto old_rows = cudf_spark_jni::convert_to_rows_fixed_width_optimized(in);
 
   for (uint i = 0; i < old_rows.size(); ++i) {
-    auto old_tbl = spark_rapids_jni::convert_from_rows_fixed_width_optimized(
+    auto old_tbl = cudf_spark_jni::convert_from_rows_fixed_width_optimized(
       cudf::lists_column_view(*old_rows[i]), schema);
-    auto new_tbl =
-      spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
+    auto new_tbl = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
 
     CUDF_TEST_EXPECT_TABLES_EQUIVALENT(*old_tbl, *new_tbl);
   }
@@ -1022,7 +1005,7 @@ TEST_F(RowToColumnTests, Non2Power)
 
 TEST_F(RowToColumnTests, Big)
 {
-  auto r = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto r = cudf_spark_jni::util::make_counting_transform_iterator(
     0, [](auto i) -> int32_t { return rand(); });
   std::vector<cudf::test::fixed_width_column_wrapper<int32_t>> cols;
   std::vector<cudf::column_view> views;
@@ -1038,13 +1021,12 @@ TEST_F(RowToColumnTests, Big)
   }
   cudf::table_view in(views);
 
-  auto old_rows = spark_rapids_jni::convert_to_rows_fixed_width_optimized(in);
+  auto old_rows = cudf_spark_jni::convert_to_rows_fixed_width_optimized(in);
 
   for (uint i = 0; i < old_rows.size(); ++i) {
-    auto old_tbl = spark_rapids_jni::convert_from_rows_fixed_width_optimized(
+    auto old_tbl = cudf_spark_jni::convert_from_rows_fixed_width_optimized(
       cudf::lists_column_view(*old_rows[i]), schema);
-    auto new_tbl =
-      spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
+    auto new_tbl = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
 
     CUDF_TEST_EXPECT_TABLES_EQUIVALENT(*old_tbl, *new_tbl);
   }
@@ -1052,7 +1034,7 @@ TEST_F(RowToColumnTests, Big)
 
 TEST_F(RowToColumnTests, Bigger)
 {
-  auto r = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto r = cudf_spark_jni::util::make_counting_transform_iterator(
     0, [](auto i) -> int32_t { return rand(); });
   std::vector<cudf::test::fixed_width_column_wrapper<int32_t>> cols;
   std::vector<cudf::column_view> views;
@@ -1068,13 +1050,12 @@ TEST_F(RowToColumnTests, Bigger)
   }
   cudf::table_view in(views);
 
-  auto old_rows = spark_rapids_jni::convert_to_rows_fixed_width_optimized(in);
+  auto old_rows = cudf_spark_jni::convert_to_rows_fixed_width_optimized(in);
 
   for (uint i = 0; i < old_rows.size(); ++i) {
-    auto old_tbl = spark_rapids_jni::convert_from_rows_fixed_width_optimized(
+    auto old_tbl = cudf_spark_jni::convert_from_rows_fixed_width_optimized(
       cudf::lists_column_view(*old_rows[i]), schema);
-    auto new_tbl =
-      spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
+    auto new_tbl = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*old_rows[i]), schema);
 
     CUDF_TEST_EXPECT_TABLES_EQUIVALENT(*old_tbl, *new_tbl);
   }
@@ -1082,7 +1063,7 @@ TEST_F(RowToColumnTests, Bigger)
 
 TEST_F(RowToColumnTests, Biggest)
 {
-  auto r = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto r = cudf_spark_jni::util::make_counting_transform_iterator(
     0, [](auto i) -> int32_t { return rand(); });
   std::vector<cudf::test::fixed_width_column_wrapper<int32_t>> cols;
   std::vector<cudf::column_view> views;
@@ -1098,14 +1079,13 @@ TEST_F(RowToColumnTests, Biggest)
   }
   cudf::table_view in(views);
 
-  auto old_rows = spark_rapids_jni::convert_to_rows_fixed_width_optimized(in);
-  auto new_rows = spark_rapids_jni::convert_to_rows(in);
+  auto old_rows = cudf_spark_jni::convert_to_rows_fixed_width_optimized(in);
+  auto new_rows = cudf_spark_jni::convert_to_rows(in);
 
   for (uint i = 0; i < old_rows.size(); ++i) {
-    auto old_tbl = spark_rapids_jni::convert_from_rows_fixed_width_optimized(
+    auto old_tbl = cudf_spark_jni::convert_from_rows_fixed_width_optimized(
       cudf::lists_column_view(*old_rows[i]), schema);
-    auto new_tbl =
-      spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*new_rows[i]), schema);
+    auto new_tbl = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*new_rows[i]), schema);
 
     CUDF_TEST_EXPECT_TABLES_EQUIVALENT(*old_tbl, *new_tbl);
   }
@@ -1120,10 +1100,10 @@ TEST_F(RowToColumnTests, SimpleString)
   std::vector<cudf::data_type> schema = {cudf::data_type{cudf::type_id::INT32},
                                          cudf::data_type{cudf::type_id::STRING}};
 
-  auto new_rows = spark_rapids_jni::convert_to_rows(in);
+  auto new_rows = cudf_spark_jni::convert_to_rows(in);
   EXPECT_EQ(new_rows.size(), 1);
   for (auto& row : new_rows) {
-    auto new_cols = spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*row), schema);
+    auto new_cols = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*row), schema);
     EXPECT_EQ(row->size(), 5);
     CUDF_TEST_EXPECT_TABLES_EQUIVALENT(in, *new_cols);
   }
@@ -1144,11 +1124,11 @@ TEST_F(RowToColumnTests, DoubleString)
                                          cudf::data_type{cudf::type_id::INT32},
                                          cudf::data_type{cudf::type_id::STRING}};
 
-  auto new_rows = spark_rapids_jni::convert_to_rows(in);
+  auto new_rows = cudf_spark_jni::convert_to_rows(in);
 
   for (uint i = 0; i < new_rows.size(); ++i) {
     auto new_cols =
-      spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*new_rows[i]), schema);
+      cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*new_rows[i]), schema);
 
     EXPECT_EQ(new_rows[0]->size(), 5);
     CUDF_TEST_EXPECT_TABLES_EQUIVALENT(in, *new_cols);
@@ -1173,10 +1153,10 @@ TEST_F(RowToColumnTests, BigStrings)
     "a",
     "good test",
     "is required to produce reasonable confidence that this is working"};
-  auto num_generator = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto num_generator = cudf_spark_jni::util::make_counting_transform_iterator(
     0, [](auto i) -> int32_t { return rand(); });
   auto string_generator =
-    spark_rapids_jni::util::make_counting_transform_iterator(0, [&](auto i) -> char const* {
+    cudf_spark_jni::util::make_counting_transform_iterator(0, [&](auto i) -> char const* {
       return TEST_STRINGS[rand() % (sizeof(TEST_STRINGS) / sizeof(TEST_STRINGS[0]))];
     });
 
@@ -1202,10 +1182,10 @@ TEST_F(RowToColumnTests, BigStrings)
   }
 
   cudf::table_view in(views);
-  auto new_rows = spark_rapids_jni::convert_to_rows(in);
+  auto new_rows = cudf_spark_jni::convert_to_rows(in);
 
   for (auto& i : new_rows) {
-    auto new_cols = spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*i), schema);
+    auto new_cols = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*i), schema);
 
     auto in_view = cudf::slice(in, {0, new_cols->num_rows()});
     CUDF_TEST_EXPECT_TABLES_EQUIVALENT(in_view[0], *new_cols);
@@ -1266,10 +1246,10 @@ TEST_F(RowToColumnTests, ManyStrings)
     "lots of choices of strings and sizes is sure to test the offset calculation code to ensure "
     "that even a really long string ends up in the correct spot for the final destination allowing "
     "for even crazy run-on sentences to be inserted into the data"};
-  auto num_generator = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto num_generator = cudf_spark_jni::util::make_counting_transform_iterator(
     0, [](auto i) -> int32_t { return rand(); });
   auto string_generator =
-    spark_rapids_jni::util::make_counting_transform_iterator(0, [&](auto i) -> char const* {
+    cudf_spark_jni::util::make_counting_transform_iterator(0, [&](auto i) -> char const* {
       return TEST_STRINGS[rand() % (sizeof(TEST_STRINGS) / sizeof(TEST_STRINGS[0]))];
     });
 
@@ -1295,10 +1275,10 @@ TEST_F(RowToColumnTests, ManyStrings)
   }
 
   cudf::table_view in(views);
-  auto new_rows = spark_rapids_jni::convert_to_rows(in);
+  auto new_rows = cudf_spark_jni::convert_to_rows(in);
 
   for (auto& i : new_rows) {
-    auto new_cols = spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*i), schema);
+    auto new_cols = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*i), schema);
 
     auto in_view = cudf::slice(in, {0, new_cols->num_rows()});
     CUDF_TEST_EXPECT_TABLES_EQUIVALENT(in_view[0], *new_cols);
@@ -1335,8 +1315,8 @@ TEST_F(RowToColumnTests, FromRowsStringSizeCheckEmptyPayloads)
     cudf::test::fixed_width_column_wrapper<int8_t> g({0, 1, 2, 3, 4});
     cudf::test::fixed_width_column_wrapper<int8_t> h({0, 1, 2, 3, 4});
     cudf::table_view in(std::vector<cudf::column_view>{a, b, c, d, e, f, g, h});
-    auto rows   = spark_rapids_jni::convert_to_rows(in);
-    auto result = spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*rows[0]), schema);
+    auto rows   = cudf_spark_jni::convert_to_rows(in);
+    auto result = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*rows[0]), schema);
     CUDF_TEST_EXPECT_TABLES_EQUIVALENT(*result, in);
   }
 
@@ -1351,8 +1331,8 @@ TEST_F(RowToColumnTests, FromRowsStringSizeCheckEmptyPayloads)
     cudf::test::fixed_width_column_wrapper<int8_t> g({0, 1, 2, 3, 4});
     cudf::test::fixed_width_column_wrapper<int8_t> h({0, 1, 2, 3, 4});
     cudf::table_view in(std::vector<cudf::column_view>{a, b, c, d, e, f, g, h});
-    auto rows   = spark_rapids_jni::convert_to_rows(in);
-    auto result = spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*rows[0]), schema);
+    auto rows   = cudf_spark_jni::convert_to_rows(in);
+    auto result = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*rows[0]), schema);
     CUDF_TEST_EXPECT_TABLES_EQUIVALENT(*result, in);
   }
 }
@@ -1381,8 +1361,8 @@ TEST_F(RowToColumnTests, FromRowsStringSizeCheckShortPayloads)
   cudf::test::fixed_width_column_wrapper<int8_t> g({0, 1, 2, 3, 4});
   cudf::test::fixed_width_column_wrapper<int8_t> h({0, 1, 2, 3, 4});
   cudf::table_view in(std::vector<cudf::column_view>{a, b, c, d, e, f, g, h});
-  auto rows   = spark_rapids_jni::convert_to_rows(in);
-  auto result = spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*rows[0]), schema);
+  auto rows   = cudf_spark_jni::convert_to_rows(in);
+  auto result = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*rows[0]), schema);
   CUDF_TEST_EXPECT_TABLES_EQUIVALENT(*result, in);
 }
 
@@ -1395,13 +1375,12 @@ TEST_F(RowToColumnTests, RejectWiderSchemaThanRowData)
     // [INT32] produces 8-byte rows; [INT64] demands 16.
     cudf::test::fixed_width_column_wrapper<int32_t> col({1, 2, 3});
     cudf::table_view in({col});
-    auto rows = spark_rapids_jni::convert_to_rows(in);
+    auto rows = cudf_spark_jni::convert_to_rows(in);
     ASSERT_EQ(rows.size(), 1u);
     std::vector<cudf::data_type> wide_schema{cudf::data_type{cudf::type_id::INT64}};
-    EXPECT_THROW(
-      spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*rows[0]), wide_schema),
-      cudf::logic_error);
-    EXPECT_THROW(spark_rapids_jni::convert_from_rows_fixed_width_optimized(
+    EXPECT_THROW(cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*rows[0]), wide_schema),
+                 cudf::logic_error);
+    EXPECT_THROW(cudf_spark_jni::convert_from_rows_fixed_width_optimized(
                    cudf::lists_column_view(*rows[0]), wide_schema),
                  cudf::logic_error);
   }
@@ -1417,7 +1396,7 @@ TEST_F(RowToColumnTests, RejectWiderSchemaThanRowData)
     cudf::test::fixed_width_column_wrapper<int8_t> g({0, 1});
     cudf::test::fixed_width_column_wrapper<int8_t> h({0, 1});
     cudf::table_view in(std::vector<cudf::column_view>{a, b, c, d, e, f, g, h});
-    auto rows = spark_rapids_jni::convert_to_rows(in);
+    auto rows = cudf_spark_jni::convert_to_rows(in);
     ASSERT_EQ(rows.size(), 1u);
     std::vector<cudf::data_type> wide_schema{cudf::data_type{cudf::type_id::STRING},
                                              cudf::data_type{cudf::type_id::INT16},
@@ -1427,9 +1406,8 @@ TEST_F(RowToColumnTests, RejectWiderSchemaThanRowData)
                                              cudf::data_type{cudf::type_id::INT16},
                                              cudf::data_type{cudf::type_id::INT16},
                                              cudf::data_type{cudf::type_id::INT16}};
-    EXPECT_THROW(
-      spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*rows[0]), wide_schema),
-      cudf::logic_error);
+    EXPECT_THROW(cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*rows[0]), wide_schema),
+                 cudf::logic_error);
   }
 }
 
@@ -1442,7 +1420,7 @@ TEST_F(RowToColumnTests, FromRowsStringSizeCheckBoundary)
   cudf::test::lists_column_wrapper<int8_t> rows{{bytes.begin(), bytes.end()}};
   std::vector<cudf::data_type> schema{cudf::data_type{cudf::type_id::STRING},
                                       cudf::data_type{cudf::type_id::INT8}};
-  EXPECT_THROW(spark_rapids_jni::convert_from_rows(cudf::lists_column_view(rows), schema),
+  EXPECT_THROW(cudf_spark_jni::convert_from_rows(cudf::lists_column_view(rows), schema),
                cudf::logic_error);
 }
 
@@ -1456,10 +1434,10 @@ TEST_F(RowToColumnTests, FromRowsStringSizeCheck64BitProduct)
   std::iota(vals.begin(), vals.end(), int8_t{0});
   cudf::test::fixed_width_column_wrapper<int8_t> col(vals.begin(), vals.end());
   cudf::table_view in({col});
-  auto rows = spark_rapids_jni::convert_to_rows(in);
+  auto rows = cudf_spark_jni::convert_to_rows(in);
   ASSERT_EQ(rows.size(), 1u);
   std::vector<cudf::data_type> wide_schema(10000, cudf::data_type{cudf::type_id::INT64});
-  EXPECT_THROW(spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*rows[0]), wide_schema),
+  EXPECT_THROW(cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*rows[0]), wide_schema),
                cudf::logic_error);
 }
 
@@ -1527,8 +1505,8 @@ TEST_F(RowToColumnTests, FromRowsStringSizeCheckFuzz)
       views.push_back(col->view());
     }
     cudf::table_view in(views);
-    auto rows   = spark_rapids_jni::convert_to_rows(in);
-    auto result = spark_rapids_jni::convert_from_rows(cudf::lists_column_view(*rows[0]), schema);
+    auto rows   = cudf_spark_jni::convert_to_rows(in);
+    auto result = cudf_spark_jni::convert_from_rows(cudf::lists_column_view(*rows[0]), schema);
     CUDF_TEST_EXPECT_TABLES_EQUIVALENT(*result, in);
   }
 }

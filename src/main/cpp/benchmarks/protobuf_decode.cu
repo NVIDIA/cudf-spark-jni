@@ -55,8 +55,8 @@
 
 namespace {
 
-namespace protobuf        = spark_rapids_jni::protobuf;
-namespace protobuf_detail = spark_rapids_jni::protobuf::detail;
+namespace protobuf        = cudf_spark_jni::protobuf;
+namespace protobuf_detail = cudf_spark_jni::protobuf::detail;
 
 int sample_count_around_average(int average, std::mt19937& rng)
 {
@@ -868,7 +868,7 @@ void copy_to_device(rmm::device_uvector<T>& destination,
 {
   CUDF_EXPECTS(destination.size() == source.size(), "benchmark H2D size mismatch");
   if (!source.empty()) {
-    CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
+    CUDF_CUDA_TRY(cudf_spark_jni::memcpy_async(
       destination.data(), source.data(), source.size() * sizeof(T), stream));
   }
 }
@@ -877,7 +877,7 @@ void expect_no_protobuf_error(rmm::device_uvector<protobuf_detail::protobuf_erro
                               cuda::stream_ref stream)
 {
   auto host_error = protobuf_detail::protobuf_error::NONE;
-  CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
+  CUDF_CUDA_TRY(cudf_spark_jni::memcpy_async(
     &host_error, error.data(), sizeof(protobuf_detail::protobuf_error), stream));
   stream.sync();
   CUDF_EXPECTS(host_error == protobuf_detail::protobuf_error::NONE,

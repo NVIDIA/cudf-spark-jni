@@ -42,7 +42,7 @@
 #include <utility>
 #include <vector>
 
-using namespace spark_rapids_jni::gjo_scenarios;
+using namespace cudf_spark_jni::gjo_scenarios;
 
 namespace {
 
@@ -334,8 +334,8 @@ void BM_get_json_object_multiple_paths(nvbench::state& state)
   if (dense) { expect_dense_band_row_bytes(member_count, row_bytes); }
 
   auto const flavor = cache_flavor_for(scenario, member_count, num_paths, members, deep);
-  auto const input  = spark_rapids_jni::bench::get_or_generate_input(
-    spark_rapids_jni::bench::make_input_cache_key(
+  auto const input  = cudf_spark_jni::bench::get_or_generate_input(
+    cudf_spark_jni::bench::make_input_cache_key(
       static_cast<std::uint64_t>(scenario), size_bytes, seed, flavor),
     [&] {
       return build_scenario_input(
@@ -349,7 +349,7 @@ void BM_get_json_object_multiple_paths(nvbench::state& state)
   state.add_element_count(num_rows, "rows");
   state.add_element_count(tiled.size(), "paths");
   state.exec(nvbench::exec_tag::sync, [&](nvbench::launch&) {
-    [[maybe_unused]] auto const output = spark_rapids_jni::get_json_object_multiple_paths(
+    [[maybe_unused]] auto const output = cudf_spark_jni::get_json_object_multiple_paths(
       cudf::strings_column_view{input}, tiled, budget, override_r);
   });
 }
@@ -406,8 +406,8 @@ void BM_get_json_object_last_non_null(nvbench::state& state)
 
   auto const num_rows  = std::max<std::size_t>(size_bytes / (10 * ki_b), 8);
   auto const row_bytes = std::max<std::size_t>(size_bytes / num_rows, 16);
-  auto const input     = spark_rapids_jni::bench::get_or_generate_input(
-    spark_rapids_jni::bench::make_input_cache_key(k_last_non_null_cache_scenario, size_bytes, seed),
+  auto const input     = cudf_spark_jni::bench::get_or_generate_input(
+    cudf_spark_jni::bench::make_input_cache_key(k_last_non_null_cache_scenario, size_bytes, seed),
     [&] {
       std::mt19937_64 rng{seed};
       auto rows = nested_build_rows(rng, nested_table_135(), num_rows, row_bytes, seed);
@@ -421,12 +421,12 @@ void BM_get_json_object_last_non_null(nvbench::state& state)
   state.add_element_count(num_rows, "rows");
   state.add_element_count(top_level.size(), "paths");
   state.exec(nvbench::exec_tag::sync, [&](nvbench::launch&) {
-    [[maybe_unused]] auto const output = spark_rapids_jni::get_json_object_multiple_paths(
+    [[maybe_unused]] auto const output = cudf_spark_jni::get_json_object_multiple_paths(
       cudf::strings_column_view{input},
       top_level,
       budget,
       -1,
-      spark_rapids_jni::named_field_match_policy::LAST_NON_NULL);
+      cudf_spark_jni::named_field_match_policy::LAST_NON_NULL);
   });
 }
 

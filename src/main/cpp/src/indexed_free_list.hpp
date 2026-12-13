@@ -22,7 +22,7 @@
 #include <set>
 #include <utility>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 namespace detail {
 
 // rmm's coalescing_free_list is a std::list: best-fit lookup is std::min_element (O(F))
@@ -119,4 +119,4 @@ class indexed_free_list {
 };
 
 }  // namespace detail
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

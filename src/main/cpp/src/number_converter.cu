@@ -35,7 +35,7 @@
 /**
  * This file is ported from Spark 3.5.0 org.apache.spark.sql.catalyst.util.NumberConverter
  */
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 
@@ -745,4 +745,4 @@ bool is_convert_overflow(convert_number_t const& input,
   }
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni
