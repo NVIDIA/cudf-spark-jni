@@ -32,8 +32,8 @@
 #include <utility>
 #include <vector>
 
-using path_instruction_type    = spark_rapids_jni::path_instruction_type;
-using named_field_match_policy = spark_rapids_jni::named_field_match_policy;
+using path_instruction_type    = cudf_spark_jni::path_instruction_type;
+using named_field_match_policy = cudf_spark_jni::named_field_match_policy;
 
 namespace {
 
@@ -92,12 +92,12 @@ jlongArray get_json_object_multiple_paths(JNIEnv* env,
   auto const input_cv = std::bit_cast<cudf::column_view const*>(j_input);
   auto output =
     match_policy.has_value()
-      ? spark_rapids_jni::get_json_object_multiple_paths(cudf::strings_column_view{*input_cv},
-                                                         paths,
-                                                         memory_budget_bytes,
-                                                         parallel_override,
-                                                         *match_policy)
-      : spark_rapids_jni::get_json_object_multiple_paths(
+      ? cudf_spark_jni::get_json_object_multiple_paths(cudf::strings_column_view{*input_cv},
+                                                       paths,
+                                                       memory_budget_bytes,
+                                                       parallel_override,
+                                                       *match_policy)
+      : cudf_spark_jni::get_json_object_multiple_paths(
           cudf::strings_column_view{*input_cv}, paths, memory_budget_bytes, parallel_override);
 
   auto out_handles = cudf::jni::native_jlongArray(env, output.size());
@@ -137,7 +137,7 @@ JNIEXPORT jint JNICALL Java_com_nvidia_spark_rapids_jni_JSONUtils_getMaxJSONPath
   JNI_TRY
   {
     cudf::jni::auto_set_device(env);
-    return spark_rapids_jni::MAX_JSON_PATH_DEPTH;
+    return cudf_spark_jni::MAX_JSON_PATH_DEPTH;
   }
   JNI_CATCH(env, 0);
 }
@@ -186,7 +186,7 @@ Java_com_nvidia_spark_rapids_jni_JSONUtils_getJsonObject(JNIEnv* env,
     }
 
     return cudf::jni::release_as_jlong(
-      spark_rapids_jni::get_json_object(n_strings_col_view, instructions));
+      cudf_spark_jni::get_json_object(n_strings_col_view, instructions));
   }
   JNI_CATCH(env, 0);
 }
@@ -279,9 +279,9 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_JSONUtils_extractRawMap
     cudf::jni::auto_set_device(env);
     auto const input_cv = std::bit_cast<cudf::column_view const*>(j_input);
     return cudf::jni::ptr_as_jlong(
-      spark_rapids_jni::from_json_to_raw_map(
+      cudf_spark_jni::from_json_to_raw_map(
         cudf::strings_column_view{*input_cv},
-        spark_rapids_jni::json_parse_options{
+        cudf_spark_jni::json_parse_options{
           .normalize_single_quotes  = static_cast<bool>(normalize_single_quotes),
           .allow_leading_zeros      = static_cast<bool>(allow_leading_zeros),
           .allow_nonnumeric_numbers = static_cast<bool>(allow_nonnumeric_numbers),
@@ -307,9 +307,9 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_JSONUtils_extractRawMap
     cudf::jni::auto_set_device(env);
     auto const input_cv = std::bit_cast<cudf::column_view const*>(j_input);
     return cudf::jni::ptr_as_jlong(
-      spark_rapids_jni::from_json_to_raw_map_array_values(
+      cudf_spark_jni::from_json_to_raw_map_array_values(
         cudf::strings_column_view{*input_cv},
-        spark_rapids_jni::json_parse_options{
+        cudf_spark_jni::json_parse_options{
           .normalize_single_quotes  = static_cast<bool>(normalize_single_quotes),
           .allow_leading_zeros      = static_cast<bool>(allow_leading_zeros),
           .allow_nonnumeric_numbers = static_cast<bool>(allow_nonnumeric_numbers),
@@ -363,18 +363,18 @@ Java_com_nvidia_spark_rapids_jni_JSONUtils_fromJSONToStructs(JNIEnv* env,
     CUDF_EXPECTS(col_names.size() == precisions.size(), "Invalid schema data: precisions.");
 
     return cudf::jni::ptr_as_jlong(
-      spark_rapids_jni::from_json_to_structs(cudf::strings_column_view{*input_cv},
-                                             col_names,
-                                             num_children,
-                                             types,
-                                             scales,
-                                             precisions,
-                                             normalize_single_quotes,
-                                             allow_leading_zeros,
-                                             allow_nonnumeric_numbers,
-                                             allow_unquoted_control,
-                                             is_us_locale,
-                                             decimal_digit_values)
+      cudf_spark_jni::from_json_to_structs(cudf::strings_column_view{*input_cv},
+                                           col_names,
+                                           num_children,
+                                           types,
+                                           scales,
+                                           precisions,
+                                           normalize_single_quotes,
+                                           allow_leading_zeros,
+                                           allow_nonnumeric_numbers,
+                                           allow_unquoted_control,
+                                           is_us_locale,
+                                           decimal_digit_values)
         .release());
   }
   JNI_CATCH(env, 0);
@@ -417,14 +417,14 @@ Java_com_nvidia_spark_rapids_jni_JSONUtils_convertFromStrings(JNIEnv* env,
     CUDF_EXPECTS(num_children.size() == precisions.size(), "Invalid schema data: precisions.");
 
     return cudf::jni::ptr_as_jlong(
-      spark_rapids_jni::convert_from_strings(cudf::strings_column_view{*input_cv},
-                                             num_children,
-                                             types,
-                                             scales,
-                                             precisions,
-                                             allow_nonnumeric_numbers,
-                                             is_us_locale,
-                                             decimal_digit_values)
+      cudf_spark_jni::convert_from_strings(cudf::strings_column_view{*input_cv},
+                                           num_children,
+                                           types,
+                                           scales,
+                                           precisions,
+                                           allow_nonnumeric_numbers,
+                                           is_us_locale,
+                                           decimal_digit_values)
         .release());
   }
   JNI_CATCH(env, 0);
@@ -440,7 +440,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_JSONUtils_removeQuotes(
     cudf::jni::auto_set_device(env);
     auto const input_cv = std::bit_cast<cudf::column_view const*>(j_input);
     return cudf::jni::ptr_as_jlong(
-      spark_rapids_jni::remove_quotes(cudf::strings_column_view{*input_cv}, nullify_if_not_quoted)
+      cudf_spark_jni::remove_quotes(cudf::strings_column_view{*input_cv}, nullify_if_not_quoted)
         .release());
   }
   JNI_CATCH(env, 0);

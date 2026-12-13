@@ -30,7 +30,7 @@
 #include <tuple>
 #include <vector>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace detail {
 
@@ -55,4 +55,4 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
 
 }  // namespace detail
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

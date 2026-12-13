@@ -42,7 +42,7 @@
 #include <memory>
 #include <utility>
 
-namespace spark_rapids_jni::date_parse {
+namespace cudf_spark_jni::date_parse {
 
 // Spark's older UTF8String.trimAll uses Character.isWhitespace; patched versions also
 // use Character.isISOControl. Both operate on signed bytes, so only ASCII bytes trim.
@@ -205,4 +205,4 @@ template <typename Parser>
   return result;
 }
 
-}  // namespace spark_rapids_jni::date_parse
+}  // namespace cudf_spark_jni::date_parse

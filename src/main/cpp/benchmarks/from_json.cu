@@ -71,7 +71,7 @@ std::vector<cudf::type_id> make_all_string_column_types(int num_keys)
 
 // Canonical lenient parse options shared verbatim by every raw-map benchmark, so the tokenizer
 // settings live in one place instead of being copy-pasted at each `state.exec` call site.
-constexpr spark_rapids_jni::json_parse_options benchmark_parse_options()
+constexpr cudf_spark_jni::json_parse_options benchmark_parse_options()
 {
   return {.normalize_single_quotes  = false,
           .allow_leading_zeros      = true,
@@ -805,7 +805,7 @@ void BM_from_json_to_raw_map(nvbench::state& state)
   state.set_cuda_stream(nvbench::make_cuda_stream_view(cudf::get_default_stream().get()));
   state.add_global_memory_reads<nvbench::int8_t>(input_char_bytes(json_strings->view()));
   state.exec(nvbench::exec_tag::sync, [&](nvbench::launch&) {
-    [[maybe_unused]] auto const output = spark_rapids_jni::from_json_to_raw_map(
+    [[maybe_unused]] auto const output = cudf_spark_jni::from_json_to_raw_map(
       cudf::strings_column_view{json_strings->view()}, benchmark_parse_options());
   });
 }
@@ -823,7 +823,7 @@ void BM_from_json_to_raw_map_value_width(nvbench::state& state)
   state.set_cuda_stream(nvbench::make_cuda_stream_view(cudf::get_default_stream().get()));
   state.add_global_memory_reads<nvbench::int8_t>(input_char_bytes(json_strings->view()));
   state.exec(nvbench::exec_tag::sync, [&](nvbench::launch&) {
-    [[maybe_unused]] auto const output = spark_rapids_jni::from_json_to_raw_map(
+    [[maybe_unused]] auto const output = cudf_spark_jni::from_json_to_raw_map(
       cudf::strings_column_view{json_strings->view()}, benchmark_parse_options());
   });
 }
@@ -841,7 +841,7 @@ void BM_from_json_to_raw_map_null_density(nvbench::state& state)
   state.set_cuda_stream(nvbench::make_cuda_stream_view(cudf::get_default_stream().get()));
   state.add_global_memory_reads<nvbench::int8_t>(input_char_bytes(json_strings->view()));
   state.exec(nvbench::exec_tag::sync, [&](nvbench::launch&) {
-    [[maybe_unused]] auto const output = spark_rapids_jni::from_json_to_raw_map(
+    [[maybe_unused]] auto const output = cudf_spark_jni::from_json_to_raw_map(
       cudf::strings_column_view{json_strings->view()}, benchmark_parse_options());
   });
 }
@@ -857,7 +857,7 @@ void BM_from_json_to_raw_map_micro_size(nvbench::state& state)
   state.set_cuda_stream(nvbench::make_cuda_stream_view(cudf::get_default_stream().get()));
   state.add_global_memory_reads<nvbench::int8_t>(input_char_bytes(json_strings->view()));
   state.exec(nvbench::exec_tag::sync, [&](nvbench::launch&) {
-    [[maybe_unused]] auto const output = spark_rapids_jni::from_json_to_raw_map(
+    [[maybe_unused]] auto const output = cudf_spark_jni::from_json_to_raw_map(
       cudf::strings_column_view{json_strings->view()}, benchmark_parse_options());
   });
 }
@@ -882,7 +882,7 @@ void BM_from_json_to_raw_map_row_shape(nvbench::state& state)
   state.set_cuda_stream(nvbench::make_cuda_stream_view(cudf::get_default_stream().get()));
   state.add_global_memory_reads<nvbench::int8_t>(input_char_bytes(json_strings->view()));
   state.exec(nvbench::exec_tag::sync, [&](nvbench::launch&) {
-    [[maybe_unused]] auto const output = spark_rapids_jni::from_json_to_raw_map(
+    [[maybe_unused]] auto const output = cudf_spark_jni::from_json_to_raw_map(
       cudf::strings_column_view{json_strings->view()}, benchmark_parse_options());
   });
 }
@@ -900,7 +900,7 @@ void BM_from_json_to_raw_map_key_name_len(nvbench::state& state)
   state.set_cuda_stream(nvbench::make_cuda_stream_view(cudf::get_default_stream().get()));
   state.add_global_memory_reads<nvbench::int8_t>(input_char_bytes(json_strings->view()));
   state.exec(nvbench::exec_tag::sync, [&](nvbench::launch&) {
-    [[maybe_unused]] auto const output = spark_rapids_jni::from_json_to_raw_map(
+    [[maybe_unused]] auto const output = cudf_spark_jni::from_json_to_raw_map(
       cudf::strings_column_view{json_strings->view()}, benchmark_parse_options());
   });
 }
@@ -924,7 +924,7 @@ void BM_from_json_to_raw_map_array_values(nvbench::state& state)
   state.set_cuda_stream(nvbench::make_cuda_stream_view(cudf::get_default_stream().get()));
   state.add_global_memory_reads<nvbench::int8_t>(input_char_bytes(json_strings->view()));
   state.exec(nvbench::exec_tag::sync, [&](nvbench::launch&) {
-    [[maybe_unused]] auto const output = spark_rapids_jni::from_json_to_raw_map_array_values(
+    [[maybe_unused]] auto const output = cudf_spark_jni::from_json_to_raw_map_array_values(
       cudf::strings_column_view{json_strings->view()}, benchmark_parse_options());
   });
 }
@@ -948,7 +948,7 @@ void BM_from_json_to_raw_map_array_values_null_density(nvbench::state& state)
   state.set_cuda_stream(nvbench::make_cuda_stream_view(cudf::get_default_stream().get()));
   state.add_global_memory_reads<nvbench::int8_t>(input_char_bytes(json_strings->view()));
   state.exec(nvbench::exec_tag::sync, [&](nvbench::launch&) {
-    [[maybe_unused]] auto const output = spark_rapids_jni::from_json_to_raw_map_array_values(
+    [[maybe_unused]] auto const output = cudf_spark_jni::from_json_to_raw_map_array_values(
       cudf::strings_column_view{json_strings->view()}, benchmark_parse_options());
   });
 }
@@ -965,7 +965,7 @@ void BM_from_json_to_raw_map_array_values_keys_per_row(nvbench::state& state)
   state.set_cuda_stream(nvbench::make_cuda_stream_view(cudf::get_default_stream().get()));
   state.add_global_memory_reads<nvbench::int8_t>(input_char_bytes(json_strings->view()));
   state.exec(nvbench::exec_tag::sync, [&](nvbench::launch&) {
-    [[maybe_unused]] auto const output = spark_rapids_jni::from_json_to_raw_map_array_values(
+    [[maybe_unused]] auto const output = cudf_spark_jni::from_json_to_raw_map_array_values(
       cudf::strings_column_view{json_strings->view()}, benchmark_parse_options());
   });
 }
@@ -986,7 +986,7 @@ void BM_from_json_to_raw_map_array_values_key_name_len(nvbench::state& state)
   state.set_cuda_stream(nvbench::make_cuda_stream_view(cudf::get_default_stream().get()));
   state.add_global_memory_reads<nvbench::int8_t>(input_char_bytes(json_strings->view()));
   state.exec(nvbench::exec_tag::sync, [&](nvbench::launch&) {
-    [[maybe_unused]] auto const output = spark_rapids_jni::from_json_to_raw_map_array_values(
+    [[maybe_unused]] auto const output = cudf_spark_jni::from_json_to_raw_map_array_values(
       cudf::strings_column_view{json_strings->view()}, benchmark_parse_options());
   });
 }
@@ -1010,7 +1010,7 @@ void BM_from_json_to_raw_map_array_values_type_mismatch(nvbench::state& state)
   state.set_cuda_stream(nvbench::make_cuda_stream_view(cudf::get_default_stream().get()));
   state.add_global_memory_reads<nvbench::int8_t>(input_char_bytes(json_strings->view()));
   state.exec(nvbench::exec_tag::sync, [&](nvbench::launch&) {
-    [[maybe_unused]] auto const output = spark_rapids_jni::from_json_to_raw_map_array_values(
+    [[maybe_unused]] auto const output = cudf_spark_jni::from_json_to_raw_map_array_values(
       cudf::strings_column_view{json_strings->view()}, benchmark_parse_options());
   });
 }
@@ -1050,7 +1050,7 @@ void BM_from_json_to_raw_map_number_types(nvbench::state& state)
   state.set_cuda_stream(nvbench::make_cuda_stream_view(cudf::get_default_stream().get()));
   state.add_global_memory_reads<nvbench::int8_t>(input_char_bytes(json_strings->view()));
   state.exec(nvbench::exec_tag::sync, [&](nvbench::launch&) {
-    [[maybe_unused]] auto const output = spark_rapids_jni::from_json_to_raw_map(
+    [[maybe_unused]] auto const output = cudf_spark_jni::from_json_to_raw_map(
       cudf::strings_column_view{json_strings->view()}, benchmark_parse_options());
   });
 }
@@ -1072,7 +1072,7 @@ void BM_from_json_to_raw_map_number_types_reject_density(nvbench::state& state)
   state.set_cuda_stream(nvbench::make_cuda_stream_view(cudf::get_default_stream().get()));
   state.add_global_memory_reads<nvbench::int8_t>(input_char_bytes(json_strings->view()));
   state.exec(nvbench::exec_tag::sync, [&](nvbench::launch&) {
-    [[maybe_unused]] auto const output = spark_rapids_jni::from_json_to_raw_map(
+    [[maybe_unused]] auto const output = cudf_spark_jni::from_json_to_raw_map(
       cudf::strings_column_view{json_strings->view()}, benchmark_parse_options());
   });
 }
@@ -1101,7 +1101,7 @@ void BM_from_json_to_raw_map_nested_values(nvbench::state& state)
   state.set_cuda_stream(nvbench::make_cuda_stream_view(cudf::get_default_stream().get()));
   state.add_global_memory_reads<nvbench::int8_t>(input_char_bytes(json_strings->view()));
   state.exec(nvbench::exec_tag::sync, [&](nvbench::launch&) {
-    [[maybe_unused]] auto const output = spark_rapids_jni::from_json_to_raw_map(
+    [[maybe_unused]] auto const output = cudf_spark_jni::from_json_to_raw_map(
       cudf::strings_column_view{json_strings->view()}, benchmark_parse_options());
   });
 }
@@ -1120,7 +1120,7 @@ void BM_from_json_to_raw_map_nested_values_keys_per_row(nvbench::state& state)
   state.set_cuda_stream(nvbench::make_cuda_stream_view(cudf::get_default_stream().get()));
   state.add_global_memory_reads<nvbench::int8_t>(input_char_bytes(json_strings->view()));
   state.exec(nvbench::exec_tag::sync, [&](nvbench::launch&) {
-    [[maybe_unused]] auto const output = spark_rapids_jni::from_json_to_raw_map(
+    [[maybe_unused]] auto const output = cudf_spark_jni::from_json_to_raw_map(
       cudf::strings_column_view{json_strings->view()}, benchmark_parse_options());
   });
 }

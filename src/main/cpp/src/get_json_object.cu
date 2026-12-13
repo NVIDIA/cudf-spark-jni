@@ -68,7 +68,7 @@
 #include <string_view>
 #include <type_traits>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 inline constexpr std::size_t warp_size = 32;
 
@@ -2390,7 +2390,7 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
     retry_routes.deep |= code == 2;
     auto* const view = workspace.pairs.data() + i * rows;
     // Rows that did not overflow may have discarded writes up to their original slot size.
-    auto const sizes = spark_rapids_jni::util::make_counting_transform_iterator(
+    auto const sizes = cudf_spark_jni::util::make_counting_transform_iterator(
       cudf::size_type{0},
       cuda::proclaim_return_type<cudf::size_type>([view, offsets] __device__(cudf::size_type row) {
         return cuda::std::max(view[row].second,
@@ -2678,4 +2678,4 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object_multiple_paths(
   return detail::get_json_object(
     input, json_paths, memory_budget_bytes, parallel_override, true, stream, mr);
 }
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

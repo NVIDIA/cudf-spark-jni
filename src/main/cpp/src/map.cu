@@ -26,7 +26,7 @@
 
 #include <cuda/stream>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 std::unique_ptr<cudf::column> sort_map_column(cudf::column_view const& input,
                                               cudf::order sort_order,
@@ -64,4 +64,4 @@ std::unique_ptr<cudf::column> sort_map_column(cudf::column_view const& input,
                                  cudf::copy_bitmask(input, stream, mr));
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

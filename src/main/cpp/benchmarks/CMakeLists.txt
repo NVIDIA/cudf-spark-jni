@@ -14,20 +14,20 @@
 # limitations under the License.
 #=============================================================================
 
-add_library(spark_rapids_jni_datagen STATIC common/generate_input.cu)
-target_compile_features(spark_rapids_jni_datagen PUBLIC cxx_std_20 cuda_std_20)
+add_library(cudf_spark_jni_datagen STATIC common/generate_input.cu)
+target_compile_features(cudf_spark_jni_datagen PUBLIC cxx_std_20 cuda_std_20)
 
 target_compile_options(
-  spark_rapids_jni_datagen PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:${CUDF_CXX_FLAGS}>"
+  cudf_spark_jni_datagen PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:${CUDF_CXX_FLAGS}>"
                       "$<$<COMPILE_LANGUAGE:CUDA>:${CUDF_CUDA_FLAGS}>"
 )
 
 target_link_libraries(
-  spark_rapids_jni_datagen PUBLIC cudf::cudf nvtx3::nvtx3-cpp
+  cudf_spark_jni_datagen PUBLIC cudf::cudf nvtx3::nvtx3-cpp
 )
 
 target_include_directories(
-  spark_rapids_jni_datagen
+  cudf_spark_jni_datagen
   PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>" "$<BUILD_INTERFACE:${CUDF_DIR}/cpp>"
          "$<BUILD_INTERFACE:${CUDF_DIR}/cpp/include>"
 )
@@ -44,8 +44,8 @@ function(ConfigureBench CMAKE_BENCH_NAME)
     target_include_directories(${CMAKE_BENCH_NAME}
             PRIVATE "$<BUILD_INTERFACE:${CUDF_DIR}/cpp>"
                     "$<BUILD_INTERFACE:${CUDF_DIR}/cpp/include>"
-                    "$<BUILD_INTERFACE:${SPARK_RAPIDS_JNI_SOURCE_DIR}>"
-                    "$<BUILD_INTERFACE:${SPARK_RAPIDS_JNI_SOURCE_DIR}/src>")
+                    "$<BUILD_INTERFACE:${CUDF_SPARK_JNI_SOURCE_DIR}>"
+                    "$<BUILD_INTERFACE:${CUDF_SPARK_JNI_SOURCE_DIR}/src>")
     set_target_properties(${CMAKE_BENCH_NAME}
         PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/benchmarks>"
                    INSTALL_RPATH "\$ORIGIN/../../../lib"
@@ -55,8 +55,8 @@ function(ConfigureBench CMAKE_BENCH_NAME)
                    CUDA_STANDARD 20
                    CUDA_STANDARD_REQUIRED ON
         )
-    target_link_libraries(${CMAKE_BENCH_NAME} nvbench::main spark_rapids_jni_datagen ${CUDF_BENCHMARK_COMMON}
-                                              cudf::cudf spark_rapids_jni Threads::Threads cudf::cudftestutil)
+    target_link_libraries(${CMAKE_BENCH_NAME} nvbench::main cudf_spark_jni_datagen ${CUDF_BENCHMARK_COMMON}
+                                              cudf::cudf cudf_spark_jni Threads::Threads cudf::cudftestutil)
     install(
         TARGETS ${CMAKE_BENCH_NAME}
         COMPONENT testing

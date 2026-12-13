@@ -34,7 +34,7 @@
 #include <numeric>
 #include <stdexcept>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 std::unique_ptr<cudf::column> generate_range_sequence(std::span<int64_t const> starts,
                                                       std::span<cudf::size_type const> sizes,
@@ -92,4 +92,4 @@ std::unique_ptr<cudf::column> generate_range_sequence(std::span<int64_t const> s
   return output;
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

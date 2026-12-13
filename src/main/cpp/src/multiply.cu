@@ -34,7 +34,7 @@
 #include <thrust/for_each.h>
 #include <thrust/iterator/counting_iterator.h>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 
@@ -339,7 +339,7 @@ std::unique_ptr<cudf::column> multiply(cudf::column_view const& left_cv,
   // check for overflow if ANSI mode is enabled
   if (is_ansi_mode) {
     // throw an error if any row has an overflow if ANSI mode is enabled
-    spark_rapids_jni::throw_row_error_if_any(left_cv, right_cv, result->view(), stream);
+    cudf_spark_jni::throw_row_error_if_any(left_cv, right_cv, result->view(), stream);
   }
   return result;
 }
@@ -363,7 +363,7 @@ std::unique_ptr<cudf::column> multiply(cudf::column_view const& left_cv,
   // check for overflow if ANSI mode is enabled
   if (is_ansi_mode) {
     // throw an error if any row has an overflow if ANSI mode is enabled
-    spark_rapids_jni::throw_row_error_if_any(left_cv, right_scalar, result->view(), stream);
+    cudf_spark_jni::throw_row_error_if_any(left_cv, right_scalar, result->view(), stream);
   }
   return result;
 }
@@ -391,9 +391,9 @@ std::unique_ptr<cudf::column> multiply(cudf::scalar const& left_scalar,
   // check for overflow if ANSI mode is enabled
   if (is_ansi_mode) {
     // throw an error if any row has an overflow if ANSI mode is enabled
-    spark_rapids_jni::throw_row_error_if_any(left_scalar, right_cv, result->view(), stream);
+    cudf_spark_jni::throw_row_error_if_any(left_scalar, right_cv, result->view(), stream);
   }
   return result;
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

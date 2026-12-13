@@ -20,7 +20,7 @@
 
 #include <cuda/stream>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 /**
  * Sort entries for each map in map column according to the keys of each map.
@@ -42,4 +42,4 @@ std::unique_ptr<cudf::column> sort_map_column(
   cuda::stream_ref stream           = cudf::get_default_stream(),
   rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

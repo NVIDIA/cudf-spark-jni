@@ -26,7 +26,7 @@
 
 // Callers of get_or_generate_input share one process-wide cache; each key is generated once.
 // Benchmark invocations are serial, so the map needs no locking.
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 namespace bench {
 
 using input_cache_key = std::tuple<std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t>;
@@ -93,4 +93,4 @@ cudf::column_view get_or_generate_input(input_cache_key key, Generate&& generate
 }
 
 }  // namespace bench
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

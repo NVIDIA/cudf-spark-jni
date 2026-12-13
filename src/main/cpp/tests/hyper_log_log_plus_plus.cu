@@ -106,7 +106,7 @@ std::unique_ptr<cudf::column> make_struct_column_from_scalars(
   auto d_col_ptrs = cudf::detail::make_device_uvector(col_ptrs, stream, mr);
 
   // create output columns
-  auto const results_iter = spark_rapids_jni::util::make_counting_transform_iterator(0, [&](int i) {
+  auto const results_iter = cudf_spark_jni::util::make_counting_transform_iterator(0, [&](int i) {
     return cudf::make_numeric_column(cudf::data_type{cudf::type_id::INT64},
                                      scalars.size(),  // num_rows
                                      cudf::mask_state::UNALLOCATED,
@@ -168,7 +168,7 @@ TEST_F(HyperLogLogPlusPlusUDFTest, Reduction)
   constexpr int num_longs_in_sketch = 512 / 10 + 1;
   auto const reduce_agg =
     cudf::make_host_udf_aggregation<cudf::reduce_aggregation>(std::unique_ptr<cudf::host_udf_base>(
-      spark_rapids_jni::create_hllpp_reduction_host_udf(precision)));
+      cudf_spark_jni::create_hllpp_reduction_host_udf(precision)));
   std::vector<std::unique_ptr<cudf::scalar>> reduced_scalars;
   for (size_t i = 0; i < 64; i++) {
     if (i % 2 == 0) {
@@ -189,7 +189,7 @@ TEST_F(HyperLogLogPlusPlusUDFTest, Reduction)
     make_struct_column_from_scalars(reduced_scalars, num_longs_in_sketch, stream, mr);
   auto const merge_agg =
     cudf::make_host_udf_aggregation<cudf::reduce_aggregation>(std::unique_ptr<cudf::host_udf_base>(
-      spark_rapids_jni::create_hllpp_reduction_merge_host_udf(precision)));
+      cudf_spark_jni::create_hllpp_reduction_merge_host_udf(precision)));
 
   auto reduce_merged =
     cudf::reduce(*input_for_merge, *merge_agg, cudf::data_type{cudf::type_id::STRUCT}, stream, mr);
@@ -199,7 +199,7 @@ TEST_F(HyperLogLogPlusPlusUDFTest, Reduction)
   auto const input_for_estimate =
     make_struct_column_from_scalar(reduce_merged, num_longs_in_sketch, stream, mr);
   auto const result =
-    spark_rapids_jni::estimate_from_hll_sketches(*input_for_estimate, precision, stream, mr);
+    cudf_spark_jni::estimate_from_hll_sketches(*input_for_estimate, precision, stream, mr);
 
   // 5. check count distinct value
   auto const expected = int64_col{10};
@@ -220,15 +220,12 @@ TEST_F(HyperLogLogPlusPlusUDFTest, Groupby)
   auto const vals3 = doubles_col{7.0, 7.0, 7.0, 8.0, 8.0, 8.0, 9.0, 9.0, 9.0};
 
   // 2. Execute groupby
-  auto agg1 =
-    cudf::make_host_udf_aggregation<cudf::groupby_aggregation>(std::unique_ptr<cudf::host_udf_base>(
-      spark_rapids_jni::create_hllpp_groupby_host_udf(precision)));
-  auto agg2 =
-    cudf::make_host_udf_aggregation<cudf::groupby_aggregation>(std::unique_ptr<cudf::host_udf_base>(
-      spark_rapids_jni::create_hllpp_groupby_host_udf(precision)));
-  auto agg3 =
-    cudf::make_host_udf_aggregation<cudf::groupby_aggregation>(std::unique_ptr<cudf::host_udf_base>(
-      spark_rapids_jni::create_hllpp_groupby_host_udf(precision)));
+  auto agg1 = cudf::make_host_udf_aggregation<cudf::groupby_aggregation>(
+    std::unique_ptr<cudf::host_udf_base>(cudf_spark_jni::create_hllpp_groupby_host_udf(precision)));
+  auto agg2 = cudf::make_host_udf_aggregation<cudf::groupby_aggregation>(
+    std::unique_ptr<cudf::host_udf_base>(cudf_spark_jni::create_hllpp_groupby_host_udf(precision)));
+  auto agg3 = cudf::make_host_udf_aggregation<cudf::groupby_aggregation>(
+    std::unique_ptr<cudf::host_udf_base>(cudf_spark_jni::create_hllpp_groupby_host_udf(precision)));
   std::vector<cudf::groupby::aggregation_request> agg_requests;
   agg_requests.emplace_back();
   agg_requests[0].values = vals1;
@@ -258,7 +255,7 @@ TEST_F(HyperLogLogPlusPlusUDFTest, Groupby)
     mr);
   auto merge_agg =
     cudf::make_host_udf_aggregation<cudf::groupby_aggregation>(std::unique_ptr<cudf::host_udf_base>(
-      spark_rapids_jni::create_hllpp_groupby_merge_host_udf(precision)));
+      cudf_spark_jni::create_hllpp_groupby_merge_host_udf(precision)));
   std::vector<cudf::groupby::aggregation_request> merge_requests;
   merge_requests.emplace_back();
   merge_requests[0].values = sketches->view();
@@ -269,7 +266,7 @@ TEST_F(HyperLogLogPlusPlusUDFTest, Groupby)
   auto const& merged     = grp_result2.second[0].results[0];
 
   // 4. Estimate
-  auto const result = spark_rapids_jni::estimate_from_hll_sketches(*merged, precision, stream, mr);
+  auto const result = cudf_spark_jni::estimate_from_hll_sketches(*merged, precision, stream, mr);
 
   // 5. Check result
   // each key in (1, 2, 3) has 9 distinct values: (1.0, 2.0, ..., 9.0)

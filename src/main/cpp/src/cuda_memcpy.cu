@@ -22,7 +22,7 @@
 #include <ranges>
 #include <vector>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 
@@ -124,4 +124,4 @@ cudaError_t memcpy_async(void* dst, void const* src, size_t count, cuda::stream_
   return memcpy_batch_async(&dst, &src, &count, 1, stream);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

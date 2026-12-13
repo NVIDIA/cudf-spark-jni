@@ -54,7 +54,7 @@ void assert_sequence(std::vector<int64_t> const& starts,
   rmm::mr::limiting_resource_adaptor output_mr{
     rmm::mr::cuda_async_memory_resource{},
     rmm::align_up(expected.size() * sizeof(int64_t), rmm::CUDA_ALLOCATION_ALIGNMENT)};
-  auto const output = spark_rapids_jni::generate_range_sequence(starts, sizes, stream, output_mr);
+  auto const output = cudf_spark_jni::generate_range_sequence(starts, sizes, stream, output_mr);
   EXPECT_EQ(output->type(), cudf::data_type{cudf::type_id::INT64});
   EXPECT_EQ(
     expected,
@@ -90,7 +90,7 @@ TEST_F(RangeSequenceTests, InvalidRanges)
 {
   auto generate = [](std::vector<int64_t> const& starts,
                      std::vector<cudf::size_type> const& sizes) {
-    static_cast<void>(spark_rapids_jni::generate_range_sequence(starts, sizes));
+    static_cast<void>(cudf_spark_jni::generate_range_sequence(starts, sizes));
   };
   auto constexpr max_rows = std::numeric_limits<cudf::size_type>::max();
   EXPECT_THROW(generate({0}, {}), std::invalid_argument);
@@ -116,7 +116,7 @@ TEST_F(RangeSequenceTests, MetadataAllocationFailures)
       successful_allocations * rmm::CUDA_ALLOCATION_ALIGNMENT};
     {
       cudf::test::scoped_current_device_resource current_scope{temporary_mr};
-      EXPECT_THROW(spark_rapids_jni::generate_range_sequence(starts, sizes, stream, output_mr),
+      EXPECT_THROW(cudf_spark_jni::generate_range_sequence(starts, sizes, stream, output_mr),
                    rmm::out_of_memory);
       stream.synchronize();
     }
