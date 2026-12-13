@@ -89,7 +89,7 @@ __global__ void filter_join_indices_kernel(
 }
 
 template <bool has_nulls>
-std::pair<rmm::device_uvector<cudf::size_type>, rmm::device_uvector<cudf::size_type>>
+std::pair<cuda::device_buffer<cudf::size_type>, cuda::device_buffer<cudf::size_type>>
 filter_by_conditional_impl(cudf::device_span<cudf::size_type const> left_indices,
                            cudf::device_span<cudf::size_type const> right_indices,
                            cudf::table_device_view const& left_table,
@@ -101,8 +101,8 @@ filter_by_conditional_impl(cudf::device_span<cudf::size_type const> left_indices
 {
   auto const num_pairs = left_indices.size();
   if (num_pairs == 0) {
-    return {rmm::device_uvector<cudf::size_type>(0, stream, mr),
-            rmm::device_uvector<cudf::size_type>(0, stream, mr)};
+    return {cuda::device_buffer<cudf::size_type>(stream, mr, 0, cuda::no_init),
+            cuda::device_buffer<cudf::size_type>(stream, mr, 0, cuda::no_init)};
   }
 
   // Create a boolean mask for indices to keep
@@ -153,9 +153,11 @@ filter_by_conditional_impl(cudf::device_span<cudf::size_type const> left_indices
                   keep_mask.end(),
                   true);
 
-  // Allocate output vectors
-  auto out_left_indices  = rmm::device_uvector<cudf::size_type>(num_matches, stream, mr);
-  auto out_right_indices = rmm::device_uvector<cudf::size_type>(num_matches, stream, mr);
+  // Allocate output buffers
+  auto out_left_indices =
+    cuda::device_buffer<cudf::size_type>(stream, mr, num_matches, cuda::no_init);
+  auto out_right_indices =
+    cuda::device_buffer<cudf::size_type>(stream, mr, num_matches, cuda::no_init);
 
   // Copy indices where condition is true
   auto input_iter  = thrust::make_zip_iterator(left_indices.begin(), right_indices.begin());
@@ -177,7 +179,7 @@ filter_by_conditional_impl(cudf::device_span<cudf::size_type const> left_indices
 // BASIC EQUALITY JOINS (Sort-Merge and Hash)
 // =============================================================================
 
-std::pair<rmm::device_uvector<cudf::size_type>, rmm::device_uvector<cudf::size_type>>
+std::pair<cuda::device_buffer<cudf::size_type>, cuda::device_buffer<cudf::size_type>>
 sort_merge_inner_join(cudf::table_view const& left_keys,
                       cudf::table_view const& right_keys,
                       cudf::sorted is_right_sorted,
@@ -193,8 +195,8 @@ sort_merge_inner_join(cudf::table_view const& left_keys,
 
   // Handle empty table cases
   if (left_keys.num_rows() == 0 || right_keys.num_rows() == 0) {
-    return {rmm::device_uvector<cudf::size_type>(0, stream, mr),
-            rmm::device_uvector<cudf::size_type>(0, stream, mr)};
+    return {cuda::device_buffer<cudf::size_type>(stream, mr, 0, cuda::no_init),
+            cuda::device_buffer<cudf::size_type>(stream, mr, 0, cuda::no_init)};
   }
 
   // Perform sort-merge inner join
@@ -203,7 +205,7 @@ sort_merge_inner_join(cudf::table_view const& left_keys,
   return {std::move(*left_result), std::move(*right_result)};
 }
 
-std::pair<rmm::device_uvector<cudf::size_type>, rmm::device_uvector<cudf::size_type>>
+std::pair<cuda::device_buffer<cudf::size_type>, cuda::device_buffer<cudf::size_type>>
 hash_inner_join(cudf::table_view const& left_keys,
                 cudf::table_view const& right_keys,
                 cudf::null_equality compare_nulls,
@@ -218,8 +220,8 @@ hash_inner_join(cudf::table_view const& left_keys,
 
   // Handle empty table cases
   if (left_keys.num_rows() == 0 || right_keys.num_rows() == 0) {
-    return {rmm::device_uvector<cudf::size_type>(0, stream, mr),
-            rmm::device_uvector<cudf::size_type>(0, stream, mr)};
+    return {cuda::device_buffer<cudf::size_type>(stream, mr, 0, cuda::no_init),
+            cuda::device_buffer<cudf::size_type>(stream, mr, 0, cuda::no_init)};
   }
 
   // Build hash join on right table, probe with left table
@@ -233,7 +235,7 @@ hash_inner_join(cudf::table_view const& left_keys,
 // AST FILTERING
 // =============================================================================
 
-std::pair<rmm::device_uvector<cudf::size_type>, rmm::device_uvector<cudf::size_type>>
+std::pair<cuda::device_buffer<cudf::size_type>, cuda::device_buffer<cudf::size_type>>
 filter_gather_maps_by_ast(cudf::device_span<cudf::size_type const> left_indices,
                           cudf::device_span<cudf::size_type const> right_indices,
                           cudf::table_view const& left_table,
@@ -248,8 +250,8 @@ filter_gather_maps_by_ast(cudf::device_span<cudf::size_type const> left_indices,
                "Left and right gather maps must have the same size");
 
   if (left_indices.size() == 0) {
-    return {rmm::device_uvector<cudf::size_type>(0, stream, mr),
-            rmm::device_uvector<cudf::size_type>(0, stream, mr)};
+    return {cuda::device_buffer<cudf::size_type>(stream, mr, 0, cuda::no_init),
+            cuda::device_buffer<cudf::size_type>(stream, mr, 0, cuda::no_init)};
   }
 
   // Check for nulls in tables
@@ -340,8 +342,8 @@ void populate_outer_result(cudf::size_type table_size,
                            rmm::device_uvector<bool> const& has_match,
                            cudf::size_type num_unmatched,
                            cudf::size_type unmatched_offset,
-                           rmm::device_uvector<cudf::size_type>& out_indices,
-                           rmm::device_uvector<cudf::size_type>& out_other_indices,
+                           cuda::device_buffer<cudf::size_type>& out_indices,
+                           cuda::device_buffer<cudf::size_type>& out_other_indices,
                            cuda::stream_ref stream)
 {
   // Copy unmatched rows
@@ -363,7 +365,7 @@ void populate_outer_result(cudf::size_type table_size,
 
 }  // anonymous namespace
 
-std::pair<rmm::device_uvector<cudf::size_type>, rmm::device_uvector<cudf::size_type>>
+std::pair<cuda::device_buffer<cudf::size_type>, cuda::device_buffer<cudf::size_type>>
 make_left_outer(cudf::device_span<cudf::size_type const> left_indices,
                 cudf::device_span<cudf::size_type const> right_indices,
                 cudf::size_type left_table_size,
@@ -382,9 +384,11 @@ make_left_outer(cudf::device_span<cudf::size_type const> left_indices,
     compute_side_match_info(left_indices, left_table_size, stream);
 
   // Allocate output with space for both matched and unmatched
-  auto const total_size  = left_indices.size() + num_left_unmatched;
-  auto out_left_indices  = rmm::device_uvector<cudf::size_type>(total_size, stream, mr);
-  auto out_right_indices = rmm::device_uvector<cudf::size_type>(total_size, stream, mr);
+  auto const total_size = left_indices.size() + num_left_unmatched;
+  auto out_left_indices =
+    cuda::device_buffer<cudf::size_type>(stream, mr, total_size, cuda::no_init);
+  auto out_right_indices =
+    cuda::device_buffer<cudf::size_type>(stream, mr, total_size, cuda::no_init);
 
   // Copy matched pairs
   thrust::copy(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
@@ -408,7 +412,7 @@ make_left_outer(cudf::device_span<cudf::size_type const> left_indices,
   return {std::move(out_left_indices), std::move(out_right_indices)};
 }
 
-std::pair<rmm::device_uvector<cudf::size_type>, rmm::device_uvector<cudf::size_type>>
+std::pair<cuda::device_buffer<cudf::size_type>, cuda::device_buffer<cudf::size_type>>
 make_full_outer(cudf::device_span<cudf::size_type const> left_indices,
                 cudf::device_span<cudf::size_type const> right_indices,
                 cudf::size_type left_table_size,
@@ -429,9 +433,11 @@ make_full_outer(cudf::device_span<cudf::size_type const> left_indices,
     compute_side_match_info(right_indices, right_table_size, stream);
 
   // Allocate output with space for matched and all unmatched
-  auto const total_size  = left_indices.size() + num_left_unmatched + num_right_unmatched;
-  auto out_left_indices  = rmm::device_uvector<cudf::size_type>(total_size, stream, mr);
-  auto out_right_indices = rmm::device_uvector<cudf::size_type>(total_size, stream, mr);
+  auto const total_size = left_indices.size() + num_left_unmatched + num_right_unmatched;
+  auto out_left_indices =
+    cuda::device_buffer<cudf::size_type>(stream, mr, total_size, cuda::no_init);
+  auto out_right_indices =
+    cuda::device_buffer<cudf::size_type>(stream, mr, total_size, cuda::no_init);
 
   // Copy matched pairs
   thrust::copy(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
@@ -472,7 +478,7 @@ make_full_outer(cudf::device_span<cudf::size_type const> left_indices,
 // MAKE SEMI/ANTI JOINS
 // =============================================================================
 
-rmm::device_uvector<cudf::size_type> make_semi(
+cuda::device_buffer<cudf::size_type> make_semi(
   cudf::device_span<cudf::size_type const> left_indices,
   cudf::size_type left_table_size,
   cuda::stream_ref stream,
@@ -505,7 +511,7 @@ rmm::device_uvector<cudf::size_type> make_semi(
                   left_has_match.end(),
                   true);
 
-  auto result = rmm::device_uvector<cudf::size_type>(num_matched, stream, mr);
+  auto result = cuda::device_buffer<cudf::size_type>(stream, mr, num_matched, cuda::no_init);
   thrust::copy_if(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
                   thrust::counting_iterator<cudf::size_type>(0),
                   thrust::counting_iterator<cudf::size_type>(left_table_size),
@@ -516,7 +522,7 @@ rmm::device_uvector<cudf::size_type> make_semi(
   return result;
 }
 
-rmm::device_uvector<cudf::size_type> make_anti(
+cuda::device_buffer<cudf::size_type> make_anti(
   cudf::device_span<cudf::size_type const> left_indices,
   cudf::size_type left_table_size,
   cuda::stream_ref stream,
@@ -549,7 +555,7 @@ rmm::device_uvector<cudf::size_type> make_anti(
                   left_has_match.end(),
                   false);
 
-  auto result = rmm::device_uvector<cudf::size_type>(num_unmatched, stream, mr);
+  auto result = cuda::device_buffer<cudf::size_type>(stream, mr, num_unmatched, cuda::no_init);
   thrust::copy_if(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
                   thrust::counting_iterator<cudf::size_type>(0),
                   thrust::counting_iterator<cudf::size_type>(left_table_size),
