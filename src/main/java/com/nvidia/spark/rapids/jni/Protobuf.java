@@ -66,7 +66,8 @@ public class Protobuf {
   public static final int WT_32BIT  = 5;
 
   /**
-   * Decode protobuf messages into a STRUCT column.
+   * Decode protobuf messages into a STRUCT column, repairing invalid UTF-8 sequences in STRING
+   * fields to U+FFFD.
    *
    * @param binaryInput column of type LIST&lt;INT8/UINT8&gt; where each row is one protobuf message.
    * @param schema descriptor containing flattened schema arrays (field numbers, types, defaults, etc.)
@@ -78,6 +79,27 @@ public class Protobuf {
   public static ColumnVector decodeToStruct(ColumnView binaryInput,
                                             ProtobufSchemaDescriptor schema,
                                             boolean failOnErrors) {
+    return decodeToStruct(binaryInput, schema, failOnErrors, true);
+  }
+
+  /**
+   * Decode protobuf messages into a STRUCT column.
+   *
+   * @param binaryInput column of type LIST&lt;INT8/UINT8&gt; where each row is one protobuf message.
+   * @param schema descriptor containing flattened schema arrays (field numbers, types, defaults, etc.)
+   * @param failOnErrors if true, throw an exception on malformed protobuf messages. If false,
+   *                     malformed top-level messages produce null STRUCT rows.
+   * @param repairInvalidUtf8 if true, replace invalid UTF-8 byte sequences in STRING fields with
+   *                          U+FFFD (matching Java Protobuf semantics). If false, preserve raw
+   *                          bytes verbatim in STRING columns (for legacy non-UTF-8 payloads such
+   *                          as GBK decoded downstream).
+   * @return a cudf STRUCT column with nested structure. Fields that the schema marks hidden
+   *         ({@code isOutput == false}) are validated but returned as all-null columns.
+   */
+  public static ColumnVector decodeToStruct(ColumnView binaryInput,
+                                            ProtobufSchemaDescriptor schema,
+                                            boolean failOnErrors,
+                                            boolean repairInvalidUtf8) {
     if (binaryInput == null) {
       throw new IllegalArgumentException("binaryInput must not be null");
     }
@@ -90,7 +112,8 @@ public class Protobuf {
         schema.isRepeated, schema.isRequired, schema.hasDefaultValue,
         schema.isOutput,
         schema.defaultInts, schema.defaultFloats, schema.defaultBools,
-        schema.defaultStrings, schema.enumValidValues, schema.enumNames, failOnErrors);
+        schema.defaultStrings, schema.enumValidValues, schema.enumNames,
+        failOnErrors, repairInvalidUtf8);
     return new ColumnVector(handle);
   }
 
@@ -111,5 +134,6 @@ public class Protobuf {
                                             byte[][] defaultStrings,
                                             int[][] enumValidValues,
                                             byte[][][] enumNames,
-                                            boolean failOnErrors);
+                                            boolean failOnErrors,
+                                            boolean repairInvalidUtf8);
 }

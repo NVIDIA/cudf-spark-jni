@@ -73,12 +73,14 @@ struct protobuf_decode_context {
                           std::vector<cudf::detail::host_vector<int32_t>> enum_valid_values,
                           std::vector<std::vector<cudf::detail::host_vector<uint8_t>>> enum_names,
                           bool fail_on_errors,
-                          std::vector<bool> output_fields = {});
+                          std::vector<bool> output_fields = {},
+                          bool repair_invalid_utf8        = true);
 
   protobuf_decode_context(std::vector<nested_field_descriptor> schema,
                           bool fail_on_errors,
                           cuda::stream_ref stream,
-                          std::vector<bool> output_fields = {});
+                          std::vector<bool> output_fields = {},
+                          bool repair_invalid_utf8        = true);
 
   protobuf_decode_context(protobuf_decode_context const&)            = delete;
   protobuf_decode_context& operator=(protobuf_decode_context const&) = delete;
@@ -97,6 +99,9 @@ struct protobuf_decode_context {
   // returned as an all-null column, so the result keeps the full schema. A hidden field's
   // descendants must be hidden too. An empty vector hides no field.
   std::vector<bool> output_fields;
+  // When true (default), invalid UTF-8 sequences in STRING fields are replaced with U+FFFD to
+  // match Java Protobuf semantics. When false, raw bytes are copied verbatim into STRING columns.
+  bool repair_invalid_utf8;
 
  private:
   // For delegation only.
@@ -104,7 +109,8 @@ struct protobuf_decode_context {
                           std::vector<nested_field_descriptor> schema,
                           bool fail_on_errors,
                           cuda::stream_ref stream,
-                          std::vector<bool> output_fields);
+                          std::vector<bool> output_fields,
+                          bool repair_invalid_utf8);
 };
 
 struct protobuf_field_meta_view {

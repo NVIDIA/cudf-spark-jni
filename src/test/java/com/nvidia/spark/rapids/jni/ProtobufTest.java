@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -867,6 +868,75 @@ public class ProtobufTest {
              new ProtobufSchemaDescriptorBuilder().addField(1, DType.STRING).build(),
              true)) {
       AssertUtils.assertStructColumnsAreEqual(expectedStruct, actualStruct);
+    }
+  }
+
+  @Test
+  void testDisableUtf8RepairPreservesRawBytesAcrossStringPaths() {
+    // GBK bytes for "中文" (0xD6 0xD0 0xCE 0xC4) and "测试" (0xB2 0xE2 0xCA 0xD4) are invalid UTF-8.
+    byte[] gbkBytes = {(byte) 0xD6, (byte) 0xD0, (byte) 0xCE, (byte) 0xC4};
+    byte[] gbkBytes2 = {(byte) 0xB2, (byte) 0xE2, (byte) 0xCA, (byte) 0xD4};
+    Byte[] nestedMsg = concat(
+        box(tag(1, WT_LEN)), encodeBytes(gbkBytes),
+        box(tag(2, WT_LEN)), encodeBytes(gbkBytes),
+        box(tag(2, WT_LEN)), encodeBytes(gbkBytes2));
+
+    Byte[] row0 = concat(
+        box(tag(1, WT_LEN)), encodeBytes(gbkBytes),       // top-level scalar string
+        box(tag(2, WT_LEN)), encodeBytes(gbkBytes),       // top-level repeated string [0]
+        box(tag(2, WT_LEN)), encodeBytes(gbkBytes2),      // top-level repeated string [1]
+        box(tag(3, WT_LEN)), encodeMessage(nestedMsg));   // nested struct with scalar + repeated
+    Byte[] row1 = EMPTY_MESSAGE;
+
+    ProtobufSchemaDescriptor schema = new ProtobufSchemaDescriptorBuilder()
+        .addField(1, DType.STRING).defaultValue("fallback")
+        .addField(2, DType.STRING).repeated()
+        .addField(3, DType.STRUCT).down()
+            .addField(1, DType.STRING)
+            .addField(2, DType.STRING).repeated()
+        .up()
+        .build();
+
+    try (Table input = new Table.TestBuilder().column(new Byte[][]{row0, row1}).build()) {
+      // repairInvalidUtf8 = false preserves exact raw bytes across all string decode paths.
+      try (ColumnVector rawStruct =
+               Protobuf.decodeToStruct(input.getColumn(0), schema, true, false);
+           HostColumnVector hostStruct = rawStruct.copyToHost()) {
+        HostColumnVectorCore topScalar = hostStruct.getChildColumnView(0);
+        assertArrayEquals(gbkBytes, topScalar.getUTF8(0));
+        assertArrayEquals("fallback".getBytes(StandardCharsets.UTF_8), topScalar.getUTF8(1));
+
+        HostColumnVectorCore topRepeated = hostStruct.getChildColumnView(1);
+        HostColumnVectorCore topRepeatedChild = topRepeated.getChildColumnView(0);
+        assertEquals(2, topRepeated.getEndListOffset(0) - topRepeated.getStartListOffset(0));
+        assertArrayEquals(gbkBytes, topRepeatedChild.getUTF8(0));
+        assertArrayEquals(gbkBytes2, topRepeatedChild.getUTF8(1));
+
+        HostColumnVectorCore nested = hostStruct.getChildColumnView(2);
+        HostColumnVectorCore nestedScalar = nested.getChildColumnView(0);
+        assertArrayEquals(gbkBytes, nestedScalar.getUTF8(0));
+        HostColumnVectorCore nestedRepeated = nested.getChildColumnView(1);
+        HostColumnVectorCore nestedRepeatedChild = nestedRepeated.getChildColumnView(0);
+        assertEquals(2,
+            nestedRepeated.getEndListOffset(0) - nestedRepeated.getStartListOffset(0));
+        assertArrayEquals(gbkBytes, nestedRepeatedChild.getUTF8(0));
+        assertArrayEquals(gbkBytes2, nestedRepeatedChild.getUTF8(1));
+      }
+
+      // repairInvalidUtf8 = true (and default 3-arg overload) replaces invalid UTF-8 with U+FFFD.
+      try (ColumnVector repairedStruct =
+               Protobuf.decodeToStruct(input.getColumn(0), schema, true, true);
+           HostColumnVector hostStruct = repairedStruct.copyToHost()) {
+        assertEquals("\uFFFD\uFFFD\uFFFD\uFFFD",
+            hostStruct.getChildColumnView(0).getJavaString(0));
+        assertEquals("\uFFFD\uFFFD\uFFFD\uFFFD",
+            hostStruct.getChildColumnView(1).getChildColumnView(0).getJavaString(0));
+        assertEquals("\uFFFD\uFFFD\uFFFD\uFFFD",
+            hostStruct.getChildColumnView(2).getChildColumnView(0).getJavaString(0));
+        assertEquals("\uFFFD\uFFFD\uFFFD\uFFFD",
+            hostStruct.getChildColumnView(2).getChildColumnView(1).getChildColumnView(0)
+                .getJavaString(0));
+      }
     }
   }
 

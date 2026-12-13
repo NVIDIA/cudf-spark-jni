@@ -593,10 +593,12 @@ inline std::unique_ptr<cudf::column> extract_and_build_string_or_bytes_column(
   int num_rows,
   LocationProvider const& loc_provider,
   ValidityFn validity_fn,
+  bool repair_invalid_utf8,
   cuda::stream_ref stream,
   rmm::device_async_resource_ref mr)
 {
   auto const as_bytes       = field.output_type.id() == cudf::type_id::LIST;
+  auto const repair_utf8    = !as_bytes && repair_invalid_utf8;
   auto const has_default    = field.schema.has_default_value;
   auto const& default_bytes = field.default_string;
   CUDF_EXPECTS(!has_default || std::in_range<int32_t>(default_bytes.size()),
@@ -612,7 +614,7 @@ inline std::unique_ptr<cudf::column> extract_and_build_string_or_bytes_column(
   auto const threads = THREADS_PER_BLOCK;
   auto const blocks  = static_cast<int>((num_rows + threads - 1u) / threads);
   if (num_rows > 0) {
-    if (!as_bytes) {
+    if (repair_utf8) {
       extract_utf8_lengths_kernel<LocationProvider><<<blocks, threads, 0, stream.get()>>>(
         message_data, loc_provider, num_rows, lengths.data(), nullptr, d_default.data(), def_len);
     } else {
@@ -631,7 +633,7 @@ inline std::unique_ptr<cudf::column> extract_and_build_string_or_bytes_column(
     auto* chars_ptr          = chars.data();
     auto const* default_ptr  = d_default.data();
 
-    if (!as_bytes) {
+    if (repair_utf8) {
       copy_repaired_utf8_kernel<LocationProvider><<<blocks, threads, 0, stream.get()>>>(
         message_data, loc_provider, num_rows, offsets_data, chars_ptr, default_ptr, def_len);
       CUDF_CHECK_CUDA(stream.get());
@@ -798,8 +800,14 @@ inline std::unique_ptr<cudf::column> build_protobuf_field_values_column_shared(
           stream);
         return build_enum_string_column(values, valid, request, stream, mr);
       }
-      return extract_and_build_string_or_bytes_column(
-        field, message_data, num_values, loc_provider, validity_fn, stream, mr);
+      return extract_and_build_string_or_bytes_column(field,
+                                                      message_data,
+                                                      num_values,
+                                                      loc_provider,
+                                                      validity_fn,
+                                                      request.context.schema.repair_invalid_utf8(),
+                                                      stream,
+                                                      mr);
     }
     default:
       CUDF_FAIL("Protobuf decode: unsupported child output type id=" +
