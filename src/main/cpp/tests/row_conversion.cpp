@@ -108,8 +108,8 @@ TEST_F(ColumnToRowTests, BigStrings)
     "is required to produce reasonable confidence that this is working"};
   auto num_generator = cudf_spark_jni::util::make_counting_transform_iterator(
     0, [](auto i) -> int32_t { return rand(); });
-  auto string_generator =
-    cudf_spark_jni::util::make_counting_transform_iterator(0, [&](auto i) -> char const* {
+  auto string_generator = cudf_spark_jni::util::make_counting_transform_iterator(
+    0, [&TEST_STRINGS](auto i) -> char const* {
       return TEST_STRINGS[rand() % (sizeof(TEST_STRINGS) / sizeof(TEST_STRINGS[0]))];
     });
 
@@ -166,8 +166,8 @@ TEST_F(ColumnToRowTests, ManyStrings)
     "for even crazy run-on sentences to be inserted into the data"};
   auto num_generator = cudf_spark_jni::util::make_counting_transform_iterator(
     0, [](auto i) -> int32_t { return rand(); });
-  auto string_generator =
-    cudf_spark_jni::util::make_counting_transform_iterator(0, [&](auto i) -> char const* {
+  auto string_generator = cudf_spark_jni::util::make_counting_transform_iterator(
+    0, [&TEST_STRINGS](auto i) -> char const* {
       return TEST_STRINGS[rand() % (sizeof(TEST_STRINGS) / sizeof(TEST_STRINGS[0]))];
     });
 
@@ -1155,8 +1155,8 @@ TEST_F(RowToColumnTests, BigStrings)
     "is required to produce reasonable confidence that this is working"};
   auto num_generator = cudf_spark_jni::util::make_counting_transform_iterator(
     0, [](auto i) -> int32_t { return rand(); });
-  auto string_generator =
-    cudf_spark_jni::util::make_counting_transform_iterator(0, [&](auto i) -> char const* {
+  auto string_generator = cudf_spark_jni::util::make_counting_transform_iterator(
+    0, [&TEST_STRINGS](auto i) -> char const* {
       return TEST_STRINGS[rand() % (sizeof(TEST_STRINGS) / sizeof(TEST_STRINGS[0]))];
     });
 
@@ -1248,8 +1248,8 @@ TEST_F(RowToColumnTests, ManyStrings)
     "for even crazy run-on sentences to be inserted into the data"};
   auto num_generator = cudf_spark_jni::util::make_counting_transform_iterator(
     0, [](auto i) -> int32_t { return rand(); });
-  auto string_generator =
-    cudf_spark_jni::util::make_counting_transform_iterator(0, [&](auto i) -> char const* {
+  auto string_generator = cudf_spark_jni::util::make_counting_transform_iterator(
+    0, [&TEST_STRINGS](auto i) -> char const* {
       return TEST_STRINGS[rand() % (sizeof(TEST_STRINGS) / sizeof(TEST_STRINGS[0]))];
     });
 
