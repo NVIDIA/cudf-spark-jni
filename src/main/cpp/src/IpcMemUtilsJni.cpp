@@ -263,9 +263,16 @@ bool send_payload_and_fds(
   do {
     n = ::sendmsg(sock.get(), &msg, MSG_NOSIGNAL);
   } while (n < 0 && errno == EINTR);
-  int const err = errno;
   if (n < 0) {
-    throw_io(env, "sendmsg(" + path + ")", err);
+    throw_io(env, "sendmsg(" + path + ")", errno);
+    return false;
+  }
+  // A SOCK_SEQPACKET message is sent whole or not at all; a short count would be a kernel error.
+  if (n != len) {
+    cudf::jni::throw_java_exception(
+      env,
+      IO_EXCEPTION_CLASS,
+      std::format("sendmsg({}) sent {} of {} bytes", path, n, len).c_str());
     return false;
   }
   return true;
