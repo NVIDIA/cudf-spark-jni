@@ -53,7 +53,11 @@ public final class IpcMemUtils {
     public final int fd;
     /** The bytes sent with the fd. */
     public final byte[] payload;
-    /** The sender's pid, uid and gid, as the kernel recorded them at connect. */
+    /**
+     * The sender's pid, uid and gid, as the kernel recorded them at connect. The kernel's uid and
+     * gid are unsigned 32-bit values, so an id of 2^31 or more appears here as a negative int; use
+     * {@link Integer#toUnsignedLong} to read it.
+     */
     public final int pid;
     public final int uid;
     public final int gid;
@@ -110,7 +114,8 @@ public final class IpcMemUtils {
 
   /**
    * Connect to the socket listening at {@code path}, send {@code payload} and {@code fd} in one
-   * message, then close {@code fd}. The receiver holds its own copy once this returns. If the
+   * message, then close {@code fd}. Once this returns, the fd is queued to the receiver and this
+   * process's copy is closed. Delivery happens when the receiver calls {@link #acceptFd}. If the
    * send fails, {@code fd} is left open.
    *
    * @param path the path the receiver listens at
