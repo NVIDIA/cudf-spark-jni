@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "integer_utils.cuh"
 #include "murmur_hash.cuh"
 #include "nvtx_ranges.hpp"
@@ -155,9 +156,9 @@ class murmur_device_row_hasher {
 
   using result_type = typename element_hasher_adapter<hash_function>::result_type;
 
-  CUDF_HOST_DEVICE murmur_device_row_hasher(Nullate check_nulls,
-                                            cudf::table_device_view t,
-                                            result_type seed = cudf::DEFAULT_HASH_SEED) noexcept
+  JNI_HOST_DEVICE murmur_device_row_hasher(Nullate check_nulls,
+                                           cudf::table_device_view t,
+                                           result_type seed = cudf::DEFAULT_HASH_SEED) noexcept
     : _check_nulls{check_nulls}, _table{t}, _seed(seed)
   {
     // Error out if passed an unsupported hash_function

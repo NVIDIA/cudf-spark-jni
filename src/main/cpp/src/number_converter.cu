@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "number_converter.hpp"
 
 #include <cudf/column/column_factories.hpp>
@@ -55,7 +56,7 @@ enum class ansi_mode {
   ON  = 1,
 };
 
-CUDF_HOST_DEVICE bool is_invalid_base_range(int from_base, int to_base)
+JNI_HOST_DEVICE bool is_invalid_base_range(int from_base, int to_base)
 {
   return from_base < MIN_BASE || from_base > MAX_BASE || cuda::std::abs(to_base) < MIN_BASE ||
          cuda::std::abs(to_base) > MAX_BASE;
@@ -275,9 +276,9 @@ struct base_iter {
 struct const_base {
   int base;
 
-  CUDF_HOST_DEVICE bool is_null(cudf::size_type idx) const { return false; }
+  JNI_HOST_DEVICE bool is_null(cudf::size_type idx) const { return false; }
 
-  CUDF_HOST_DEVICE int get(cudf::size_type) const { return base; }
+  JNI_HOST_DEVICE int get(cudf::size_type) const { return base; }
 };
 
 template <typename STR_ITERATOR, typename FROM_BASE_ITERATOR, typename TO_BASE_ITERATOR>

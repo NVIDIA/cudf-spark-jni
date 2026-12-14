@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include "definitions.hpp"
+
 #include <cudf/types.hpp>
 #include <cudf/utilities/error.hpp>
 
@@ -33,7 +35,7 @@ namespace cudf_spark_jni::util {
  * `cuda::round_up` alone requires its result to be representable.
  */
 template <typename T>
-CUDF_HOST_DEVICE constexpr T round_up_safe(T value, T multiple)
+JNI_HOST_DEVICE constexpr T round_up_safe(T value, T multiple)
 {
   if (cuda::ceil_div(value, multiple) > cuda::std::numeric_limits<T>::max() / multiple) {
 #ifndef __CUDA_ARCH__
