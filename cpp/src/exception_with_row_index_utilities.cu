@@ -13,9 +13,6 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-#include "exception_with_row_index.hpp"
-#include "exception_with_row_index_utilities.hpp"
-
 #include <cudf/scalar/scalar.hpp>
 #include <cudf/utilities/bit.hpp>
 #include <cudf/utilities/memory_resource.hpp>
@@ -26,7 +23,10 @@
 #include <thrust/find.h>
 #include <thrust/iterator/counting_iterator.h>
 
-namespace cudf_spark_jni {
+#include <cudf_spark/exception_with_row_index.hpp>
+#include <cudf_spark/exception_with_row_index_utilities.hpp>
+
+namespace cudf_spark {
 
 namespace {
 
@@ -121,7 +121,7 @@ void throw_row_error_if_any(cudf::column_view const& input,
       itr_end,
       row_invalid_unary_fn{input.null_mask(), input.offset(), result.null_mask(), result.offset()});
     auto const has_error = first_row_idx_with_error != itr_end;
-    if (has_error) { throw cudf_spark_jni::exception_with_row_index(*first_row_idx_with_error); }
+    if (has_error) { throw cudf_spark::exception_with_row_index(*first_row_idx_with_error); }
   }
 }
 
@@ -149,7 +149,7 @@ void throw_row_error_if_any(cudf::column_view const& input1,
                                           result.null_mask(),
                                           result.offset()});
   auto const has_error = first_row_idx_with_error != itr_end;
-  if (has_error) { throw cudf_spark_jni::exception_with_row_index(*first_row_idx_with_error); }
+  if (has_error) { throw cudf_spark::exception_with_row_index(*first_row_idx_with_error); }
 }
 
 void throw_row_error_if_any(cudf::column_view const& input1,
@@ -180,7 +180,7 @@ void throw_row_error_if_any(cudf::column_view const& input1,
                                            result.null_mask(),
                                            result.offset()});
   auto const has_error = first_row_idx_with_error != itr_end;
-  if (has_error) { throw cudf_spark_jni::exception_with_row_index(*first_row_idx_with_error); }
+  if (has_error) { throw cudf_spark::exception_with_row_index(*first_row_idx_with_error); }
 }
 
 void throw_row_error_if_any(cudf::column_view const& input1,
@@ -208,4 +208,4 @@ void throw_row_error_if_any(cudf::scalar const& input1,
 {
   throw_row_error_if_any(input2, input1, result, stream);
 }
-}  // namespace cudf_spark_jni
+}  // namespace cudf_spark

@@ -14,10 +14,6 @@
  * limitations under the License.
  */
 
-#include "exception_with_row_index_utilities.hpp"
-#include "multiply.hpp"
-#include "utilities.hpp"
-
 #include <cudf/column/column_device_view.cuh>
 #include <cudf/column/column_factories.hpp>
 #include <cudf/detail/iterator.cuh>
@@ -34,7 +30,11 @@
 #include <thrust/for_each.h>
 #include <thrust/iterator/counting_iterator.h>
 
-namespace cudf_spark_jni {
+#include <cudf_spark/exception_with_row_index_utilities.hpp>
+#include <cudf_spark/multiply.hpp>
+#include <cudf_spark/utilities.hpp>
+
+namespace cudf_spark {
 
 namespace {
 
@@ -341,7 +341,7 @@ std::unique_ptr<cudf::column> multiply(cudf::column_view const& left_cv,
   // check for overflow if ANSI mode is enabled
   if (is_ansi_mode) {
     // throw an error if any row has an overflow if ANSI mode is enabled
-    cudf_spark_jni::throw_row_error_if_any(left_cv, right_cv, result->view(), stream);
+    cudf_spark::throw_row_error_if_any(left_cv, right_cv, result->view(), stream);
   }
   return result;
 }
@@ -365,7 +365,7 @@ std::unique_ptr<cudf::column> multiply(cudf::column_view const& left_cv,
   // check for overflow if ANSI mode is enabled
   if (is_ansi_mode) {
     // throw an error if any row has an overflow if ANSI mode is enabled
-    cudf_spark_jni::throw_row_error_if_any(left_cv, right_scalar, result->view(), stream);
+    cudf_spark::throw_row_error_if_any(left_cv, right_scalar, result->view(), stream);
   }
   return result;
 }
@@ -393,9 +393,9 @@ std::unique_ptr<cudf::column> multiply(cudf::scalar const& left_scalar,
   // check for overflow if ANSI mode is enabled
   if (is_ansi_mode) {
     // throw an error if any row has an overflow if ANSI mode is enabled
-    cudf_spark_jni::throw_row_error_if_any(left_scalar, right_cv, result->view(), stream);
+    cudf_spark::throw_row_error_if_any(left_scalar, right_cv, result->view(), stream);
   }
   return result;
 }
 
-}  // namespace cudf_spark_jni
+}  // namespace cudf_spark

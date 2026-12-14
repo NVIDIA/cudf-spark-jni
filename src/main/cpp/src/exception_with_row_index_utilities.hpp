@@ -16,87 +16,10 @@
 
 #pragma once
 
-#include <cudf/column/column_view.hpp>
-#include <cudf/scalar/scalar.hpp>
-#include <cudf/utilities/default_stream.hpp>
-
-#include <cuda/stream>
+#include <cudf_spark/exception_with_row_index_utilities.hpp>
 
 namespace cudf_spark_jni {
 
-/**
- * @brief Throws exception_with_row_index if has any row is invalid for a unary operation.
- * If the input is not null and the result is null, it means the row is invalid.
- *
- * @throws exception_with_row_index if any row is invalid.
- *
- * @param input The input.
- * @param result The result column view.
- */
-void throw_row_error_if_any(cudf::column_view const& input,
-                            cudf::column_view const& result,
-                            cuda::stream_ref stream = cudf::get_default_stream());
-
-/**
- * @brief Throws exception_with_row_index if has any row is invalid for a binary operation.
- * If the input is not null and the result is null, it means the row is invalid.
- *
- * @throws exception_with_row_index if any row is invalid.
- *
- * @param input1 The first input.
- * @param input2 The second input.
- * @param result The result column view.
- */
-void throw_row_error_if_any(cudf::column_view const& input1,
-                            cudf::column_view const& input2,
-                            cudf::column_view const& result,
-                            cuda::stream_ref stream = cudf::get_default_stream());
-
-/**
- * @brief Throws exception_with_row_index if has any row is invalid for a ternary operation.
- * If the input is not null and the result is null, it means the row is invalid.
- *
- * @throws exception_with_row_index if any row is invalid.
- *
- * @param input1 The first input.
- * @param input2 The second input.
- * @param input3 The third input.
- * @param result The result column view.
- */
-void throw_row_error_if_any(cudf::column_view const& input1,
-                            cudf::column_view const& input2,
-                            cudf::column_view const& input3,
-                            cudf::column_view const& result,
-                            cuda::stream_ref stream = cudf::get_default_stream());
-
-/**
- * @brief Throws exception_with_row_index if has any row is invalid for a binary operation.
- * If the input is not null and the result is null, it means the row is invalid.
- *
- * @throws exception_with_row_index if any row is invalid.
- *
- * @param input1 The first input.
- * @param input2 The second input.
- * @param result The result column view.
- */
-void throw_row_error_if_any(cudf::column_view const& input1,
-                            cudf::scalar const& input2,
-                            cudf::column_view const& result,
-                            cuda::stream_ref stream = cudf::get_default_stream());
-
-/**
- * @brief Throws exception_with_row_index if has any row is invalid for a binary operation.
- * If the input is not null and the result is null, it means the row is invalid.
- *
- * @throws exception_with_row_index if any row is invalid.
- *
- * @param input1 The first input.
- * @param input2 The second input.
- * @param result The result column view.
- */
-void throw_row_error_if_any(cudf::scalar const& input1,
-                            cudf::column_view const& input2,
-                            cudf::column_view const& result,
-                            cuda::stream_ref stream = cudf::get_default_stream());
+using cudf_spark::throw_row_error_if_any;
 
 }  // namespace cudf_spark_jni

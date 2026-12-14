@@ -205,8 +205,9 @@ if(_cudf_spark_ptds_user_set)
     message(
       FATAL_ERROR
         "CUDF_USE_PER_THREAD_DEFAULT_STREAM=${CUDF_USE_PER_THREAD_DEFAULT_STREAM} conflicts with "
-        "the installed cudf::cudf target (PTDS=${_cudf_has_ptds}). Omit "
-        "CUDF_USE_PER_THREAD_DEFAULT_STREAM to inherit from cudf::cudf, or set it to match."
+        "the installed cudf::cudf target (PTDS=${_cudf_has_ptds}). Pass "
+        "-UCUDF_USE_PER_THREAD_DEFAULT_STREAM to clear any cached value and inherit from "
+        "cudf::cudf, or set it to match."
     )
   endif()
 else()
@@ -288,194 +289,22 @@ if(BUILD_JNI)
 endif()
 
 # ##################################################################################################
-# * shared expression object library & native C++ library target ----------------------------------
+# * standalone native C++ module (../../cpp -> repo-root/cpp) -------------------------------------
 
-if(BUILD_JNI OR BUILD_NATIVE_LIB)
-  add_library(
-    cudf_spark_lib_objs OBJECT
-    src/decimal_utils.cu
-    src/exception_with_row_index_utilities.cu
-    src/multiply.cu
-    src/round_float.cu
-    src/utilities.cu
-  )
-
-  set_target_properties(
-    cudf_spark_lib_objs
-    PROPERTIES CXX_STANDARD 20
-               CXX_STANDARD_REQUIRED ON
-               CXX_EXTENSIONS ON
-               CUDA_STANDARD 20
-               CUDA_STANDARD_REQUIRED ON
-               POSITION_INDEPENDENT_CODE ON
-               CUDA_RUNTIME_LIBRARY Static
-  )
-
-  target_compile_options(
-    cudf_spark_lib_objs PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CUDF_CXX_FLAGS}>"
-                                "$<$<COMPILE_LANGUAGE:CUDA>:${CUDF_CUDA_FLAGS}>"
-  )
-
-  target_include_directories(
-    cudf_spark_lib_objs
-    PRIVATE "${CUDF_SPARK_JNI_SOURCE_DIR}/src"
-  )
-
-  target_include_directories(
-    cudf_spark_lib_objs SYSTEM
-    PRIVATE "${CUDAToolkit_INCLUDE_DIRS}"
-  )
-
-  target_compile_definitions(
-    cudf_spark_lib_objs PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CUDF_CXX_DEFINITIONS}>"
-                                "$<$<COMPILE_LANGUAGE:CUDA>:${CUDF_CUDA_DEFINITIONS}>"
-  )
-
-  # PTDS macros (CUDA_API_PER_THREAD_DEFAULT_STREAM, CUDF_USE_PER_THREAD_DEFAULT_STREAM) are
-  # inherited directly from cudf::cudf's PUBLIC INTERFACE_COMPILE_DEFINITIONS.
-  target_link_libraries(
-    cudf_spark_lib_objs PRIVATE cudf::cudf nvtx3::nvtx3-cpp
-  )
-endif()
-
-if(BUILD_NATIVE_LIB)
-  include(GNUInstallDirs)
-  include(CMakePackageConfigHelpers)
-
-  get_target_property(_cudf_lib_type cudf::cudf TYPE)
-  string(TOUPPER "${CUDF_SPARK_LIB_BUILD_SHARED}" _build_shared_mode)
-  set(_cudf_spark_true_values ON TRUE YES 1)
-  set(_cudf_spark_false_values OFF FALSE NO 0)
-
-  if(_build_shared_mode STREQUAL "AUTO")
-    if(DEFINED BUILD_SHARED_LIBS)
-      if(BUILD_SHARED_LIBS)
-        set(_cudf_spark_lib_type SHARED)
-      else()
-        set(_cudf_spark_lib_type STATIC)
-      endif()
-    elseif(_cudf_lib_type STREQUAL "STATIC_LIBRARY")
-      set(_cudf_spark_lib_type STATIC)
-    else()
-      set(_cudf_spark_lib_type SHARED)
-    endif()
-  elseif(_build_shared_mode IN_LIST _cudf_spark_true_values)
-    set(_cudf_spark_lib_type SHARED)
-  elseif(_build_shared_mode IN_LIST _cudf_spark_false_values)
-    set(_cudf_spark_lib_type STATIC)
-  else()
-    message(
-      FATAL_ERROR
-        "Invalid CUDF_SPARK_LIB_BUILD_SHARED='${CUDF_SPARK_LIB_BUILD_SHARED}'. "
-        "Expected AUTO, ON/TRUE/YES/1, or OFF/FALSE/NO/0."
-    )
+if((BUILD_JNI OR BUILD_NATIVE_LIB) AND NOT TARGET cudf_spark::cudf_spark_lib)
+  set(CUDF_SPARK_LIB_INSTALL "${BUILD_NATIVE_LIB}" CACHE BOOL
+      "Install cudf_spark_lib targets, headers, and CMake package" FORCE)
+  if(BUILD_JNI)
+    # Statically embed cudf_spark_lib into cudf_spark_jni (libcudf.so) by default so the packaged
+    # JNI JAR layout and runtime loader remain unchanged.
+    set(CUDF_SPARK_LIB_DEFAULT_STATIC ON)
   endif()
-
-  if(_cudf_spark_lib_type STREQUAL "SHARED" AND _cudf_lib_type STREQUAL "STATIC_LIBRARY")
-    message(
-      FATAL_ERROR
-        "Cannot build shared cudf_spark_lib against a static cudf::cudf library because cudf::cudf "
-        "is linked PUBLIC, which would embed duplicate static copies of libcudf in both "
-        "libcudf_spark_lib.so and downstream consumers. Set CUDF_SPARK_LIB_BUILD_SHARED=OFF (or "
-        "AUTO without BUILD_SHARED_LIBS=ON), or build against a shared libcudf installation."
-    )
+  if(CUDF_SPARK_JNI_BUILD_TESTS)
+    include(CTest)
   endif()
-
-  set(CUDF_SPARK_JNI_PUBLIC_HEADERS
-    src/decimal_utils.hpp
-    src/exception_with_row_index.hpp
-    src/exception_with_row_index_utilities.hpp
-    src/multiply.hpp
-    src/round_float.hpp
-  )
-
-  foreach(_pub_hdr IN LISTS CUDF_SPARK_JNI_PUBLIC_HEADERS)
-    get_filename_component(_pub_hdr_name "${_pub_hdr}" NAME)
-    configure_file(
-      "${CUDF_SPARK_JNI_SOURCE_DIR}/${_pub_hdr}"
-      "${CUDF_SPARK_JNI_GENERATED_INCLUDE_DIR}/cudf_spark_jni/${_pub_hdr_name}"
-      COPYONLY
-    )
-  endforeach()
-
-  add_library(cudf_spark_lib ${_cudf_spark_lib_type} $<TARGET_OBJECTS:cudf_spark_lib_objs>)
-  add_library(cudf_spark::cudf_spark_lib ALIAS cudf_spark_lib)
-
-  set_target_properties(
-    cudf_spark_lib
-    PROPERTIES BUILD_RPATH "\$ORIGIN"
-               INSTALL_RPATH "\$ORIGIN"
-               CXX_STANDARD 20
-               CXX_STANDARD_REQUIRED ON
-               CXX_EXTENSIONS ON
-               CUDA_STANDARD 20
-               CUDA_STANDARD_REQUIRED ON
-               POSITION_INDEPENDENT_CODE ON
-               INTERFACE_POSITION_INDEPENDENT_CODE ON
-               CUDA_RUNTIME_LIBRARY Static
-               LINK_LANGUAGE "CXX"
-  )
-
-  target_include_directories(
-    cudf_spark_lib
-    PUBLIC "$<BUILD_INTERFACE:${CUDF_SPARK_JNI_GENERATED_INCLUDE_DIR}>"
-           "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
-  )
-
-  target_compile_definitions(
-    cudf_spark_lib PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:${CUDF_CXX_DEFINITIONS}>"
-                          "$<BUILD_INTERFACE:$<$<COMPILE_LANGUAGE:CUDA>:${CUDF_CUDA_DEFINITIONS}>>"
-  )
-
-  # PTDS compile definitions and transitive dependencies are inherited from cudf::cudf.
-  # Static libcudf exports zstd::libzstd_static before rtcx::rtcx, whose librtcx.a references ZSTD
-  # symbols without declaring zstd in its own link interface; repeat it after cudf::cudf when the
-  # target exists (static libcudf) without requiring a zstd package on shared libcudf installs.
-  target_link_libraries(
-    cudf_spark_lib PUBLIC
-      cudf::cudf
-      "$<LINK_ONLY:$<TARGET_NAME_IF_EXISTS:zstd::libzstd_static>>"
-  )
-  if(_cudf_spark_lib_type STREQUAL "SHARED")
-    rapids_cuda_set_runtime(cudf_spark_lib USE_STATIC ON)
-  endif()
-
-  install(
-    TARGETS cudf_spark_lib
-    EXPORT cudf_spark_lib-targets
-    ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
-    LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
-    RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
-  )
-
-  install(
-    FILES ${CUDF_SPARK_JNI_PUBLIC_HEADERS}
-    DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/cudf_spark_jni"
-  )
-
-  install(
-    EXPORT cudf_spark_lib-targets
-    FILE cudf_spark_lib-targets.cmake
-    NAMESPACE cudf_spark::
-    DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/cudf_spark_lib"
-  )
-
-  configure_package_config_file(
-    "${CUDF_SPARK_JNI_SOURCE_DIR}/cmake/cudf_spark_lib-config.cmake.in"
-    "${CMAKE_CURRENT_BINARY_DIR}/cudf_spark_lib-config.cmake"
-    INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/cudf_spark_lib"
-  )
-
-  write_basic_package_version_file(
-    "${CMAKE_CURRENT_BINARY_DIR}/cudf_spark_lib-config-version.cmake"
-    VERSION "${PROJECT_VERSION}"
-    COMPATIBILITY SameMajorVersion
-  )
-
-  install(
-    FILES "${CMAKE_CURRENT_BINARY_DIR}/cudf_spark_lib-config.cmake"
-          "${CMAKE_CURRENT_BINARY_DIR}/cudf_spark_lib-config-version.cmake"
-    DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/cudf_spark_lib"
+  add_subdirectory(
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../../cpp"
+    "${CMAKE_CURRENT_BINARY_DIR}/cpp"
   )
 endif()
 
@@ -485,7 +314,6 @@ endif()
 if(BUILD_JNI)
 add_library(
   cudf_spark_jni SHARED
-  $<TARGET_OBJECTS:cudf_spark_lib_objs>
   # Files starting with uppercase
   src/Aggregation64Utils.cpp
   src/ArithmeticJni.cpp
@@ -605,6 +433,7 @@ target_compile_options(
 # Specify include paths for the current target and dependents
 target_include_directories(
   cudf_spark_jni
+  PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../../cpp/include>"
   PRIVATE "${CUDF_SPARK_JNI_SOURCE_DIR}/src"
           "${CUDFJNI_INCLUDE_DIRS}"
 )
@@ -632,13 +461,21 @@ if(CUDF_USE_PER_THREAD_DEFAULT_STREAM)
   )
 endif()
 
+get_target_property(_cudf_spark_lib_target_type cudf_spark::cudf_spark_lib TYPE)
+set(_cudf_spark_lib_whole_archive)
+if(_cudf_spark_lib_target_type STREQUAL "STATIC_LIBRARY")
+  set(_cudf_spark_lib_whole_archive $<TARGET_FILE:cudf_spark::cudf_spark_lib>)
+endif()
+
 target_link_libraries(
   cudf_spark_jni PRIVATE
   -Wl,--whole-archive
     ${CUDFJNI_LIB}
+    ${_cudf_spark_lib_whole_archive}
     cudf::cudf
     nvtx3::nvtx3-cpp
   -Wl,--no-whole-archive
+    cudf_spark::cudf_spark_lib
     cuco::cuco
     spdlog::spdlog_header_only
     ${ARROW_LIB}
@@ -657,7 +494,7 @@ if(HIDE_PRIVATE_CUDA_SYMBOLS)
   )
 endif()
 rapids_cuda_set_runtime(cudf_spark_jni USE_STATIC ON)
-set_target_properties(cudf_spark_jni PROPERTIES LINK_LANGUAGE "CXX")
+set_target_properties(cudf_spark_jni PROPERTIES LINKER_LANGUAGE "CXX")
 # For backwards-compatibility with the cudf Java bindings and RAPIDS accelerated UDFs,
 # all of the code is built into libcudf.so that is statically linked to the CUDA runtime library.
 # libcudfjni.so is a stub library dynamically-linked to libcudf.so.

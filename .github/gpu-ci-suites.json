@@ -4,6 +4,7 @@
       "enabled": true,
       "comment": "Run CUDA 12/13 amd64/arm64 native/Java tests and fuzzing for JNI source, build inputs and GPU CI configuration. To pause, set enabled to false and record the reason here.",
       "paths": [
+        "cpp/",
         "src/",
         "thirdparty/",
         "patches/",

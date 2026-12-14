@@ -14,15 +14,14 @@
  * limitations under the License.
  */
 
-#include "exception_with_row_index.hpp"
-
-#include "exception_with_row_index_utilities.hpp"
-
 #include <cudf_test/base_fixture.hpp>
 #include <cudf_test/column_wrapper.hpp>
 
 #include <cudf/copying.hpp>
 #include <cudf/scalar/scalar_factories.hpp>
+
+#include <cudf_spark/exception_with_row_index.hpp>
+#include <cudf_spark/exception_with_row_index_utilities.hpp>
 
 struct ErrorAtRowTests : public cudf::test::BaseFixture {};
 
@@ -33,14 +32,14 @@ TEST_F(ErrorAtRowTests, unary)
   cudf::test::fixed_width_column_wrapper<int64_t> result{{1, 2}, {1, 0}};
 
   try {
-    cudf_spark_jni::throw_row_error_if_any(input, result, cudf::get_default_stream());
+    cudf_spark::throw_row_error_if_any(input, result, cudf::get_default_stream());
     FAIL() << "Expected error_at_row exception to be thrown";
-  } catch (cudf_spark_jni::exception_with_row_index const& e) {
+  } catch (cudf_spark::exception_with_row_index const& e) {
     EXPECT_EQ(e.get_row_index(), 1);
   }
 
   // This should not throw an exception since input and result has the same nulls
-  cudf_spark_jni::throw_row_error_if_any(input2, result, cudf::get_default_stream());
+  cudf_spark::throw_row_error_if_any(input2, result, cudf::get_default_stream());
 }
 
 TEST_F(ErrorAtRowTests, binary)
@@ -50,14 +49,14 @@ TEST_F(ErrorAtRowTests, binary)
   cudf::test::fixed_width_column_wrapper<int64_t> result{{1, 2}, {1, 0}};
 
   try {
-    cudf_spark_jni::throw_row_error_if_any(input1, input2, result, cudf::get_default_stream());
+    cudf_spark::throw_row_error_if_any(input1, input2, result, cudf::get_default_stream());
     FAIL() << "Expected error_at_row exception to be thrown";
-  } catch (cudf_spark_jni::exception_with_row_index const& e) {
+  } catch (cudf_spark::exception_with_row_index const& e) {
     EXPECT_EQ(e.get_row_index(), 1);
   }
 
   // This should not throw an exception since inputs and result has the same nulls
-  cudf_spark_jni::throw_row_error_if_any(input1, input1, input1, cudf::get_default_stream());
+  cudf_spark::throw_row_error_if_any(input1, input1, input1, cudf::get_default_stream());
 }
 
 TEST_F(ErrorAtRowTests, ternary)
@@ -68,16 +67,14 @@ TEST_F(ErrorAtRowTests, ternary)
   cudf::test::fixed_width_column_wrapper<int64_t> result{{1, 2}, {1, 0}};
 
   try {
-    cudf_spark_jni::throw_row_error_if_any(
-      input1, input2, input3, result, cudf::get_default_stream());
+    cudf_spark::throw_row_error_if_any(input1, input2, input3, result, cudf::get_default_stream());
     FAIL() << "Expected error_at_row exception to be thrown";
-  } catch (cudf_spark_jni::exception_with_row_index const& e) {
+  } catch (cudf_spark::exception_with_row_index const& e) {
     EXPECT_EQ(e.get_row_index(), 1);
   }
 
   // This should not throw an exception since inputs and result has the same nulls
-  cudf_spark_jni::throw_row_error_if_any(
-    input1, input1, input1, input1, cudf::get_default_stream());
+  cudf_spark::throw_row_error_if_any(input1, input1, input1, input1, cudf::get_default_stream());
 }
 
 TEST_F(ErrorAtRowTests, sliced_views_with_nonzero_offset)
@@ -96,25 +93,25 @@ TEST_F(ErrorAtRowTests, sliced_views_with_nonzero_offset)
 
   // Unary slice [1, 3): row 0 of the slice overflowed
   try {
-    cudf_spark_jni::throw_row_error_if_any(in1_slice, res_slice);
+    cudf_spark::throw_row_error_if_any(in1_slice, res_slice);
     FAIL() << "Expected exception_with_row_index for unary slice";
-  } catch (cudf_spark_jni::exception_with_row_index const& e) {
+  } catch (cudf_spark::exception_with_row_index const& e) {
     EXPECT_EQ(e.get_row_index(), 0);
   }
 
   // Binary slice [1, 3): row 0 of the slice overflowed
   try {
-    cudf_spark_jni::throw_row_error_if_any(in1_slice, in2_slice, res_slice);
+    cudf_spark::throw_row_error_if_any(in1_slice, in2_slice, res_slice);
     FAIL() << "Expected exception_with_row_index for binary slice";
-  } catch (cudf_spark_jni::exception_with_row_index const& e) {
+  } catch (cudf_spark::exception_with_row_index const& e) {
     EXPECT_EQ(e.get_row_index(), 0);
   }
 
   // Ternary slice [1, 3): row 0 of the slice overflowed
   try {
-    cudf_spark_jni::throw_row_error_if_any(in1_slice, in2_slice, in3_slice, res_slice);
+    cudf_spark::throw_row_error_if_any(in1_slice, in2_slice, in3_slice, res_slice);
     FAIL() << "Expected exception_with_row_index for ternary slice";
-  } catch (cudf_spark_jni::exception_with_row_index const& e) {
+  } catch (cudf_spark::exception_with_row_index const& e) {
     EXPECT_EQ(e.get_row_index(), 0);
   }
 
@@ -122,9 +119,9 @@ TEST_F(ErrorAtRowTests, sliced_views_with_nonzero_offset)
   auto valid_scalar = cudf::make_numeric_scalar(cudf::data_type{cudf::type_id::INT32});
   static_cast<cudf::numeric_scalar<int32_t>*>(valid_scalar.get())->set_value(2);
   try {
-    cudf_spark_jni::throw_row_error_if_any(in1_slice, *valid_scalar, res_slice);
+    cudf_spark::throw_row_error_if_any(in1_slice, *valid_scalar, res_slice);
     FAIL() << "Expected exception_with_row_index for scalar-column slice";
-  } catch (cudf_spark_jni::exception_with_row_index const& e) {
+  } catch (cudf_spark::exception_with_row_index const& e) {
     EXPECT_EQ(e.get_row_index(), 0);
   }
 
@@ -134,8 +131,8 @@ TEST_F(ErrorAtRowTests, sliced_views_with_nonzero_offset)
   cudf::test::fixed_width_column_wrapper<int32_t> err0_res{{0, 20}, {0, 1}};
   auto const ok_in  = cudf::slice(err0_in, {1, 2}).front();
   auto const ok_res = cudf::slice(err0_res, {1, 2}).front();
-  EXPECT_NO_THROW(cudf_spark_jni::throw_row_error_if_any(ok_in, ok_in, ok_res));
-  EXPECT_NO_THROW(cudf_spark_jni::throw_row_error_if_any(ok_in, ok_in, ok_in, ok_res));
+  EXPECT_NO_THROW(cudf_spark::throw_row_error_if_any(ok_in, ok_in, ok_res));
+  EXPECT_NO_THROW(cudf_spark::throw_row_error_if_any(ok_in, ok_in, ok_in, ok_res));
 }
 
 TEST_F(ErrorAtRowTests, each_operand_uses_its_own_offset)
@@ -151,14 +148,14 @@ TEST_F(ErrorAtRowTests, each_operand_uses_its_own_offset)
     try {
       check();
       FAIL() << "Expected exception_with_row_index";
-    } catch (cudf_spark_jni::exception_with_row_index const& e) {
+    } catch (cudf_spark::exception_with_row_index const& e) {
       EXPECT_EQ(e.get_row_index(), 0);
     }
   };
-  expect_row_0([&] { cudf_spark_jni::throw_row_error_if_any(shifted, res); });
-  expect_row_0([&] { cudf_spark_jni::throw_row_error_if_any(shifted, plain, res); });
-  expect_row_0([&] { cudf_spark_jni::throw_row_error_if_any(plain, shifted, res); });
-  expect_row_0([&] { cudf_spark_jni::throw_row_error_if_any(shifted, plain, plain, res); });
-  expect_row_0([&] { cudf_spark_jni::throw_row_error_if_any(plain, shifted, plain, res); });
-  expect_row_0([&] { cudf_spark_jni::throw_row_error_if_any(plain, plain, shifted, res); });
+  expect_row_0([&] { cudf_spark::throw_row_error_if_any(shifted, res); });
+  expect_row_0([&] { cudf_spark::throw_row_error_if_any(shifted, plain, res); });
+  expect_row_0([&] { cudf_spark::throw_row_error_if_any(plain, shifted, res); });
+  expect_row_0([&] { cudf_spark::throw_row_error_if_any(shifted, plain, plain, res); });
+  expect_row_0([&] { cudf_spark::throw_row_error_if_any(plain, shifted, plain, res); });
+  expect_row_0([&] { cudf_spark::throw_row_error_if_any(plain, plain, shifted, res); });
 }

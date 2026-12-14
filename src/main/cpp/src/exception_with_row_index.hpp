@@ -16,36 +16,10 @@
 
 #pragma once
 
-#include <cudf/types.hpp>
-
-#include <stdexcept>
+#include <cudf_spark/exception_with_row_index.hpp>
 
 namespace cudf_spark_jni {
 
-/**
- * @brief Exception class indicating which row in a column caused an error.
- *
- * Typically it's used in ANSI mode to indicate which row has an error.
- */
-class exception_with_row_index : public std::runtime_error {
- public:
-  /**
-   * @brief Constructs a exception_with_row_index with a row index which caused an error.
-   */
-  exception_with_row_index(cudf::size_type row_index)
-    : std::runtime_error(""), _row_index(row_index)
-  {
-  }
-
-  /**
-   * @brief Get the row index which cuased error
-   *
-   * @return cudf::size_type row index
-   */
-  [[nodiscard]] cudf::size_type get_row_index() const { return _row_index; }
-
- private:
-  cudf::size_type _row_index;
-};
+using cudf_spark::exception_with_row_index;
 
 }  // namespace cudf_spark_jni

@@ -14,8 +14,6 @@
  * limitations under the License.
  */
 
-#include "decimal_utils.hpp"
-
 #include <cudf/column/column_device_view.cuh>
 #include <cudf/column/column_factories.hpp>
 #include <cudf/fixed_point/detail/floating_conversion.hpp>
@@ -36,6 +34,8 @@
 #include <cuda/std/limits>
 #include <cuda/stream>
 #include <thrust/tabulate.h>
+
+#include <cudf_spark/decimal_utils.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -923,7 +923,7 @@ struct dec128_remainder {
 
 }  // anonymous namespace
 
-namespace cudf::jni {
+namespace cudf_spark {
 
 std::unique_ptr<cudf::table> multiply_decimal128(cudf::column_view const& a,
                                                  cudf::column_view const& b,
@@ -1426,4 +1426,4 @@ std::pair<std::unique_ptr<cudf::column>, cudf::size_type> floating_point_to_deci
   return {std::move(output), failure_row_id.value(stream)};
 }
 
-}  // namespace cudf::jni
+}  // namespace cudf_spark

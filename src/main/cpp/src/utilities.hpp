@@ -16,41 +16,11 @@
 
 #pragma once
 
-#include <cudf/column/column_device_view.cuh>
-#include <cudf/scalar/scalar_device_view.cuh>
-#include <cudf/types.hpp>
-#include <cudf/utilities/default_stream.hpp>
-#include <cudf/utilities/span.hpp>
-
-#include <rmm/device_uvector.hpp>
-#include <rmm/resource_ref.hpp>
-
-#include <cuda/buffer>
-#include <cuda/stream>
+#include <cudf_spark/utilities.hpp>
 
 namespace cudf_spark_jni {
 
-template <typename T>
-constexpr inline bool is_basic_spark_numeric()
-{
-  return std::is_same_v<T, int8_t> || std::is_same_v<T, int16_t> || std::is_same_v<T, int32_t> ||
-         std::is_same_v<T, int64_t> || std::is_same_v<T, float> || std::is_same_v<T, double>;
-}
-
-bool is_basic_spark_numeric(cudf::data_type type);
-
-/**
- * @brief Bitwise-or an array of equally-sized bitmask buffers into a single output buffer
- *
- * @param input The array of input bitmask buffers.
- * @param stream CUDA stream used for device memory operations and kernel launches.
- * @param mr Device memory resource used to allocate the returned buffer's memory.
- *
- * @return A buffer containing the bitwise-or of all the input bitmasks.
- */
-std::unique_ptr<cuda::device_buffer<cudf::bitmask_type>> bitmask_bitwise_or(
-  std::vector<cudf::device_span<cudf::bitmask_type const>> const& input,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = rmm::mr::get_current_device_resource_ref());
+using cudf_spark::bitmask_bitwise_or;
+using cudf_spark::is_basic_spark_numeric;
 
 }  // namespace cudf_spark_jni

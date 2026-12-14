@@ -76,11 +76,6 @@ endfunction(ConfigureTest)
 ### test sources ##################################################################################
 ###################################################################################################
 
-if(BUILD_NATIVE_LIB)
-  ConfigureTest(CUDF_SPARK_LIB PUBLIC_HEADERS_ONLY
-      cudf_spark_lib.cpp)
-endif()
-
 set(_cuda_memcpy_extra_srcs)
 if(NOT TARGET cudf_spark_jni)
   set(_cuda_memcpy_extra_srcs ../src/cuda_memcpy.cu)
@@ -89,12 +84,6 @@ endif()
 ConfigureTest(CUDA_MEMCPY
     cuda_memcpy_test.cu
     ${_cuda_memcpy_extra_srcs})
-
-ConfigureTest(EXCEPTION_WITH_ROW_INDEX
-    exception_with_row_index.cpp)
-
-ConfigureTest(MULTIPLY
-    multiply.cpp)
 
 ConfigureTest(UTILITIES
     utilities.cpp
