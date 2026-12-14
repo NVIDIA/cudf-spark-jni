@@ -987,8 +987,8 @@ std::unique_ptr<column> string_to_float(data_type dtype,
                                         cuda::stream_ref stream,
                                         rmm::device_async_resource_ref mr)
 {
-  CUDF_EXPECTS(dtype == data_type{type_id::FLOAT32} || dtype == data_type{type_id::FLOAT64},
-               "invalid float data type");
+  JNI_EXPECTS(dtype == data_type{type_id::FLOAT32} || dtype == data_type{type_id::FLOAT64},
+              "invalid float data type");
   if (string_col.size() == 0) { return cudf::make_empty_column(dtype); }
 
   if (string_col.offset() != 0) {

@@ -103,7 +103,7 @@ std::unique_ptr<cudf::column> long_to_binary_string(cudf::column_view const& inp
                                                     cuda::stream_ref stream,
                                                     rmm::device_async_resource_ref mr)
 {
-  CUDF_EXPECTS(input.type().id() == cudf::type_id::INT64, "Input column must be long type");
+  JNI_EXPECTS(input.type().id() == cudf::type_id::INT64, "Input column must be long type");
 
   if (input.is_empty()) return cudf::make_empty_column(cudf::type_id::STRING);
 

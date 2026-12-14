@@ -178,8 +178,8 @@ void check_hash_compatibility(cudf::table_view const& input)
   column_checker_fn_t check_column = [&](cudf::column_view const& c) {
     if (c.type().id() == cudf::type_id::LIST) {
       auto const& list_col = cudf::lists_column_view(c);
-      CUDF_EXPECTS(list_col.child().type().id() != cudf::type_id::STRUCT,
-                   "Cannot compute hash of a table with a LIST of STRUCT columns.");
+      JNI_EXPECTS(list_col.child().type().id() != cudf::type_id::STRUCT,
+                  "Cannot compute hash of a table with a LIST of STRUCT columns.");
       check_column(list_col.child());
     } else if (c.type().id() == cudf::type_id::STRUCT) {
       for (auto child = c.child_begin(); child != c.child_end(); ++child) {
@@ -246,8 +246,8 @@ std::unique_ptr<cudf::column> murmur_hash3_32_pmod(cudf::table_view const& input
                                                    rmm::device_async_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
-  CUDF_EXPECTS(num_partitions > 0, "Number of partitions must be positive");
-  CUDF_EXPECTS(input.num_columns() > 0, "Murmur3 hashing requires at least 1 column of input");
+  JNI_EXPECTS(num_partitions > 0, "Number of partitions must be positive");
+  JNI_EXPECTS(input.num_columns() > 0, "Murmur3 hashing requires at least 1 column of input");
   return murmur_hash3_32_impl(
     input,
     seed,

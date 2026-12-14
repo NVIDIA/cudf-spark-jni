@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "exception_with_row_index.hpp"
 #include "like.hpp"
 #include "nvtx_ranges.hpp"
@@ -65,11 +66,11 @@ void validate_patterns(cudf::strings_column_view const& input,
 {
   if (input.is_empty()) { return; }
 
-  CUDF_EXPECTS(input.size() == patterns.size(), "Number of patterns must match the input size");
-  CUDF_EXPECTS(!patterns.has_nulls(), "Parameter patterns must not contain nulls");
-  CUDF_EXPECTS(escape_character.is_valid(stream), "Escape character must be valid");
+  JNI_EXPECTS(input.size() == patterns.size(), "Number of patterns must match the input size");
+  JNI_EXPECTS(!patterns.has_nulls(), "Parameter patterns must not contain nulls");
+  JNI_EXPECTS(escape_character.is_valid(stream), "Escape character must be valid");
   auto const escape = escape_character.value(stream);
-  CUDF_EXPECTS(escape.size_bytes() == 1, "Escape character must contain exactly one ASCII byte");
+  JNI_EXPECTS(escape.size_bytes() == 1, "Escape character must contain exactly one ASCII byte");
 
   auto const d_input = cudf::column_device_view::create(
     input.parent(), stream, cudf::get_current_device_resource_ref());

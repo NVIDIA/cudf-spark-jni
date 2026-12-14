@@ -167,8 +167,8 @@ std::unique_ptr<cudf::column> round(cudf::column_view const& input,
                                     rmm::device_async_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
-  CUDF_EXPECTS(cudf::is_numeric(input.type()) || cudf::is_fixed_point(input.type()),
-               "Only integral/floating point/fixed point currently supported.");
+  JNI_EXPECTS(cudf::is_numeric(input.type()) || cudf::is_fixed_point(input.type()),
+              "Only integral/floating point/fixed point currently supported.");
 
   if (!cudf::is_floating_point(input.type())) {
     return cudf::round_decimal(input, decimal_places, method, stream, mr);

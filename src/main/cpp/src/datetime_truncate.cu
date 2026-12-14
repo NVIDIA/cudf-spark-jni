@@ -331,16 +331,16 @@ std::unique_ptr<cudf::column> truncate_dispatcher(cudf::column_view const& datet
 
 void check_type(cudf::column_view const& datetime)
 {
-  CUDF_EXPECTS(datetime.type().id() == cudf::type_id::TIMESTAMP_DAYS ||
-                 datetime.type().id() == cudf::type_id::TIMESTAMP_MICROSECONDS,
-               "The date/time input must be either day or microsecond timestamps.");
+  JNI_EXPECTS(datetime.type().id() == cudf::type_id::TIMESTAMP_DAYS ||
+                datetime.type().id() == cudf::type_id::TIMESTAMP_MICROSECONDS,
+              "The date/time input must be either day or microsecond timestamps.");
 }
 
 void check_types(cudf::column_view const& datetime, cudf::column_view const& format)
 {
   check_type(datetime);
-  CUDF_EXPECTS(format.type().id() == cudf::type_id::STRING,
-               "The format input must be of string type.");
+  JNI_EXPECTS(format.type().id() == cudf::type_id::STRING,
+              "The format input must be of string type.");
 }
 
 }  // namespace
@@ -351,9 +351,9 @@ std::unique_ptr<cudf::column> truncate(cudf::column_view const& datetime,
                                        rmm::device_async_resource_ref mr)
 {
   check_types(datetime, format);
-  CUDF_EXPECTS(datetime.size() == 1 || datetime.size() == format.size(),
-               "The input date/time column must have exactly one row or the same number of rows as "
-               "the format column.");
+  JNI_EXPECTS(datetime.size() == 1 || datetime.size() == format.size(),
+              "The input date/time column must have exactly one row or the same number of rows as "
+              "the format column.");
   auto const size = format.size();
   if (size == 0 || datetime.size() == datetime.null_count() ||
       format.size() == format.null_count()) {

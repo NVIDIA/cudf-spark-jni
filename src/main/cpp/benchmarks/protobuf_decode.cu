@@ -158,8 +158,8 @@ std::unique_ptr<cudf::column> make_binary_column(std::vector<std::vector<uint8_t
   h_offsets[0] = 0;
   for (size_t i = 0; i < messages.size(); i++) {
     auto const next_offset = static_cast<size_t>(h_offsets[i]) + messages[i].size();
-    CUDF_EXPECTS(std::in_range<int32_t>(next_offset),
-                 "benchmark input exceeds the LIST offset range");
+    JNI_EXPECTS(std::in_range<int32_t>(next_offset),
+                "benchmark input exceeds the LIST offset range");
     h_offsets[i + 1] = static_cast<int32_t>(next_offset);
   }
   int32_t const total_bytes = h_offsets.back();
@@ -799,8 +799,8 @@ void encode_string_field_record(std::vector<uint8_t>& buf,
 {
   encode_tag(buf, field_number, static_cast<int>(proto_wire_type::LEN));
   encode_varint(buf, value.size());
-  CUDF_EXPECTS(std::in_range<int32_t>(buf.size()) && std::in_range<int32_t>(value.size()),
-               "protobuf benchmark field exceeds supported range");
+  JNI_EXPECTS(std::in_range<int32_t>(buf.size()) && std::in_range<int32_t>(value.size()),
+              "protobuf benchmark field exceeds supported range");
   auto const data_offset = static_cast<uint32_t>(buf.size());
   buf.insert(buf.end(), value.begin(), value.end());
   occurrences.push_back({row_idx, data_offset, static_cast<uint32_t>(value.size())});
@@ -854,8 +854,8 @@ struct RepeatedChildStringOnlyCase {
                                      row);
         }
       }
-      CUDF_EXPECTS(std::in_range<int32_t>(message.size()),
-                   "protobuf benchmark parent exceeds supported length");
+      JNI_EXPECTS(std::in_range<int32_t>(message.size()),
+                  "protobuf benchmark parent exceeds supported length");
       result.parent_locations[row] = {0, static_cast<uint32_t>(message.size())};
     }
     return result;
@@ -867,7 +867,7 @@ void copy_to_device(rmm::device_uvector<T>& destination,
                     std::vector<T> const& source,
                     cuda::stream_ref stream)
 {
-  CUDF_EXPECTS(destination.size() == source.size(), "benchmark H2D size mismatch");
+  JNI_EXPECTS(destination.size() == source.size(), "benchmark H2D size mismatch");
   if (!source.empty()) {
     CUDF_CUDA_TRY(cudf_spark_jni::memcpy_async(
       destination.data(), source.data(), source.size() * sizeof(T), stream));
@@ -881,8 +881,8 @@ void expect_no_protobuf_error(rmm::device_uvector<protobuf_detail::protobuf_erro
   CUDF_CUDA_TRY(cudf_spark_jni::memcpy_async(
     &host_error, error.data(), sizeof(protobuf_detail::protobuf_error), stream));
   stream.sync();
-  CUDF_EXPECTS(host_error == protobuf_detail::protobuf_error::NONE,
-               protobuf_detail::error_message(host_error));
+  JNI_EXPECTS(host_error == protobuf_detail::protobuf_error::NONE,
+              protobuf_detail::error_message(host_error));
 }
 
 struct repeated_child_count_scan_work {
@@ -1406,8 +1406,8 @@ static void BM_protobuf_repeated_child_string_count_scan(nvbench::state& state)
           occurrence_counts.data(), child_idx, num_repeated_children});
       auto const actual_total = thrust::reduce(
         rmm::exec_policy_nosync(stream, mr), counts_begin, counts_begin + num_rows, int64_t{0});
-      CUDF_EXPECTS(actual_total == work.total_count,
-                   "repeated child count differs from generated benchmark data");
+      JNI_EXPECTS(actual_total == work.total_count,
+                  "repeated child count differs from generated benchmark data");
       thrust::exclusive_scan(rmm::exec_policy_nosync(stream, mr),
                              counts_begin,
                              counts_begin + num_rows,

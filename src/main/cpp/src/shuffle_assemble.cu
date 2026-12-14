@@ -1950,8 +1950,8 @@ shuffle_assemble_result shuffle_assemble(shuffle_split_metadata const& metadata,
   auto temp_mr = cudf::get_current_device_resource_ref();
 
   // trim off trailing empty partitions to handle ambiguities with copying offsets
-  CUDF_EXPECTS(_partition_offsets.size() > 0,
-               "Encountered an invalid offset buffer in shuffle_assemble");
+  JNI_EXPECTS(_partition_offsets.size() > 0,
+              "Encountered an invalid offset buffer in shuffle_assemble");
   auto iter = thrust::make_transform_iterator(
     thrust::counting_iterator(size_t{0}),
     cuda::proclaim_return_type<size_t>(

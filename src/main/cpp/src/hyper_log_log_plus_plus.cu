@@ -886,7 +886,7 @@ std::unique_ptr<cudf::column> group_hyper_log_log_plus_plus(
   cuda::stream_ref stream,
   rmm::device_async_resource_ref mr)
 {
-  CUDF_EXPECTS(precision >= 4, "HyperLogLogPlusPlus requires precision bigger than 4.");
+  JNI_EXPECTS(precision >= 4, "HyperLogLogPlusPlus requires precision bigger than 4.");
   auto adjust_precision = precision > MAX_PRECISION ? MAX_PRECISION : precision;
   return group_hllpp(input, num_groups, group_labels, adjust_precision, stream, mr);
 }
@@ -899,17 +899,17 @@ std::unique_ptr<cudf::column> group_merge_hyper_log_log_plus_plus(
   cuda::stream_ref stream,
   rmm::device_async_resource_ref mr)
 {
-  CUDF_EXPECTS(precision >= 4, "HyperLogLogPlusPlus requires precision bigger than 4.");
-  CUDF_EXPECTS(input.type().id() == cudf::type_id::STRUCT,
-               "HyperLogLogPlusPlus buffer type must be a STRUCT of long columns.");
+  JNI_EXPECTS(precision >= 4, "HyperLogLogPlusPlus requires precision bigger than 4.");
+  JNI_EXPECTS(input.type().id() == cudf::type_id::STRUCT,
+              "HyperLogLogPlusPlus buffer type must be a STRUCT of long columns.");
   for (auto i = 0; i < input.num_children(); i++) {
-    CUDF_EXPECTS(input.child(i).type().id() == cudf::type_id::INT64,
-                 "HyperLogLogPlusPlus buffer type must be a STRUCT of long columns.");
+    JNI_EXPECTS(input.child(i).type().id() == cudf::type_id::INT64,
+                "HyperLogLogPlusPlus buffer type must be a STRUCT of long columns.");
   }
   auto adjust_precision   = precision > MAX_PRECISION ? MAX_PRECISION : precision;
   auto expected_num_longs = (1 << adjust_precision) / REGISTERS_PER_LONG + 1;
-  CUDF_EXPECTS(input.num_children() == expected_num_longs,
-               "The num of long columns in input is incorrect.");
+  JNI_EXPECTS(input.num_children() == expected_num_longs,
+              "The num of long columns in input is incorrect.");
   return group_merge_hllpp(input, num_groups, group_labels, adjust_precision, stream, mr);
 }
 
@@ -918,7 +918,7 @@ std::unique_ptr<cudf::scalar> reduce_hyper_log_log_plus_plus(cudf::column_view c
                                                              cuda::stream_ref stream,
                                                              rmm::device_async_resource_ref mr)
 {
-  CUDF_EXPECTS(precision >= 4, "HyperLogLogPlusPlus requires precision bigger than 4.");
+  JNI_EXPECTS(precision >= 4, "HyperLogLogPlusPlus requires precision bigger than 4.");
   auto adjust_precision = precision > MAX_PRECISION ? MAX_PRECISION : precision;
   return reduce_hllpp(input, adjust_precision, stream, mr);
 }
@@ -929,17 +929,17 @@ std::unique_ptr<cudf::scalar> reduce_merge_hyper_log_log_plus_plus(
   cuda::stream_ref stream,
   rmm::device_async_resource_ref mr)
 {
-  CUDF_EXPECTS(precision >= 4, "HyperLogLogPlusPlus requires precision bigger than 4.");
-  CUDF_EXPECTS(input.type().id() == cudf::type_id::STRUCT,
-               "HyperLogLogPlusPlus buffer type must be a STRUCT of long columns.");
+  JNI_EXPECTS(precision >= 4, "HyperLogLogPlusPlus requires precision bigger than 4.");
+  JNI_EXPECTS(input.type().id() == cudf::type_id::STRUCT,
+              "HyperLogLogPlusPlus buffer type must be a STRUCT of long columns.");
   for (auto i = 0; i < input.num_children(); i++) {
-    CUDF_EXPECTS(input.child(i).type().id() == cudf::type_id::INT64,
-                 "HyperLogLogPlusPlus buffer type must be a STRUCT of long columns.");
+    JNI_EXPECTS(input.child(i).type().id() == cudf::type_id::INT64,
+                "HyperLogLogPlusPlus buffer type must be a STRUCT of long columns.");
   }
   auto adjust_precision   = precision > MAX_PRECISION ? MAX_PRECISION : precision;
   auto expected_num_longs = (1 << adjust_precision) / REGISTERS_PER_LONG + 1;
-  CUDF_EXPECTS(input.num_children() == expected_num_longs,
-               "The num of long columns in input is incorrect.");
+  JNI_EXPECTS(input.num_children() == expected_num_longs,
+              "The num of long columns in input is incorrect.");
   return reduce_merge_hllpp(input, adjust_precision, stream, mr);
 }
 
@@ -948,12 +948,12 @@ std::unique_ptr<cudf::column> estimate_from_hll_sketches(cudf::column_view const
                                                          cuda::stream_ref stream,
                                                          rmm::device_async_resource_ref mr)
 {
-  CUDF_EXPECTS(precision >= 4, "HyperLogLogPlusPlus requires precision bigger than 4.");
-  CUDF_EXPECTS(input.type().id() == cudf::type_id::STRUCT,
-               "HyperLogLogPlusPlus buffer type must be a STRUCT of long columns.");
+  JNI_EXPECTS(precision >= 4, "HyperLogLogPlusPlus requires precision bigger than 4.");
+  JNI_EXPECTS(input.type().id() == cudf::type_id::STRUCT,
+              "HyperLogLogPlusPlus buffer type must be a STRUCT of long columns.");
   for (auto i = 0; i < input.num_children(); i++) {
-    CUDF_EXPECTS(input.child(i).type().id() == cudf::type_id::INT64,
-                 "HyperLogLogPlusPlus buffer type must be a STRUCT of long columns.");
+    JNI_EXPECTS(input.child(i).type().id() == cudf::type_id::INT64,
+                "HyperLogLogPlusPlus buffer type must be a STRUCT of long columns.");
   }
   auto const input_iter = cudf_spark_jni::util::make_counting_transform_iterator(
     0, [&](int i) { return input.child(i).begin<int64_t>(); });

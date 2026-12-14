@@ -158,14 +158,14 @@ std::unique_ptr<cudf::column> generate_input(std::size_t size_bytes,
     }
   } else {
     auto const num_digits = options.key_name_len - 1;
-    CUDF_EXPECTS(num_digits > 0, "key_name_len must be at least 2 to hold 'k' plus one digit");
+    JNI_EXPECTS(num_digits > 0, "key_name_len must be at least 2 to hold 'k' plus one digit");
     // The largest index (num_keys - 1) must fit in `num_digits` decimal digits without truncation.
     auto max_representable = std::size_t{1};
     for (int d = 0; d < num_digits && max_representable < num_keys; ++d) {
       max_representable *= 10;
     }
-    CUDF_EXPECTS(num_keys <= max_representable,
-                 "key_name_len has too few digits to keep all key names unique");
+    JNI_EXPECTS(num_keys <= max_representable,
+                "key_name_len has too few digits to keep all key names unique");
     std::string name_str(static_cast<std::size_t>(options.key_name_len), '\0');
     for (std::size_t i = 0; i < num_keys; ++i) {
       std::snprintf(name_str.data(), name_str.size() + 1, "k%0*zu", num_digits, i);

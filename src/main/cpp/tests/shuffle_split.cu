@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "shuffle_split.hpp"
 #include "test_utilities.hpp"
 #include "utilities/iterator.cuh"
@@ -54,7 +55,7 @@ cudf_spark_jni::shuffle_split_result reshape_partitions(
   cuda::stream_ref stream,
   rmm::device_async_resource_ref mr)
 {
-  CUDF_EXPECTS(remaps.size() == partition_offsets.size() - 1, "Invaid remaps vector size");
+  JNI_EXPECTS(remaps.size() == partition_offsets.size() - 1, "Invaid remaps vector size");
   auto temp_mr = cudf::get_current_device_resource_ref();
 
   // generate new partition offsets
@@ -137,8 +138,8 @@ auto run_split(cudf::table_view const& tbl,
 
   // maybe reshape the results
   if (remaps.size() > 0) {
-    CUDF_EXPECTS(remaps.size() == splits.size() + 1, "Invalid remap vector size");
-    CUDF_EXPECTS(remaps.size() == split_data.offsets.size() - 1, "Invaid remaps vector size");
+    JNI_EXPECTS(remaps.size() == splits.size() + 1, "Invalid remap vector size");
+    JNI_EXPECTS(remaps.size() == split_data.offsets.size() - 1, "Invaid remaps vector size");
     auto reshaped_table = reshape_table(tbl, splits, remaps);
     auto reshaped_data  = reshape_partitions(
       {static_cast<uint8_t*>(split_data.partitions->data()), split_data.partitions->size()},
@@ -443,12 +444,12 @@ TEST_F(ShuffleSplitTests, PurgeNulls)
                                                cudf::get_current_device_resource_ref()},
     std::move(validity_buffer),
     0);
-  CUDF_EXPECTS(col->nullable(), "Expected a nullable input column");
+  JNI_EXPECTS(col->nullable(), "Expected a nullable input column");
 
   cudf::table_view tbl{{*col}};
   auto result = run_split(tbl, {});
-  CUDF_EXPECTS(!make_table_view(result).column(0).nullable(),
-               "Got a nullable column when none was expected");
+  JNI_EXPECTS(!make_table_view(result).column(0).nullable(),
+              "Got a nullable column when none was expected");
 }
 
 TEST_F(ShuffleSplitTests, EmptyOffsets)
@@ -467,7 +468,7 @@ TEST_F(ShuffleSplitTests, EmptyOffsets)
                                       0,
                                       cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
   cudf::lists_column_view lcv(*col0);
-  CUDF_EXPECTS(lcv.child().num_children() == 0, "String column is expected to have no offsets");
+  JNI_EXPECTS(lcv.child().num_children() == 0, "String column is expected to have no offsets");
 
   // list<list<int>> with empty inner list
   cudf::test::lists_column_wrapper<int> list0{};
@@ -884,8 +885,8 @@ TEST_F(ShuffleSplitTests, MixedValidity)
 
   auto run_mixed_null_split =
     [stream, mr](int num_rows, std::vector<int> const& splits, std::vector<bool> const& has_nulls) {
-      CUDF_EXPECTS(has_nulls.size() == splits.size() + 1,
-                   "Invalid set of splits and has_nulls vectors");
+      JNI_EXPECTS(has_nulls.size() == splits.size() + 1,
+                  "Invalid set of splits and has_nulls vectors");
 
       auto value_iter =
         cudf_spark_jni::util::make_counting_transform_iterator(0, [](int i) { return i; });

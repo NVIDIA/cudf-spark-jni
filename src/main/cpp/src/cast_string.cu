@@ -776,7 +776,7 @@ struct string_to_integer_impl {
                                      cuda::stream_ref stream,
                                      rmm::device_async_resource_ref mr)
   {
-    CUDF_EXPECTS(string_col.offset() == 0, "string_to_integer_impl requires a zero-offset input.");
+    JNI_EXPECTS(string_col.offset() == 0, "string_to_integer_impl requires a zero-offset input.");
 
     if (string_col.size() == 0) {
       return std::make_unique<column>(data_type{type_to_id<T>()},
@@ -857,7 +857,7 @@ struct string_to_decimal_impl {
                                      cuda::stream_ref stream,
                                      rmm::device_async_resource_ref mr)
   {
-    CUDF_EXPECTS(string_col.offset() == 0, "string_to_decimal_impl requires a zero-offset input.");
+    JNI_EXPECTS(string_col.offset() == 0, "string_to_decimal_impl requires a zero-offset input.");
 
     using Type = device_storage_type_t<T>;
 
@@ -975,9 +975,9 @@ std::unique_ptr<column> string_to_decimal(int32_t precision,
 {
   SRJ_FUNC_RANGE();
 
-  CUDF_EXPECTS(json_quote_counts.empty() ||
-                 json_quote_counts.size() == static_cast<std::size_t>(string_col.size()),
-               "JSON quote counts must be empty or have one entry per input string.");
+  JNI_EXPECTS(json_quote_counts.empty() ||
+                json_quote_counts.size() == static_cast<std::size_t>(string_col.size()),
+              "JSON quote counts must be empty or have one entry per input string.");
 
   data_type dtype = [precision, scale]() {
     if (precision <= cuda::std::numeric_limits<int32_t>::digits10)

@@ -52,7 +52,7 @@ void assert_start_is_not_zero(column_device_view const& start, cuda::stream_ref 
                      if (start.is_null(index)) return true;
                      return start.element<int32_t>(index) != 0;
                    }));
-  CUDF_EXPECTS(start_valid, "Invalid start value: start must not be 0");
+  JNI_EXPECTS(start_valid, "Invalid start value: start must not be 0");
 }
 
 void assert_length_is_not_negative(column_device_view const& length, cuda::stream_ref stream)
@@ -65,7 +65,7 @@ void assert_length_is_not_negative(column_device_view const& length, cuda::strea
                      if (length.is_null(index)) return true;
                      return length.element<int32_t>(index) >= 0;
                    }));
-  CUDF_EXPECTS(length_valid, "Invalid length value: length must be >= 0");
+  JNI_EXPECTS(length_valid, "Invalid length value: length must be >= 0");
 }
 
 struct int_iterator_from_scalar {
@@ -228,8 +228,8 @@ std::unique_ptr<cudf::column> list_slice(lists_column_view const& input,
                                          rmm::device_async_resource_ref mr)
 {
   if (check_start_length) {
-    CUDF_EXPECTS(start != 0, "Invalid start value: start must not be 0");
-    CUDF_EXPECTS(length >= 0, "Invalid length value: length must be >= 0");
+    JNI_EXPECTS(start != 0, "Invalid start value: start must not be 0");
+    JNI_EXPECTS(length >= 0, "Invalid length value: length must be >= 0");
   }
 
   auto const num_rows = input.size();
@@ -251,14 +251,14 @@ std::unique_ptr<cudf::column> list_slice(lists_column_view const& input,
                                          cuda::stream_ref stream,
                                          rmm::device_async_resource_ref mr)
 {
-  CUDF_EXPECTS(length.type().id() == type_id::INT32,
-               "Invalid length type: length must be INT32",
-               cudf::data_type_error);
-  CUDF_EXPECTS(input.size() == length.size(), "Input and length size mismatch");
+  JNI_EXPECTS(length.type().id() == type_id::INT32,
+              "Invalid length type: length must be INT32",
+              cudf::data_type_error);
+  JNI_EXPECTS(input.size() == length.size(), "Input and length size mismatch");
 
   auto const length_cdv = column_device_view::create(length, stream);
   if (check_start_length) {
-    CUDF_EXPECTS(start != 0, "Invalid start value: start must not be 0");
+    JNI_EXPECTS(start != 0, "Invalid start value: start must not be 0");
     assert_length_is_not_negative(*length_cdv, stream);
   }
 
@@ -284,15 +284,15 @@ std::unique_ptr<cudf::column> list_slice(lists_column_view const& input,
                                          cuda::stream_ref stream,
                                          rmm::device_async_resource_ref mr)
 {
-  CUDF_EXPECTS(start.type().id() == type_id::INT32,
-               "Invalid start type: start must be INT32",
-               cudf::data_type_error);
-  CUDF_EXPECTS(input.size() == start.size(), "Input and start size mismatch");
+  JNI_EXPECTS(start.type().id() == type_id::INT32,
+              "Invalid start type: start must be INT32",
+              cudf::data_type_error);
+  JNI_EXPECTS(input.size() == start.size(), "Input and start size mismatch");
 
   auto const start_cdv = column_device_view::create(start, stream);
   if (check_start_length) {
     assert_start_is_not_zero(*start_cdv, stream);
-    CUDF_EXPECTS(length >= 0, "Invalid length value: length must be >= 0");
+    JNI_EXPECTS(length >= 0, "Invalid length value: length must be >= 0");
   }
 
   auto const num_rows = input.size();
@@ -317,14 +317,14 @@ std::unique_ptr<cudf::column> list_slice(lists_column_view const& input,
                                          cuda::stream_ref stream,
                                          rmm::device_async_resource_ref mr)
 {
-  CUDF_EXPECTS(start.type().id() == type_id::INT32,
-               "Invalid start type: start must be INT32",
-               cudf::data_type_error);
-  CUDF_EXPECTS(length.type().id() == type_id::INT32,
-               "Invalid length type: length must be INT32",
-               cudf::data_type_error);
-  CUDF_EXPECTS(input.size() == start.size(), "Input and start size mismatch");
-  CUDF_EXPECTS(input.size() == length.size(), "Input and length size mismatch");
+  JNI_EXPECTS(start.type().id() == type_id::INT32,
+              "Invalid start type: start must be INT32",
+              cudf::data_type_error);
+  JNI_EXPECTS(length.type().id() == type_id::INT32,
+              "Invalid length type: length must be INT32",
+              cudf::data_type_error);
+  JNI_EXPECTS(input.size() == start.size(), "Input and start size mismatch");
+  JNI_EXPECTS(input.size() == length.size(), "Input and length size mismatch");
 
   auto const start_cdv  = column_device_view::create(start, stream);
   auto const length_cdv = column_device_view::create(length, stream);

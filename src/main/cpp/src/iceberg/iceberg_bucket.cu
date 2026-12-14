@@ -400,7 +400,7 @@ std::unique_ptr<cudf::column> compute_bucket_impl(cudf::column_view const& input
                                                   cuda::stream_ref stream,
                                                   rmm::device_async_resource_ref mr)
 {
-  CUDF_EXPECTS(num_buckets > 0, "num_buckets must be positive");
+  JNI_EXPECTS(num_buckets > 0, "num_buckets must be positive");
 
   cudf::size_type num_rows = input.size();
   if (num_rows == 0) { return cudf::make_empty_column(cudf::type_id::INT32); }
@@ -448,7 +448,7 @@ std::unique_ptr<cudf::column> compute_bucket_impl(cudf::column_view const& input
       // Binary is represented as LIST of UINT8
       cudf::lists_column_view list_col(input);
       auto const child = list_col.child();
-      CUDF_EXPECTS(child.type().id() == cudf::type_id::UINT8, "Binary type must be LIST of UINT8");
+      JNI_EXPECTS(child.type().id() == cudf::type_id::UINT8, "Binary type must be LIST of UINT8");
 
       auto const offsets_view = list_col.offsets();
       generate_buckets(bucket_binary_fn{child.begin<uint8_t>(),

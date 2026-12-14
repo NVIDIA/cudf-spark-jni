@@ -403,7 +403,7 @@ void BM_get_json_object_last_non_null(nvbench::state& state)
       path_list{path_tuple{instruction_t::NAMED, std::string(e.segments[0]), -1}});
     if (top_level.size() == num_paths) { break; }
   }
-  CUDF_EXPECTS(top_level.size() == num_paths, "NESTED_135 top-level path count drifted");
+  JNI_EXPECTS(top_level.size() == num_paths, "NESTED_135 top-level path count drifted");
 
   auto const num_rows  = std::max<std::size_t>(size_bytes / (10 * ki_b), 8);
   auto const row_bytes = std::max<std::size_t>(size_bytes / num_rows, 16);

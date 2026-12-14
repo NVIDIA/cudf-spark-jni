@@ -1813,7 +1813,7 @@ merged_group_plan build_merged_named_plan(path_batch const& paths,
                                           std::vector<std::size_t> const& indices,
                                           int max_trie_depth)
 {
-  CUDF_EXPECTS(indices.size() <= k_merged_max_paths, "Too many paths in the merged trie");
+  JNI_EXPECTS(indices.size() <= k_merged_max_paths, "Too many paths in the merged trie");
   struct slot_rec {
     std::string_view name;
     int32_t child = -1;
@@ -1823,12 +1823,12 @@ merged_group_plan build_merged_named_plan(path_batch const& paths,
   std::vector<std::vector<int32_t>> nodes(1);
   for (std::size_t i = 0; i < indices.size(); ++i) {
     auto const path = paths[indices[i]];
-    CUDF_EXPECTS(!path.empty() && path.size() <= static_cast<std::size_t>(max_trie_depth),
-                 "Invalid depth in the merged trie");
+    JNI_EXPECTS(!path.empty() && path.size() <= static_cast<std::size_t>(max_trie_depth),
+                "Invalid depth in the merged trie");
     int32_t node = 0;
     for (std::size_t d = 0; d < path.size(); ++d) {
       auto const& [type, name, index] = path[d];
-      CUDF_EXPECTS(type == path_instruction_type::NAMED, "The merged trie requires named paths");
+      JNI_EXPECTS(type == path_instruction_type::NAMED, "The merged trie requires named paths");
       auto const& children = nodes[node];
       auto const it        = std::find_if(
         children.begin(), children.end(), [&](int32_t child) { return slots[child].name == name; });
@@ -2234,8 +2234,8 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
   auto const rows   = input.size();
   auto const routes = plan_routes(paths, rows, use_last_non_null, scan.min_eligible);
   for (auto const& path : paths) {
-    CUDF_EXPECTS(path.size() <= MAX_JSON_PATH_DEPTH,
-                 "JSON Path has depth exceeds the maximum allowed value.");
+    JNI_EXPECTS(path.size() <= MAX_JSON_PATH_DEPTH,
+                "JSON Path has depth exceeds the maximum allowed value.");
   }
   while (workspace.scratch.size() > count) {
     workspace.scratch.pop_back();
@@ -2275,8 +2275,8 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
       workspace.host_flags.data(), workspace.flags.data(), n + 1, cudaMemcpyDefault, stream.get()));
     stream.sync();
     upload_guard.armed = false;
-    CUDF_EXPECTS(workspace.host_flags[n] == 0,
-                 "The processed input has nesting depth exceeds depth limit.");
+    JNI_EXPECTS(workspace.host_flags[n] == 0,
+                "The processed input has nesting depth exceeds depth limit.");
   };
   run_pass(paths, routes);
   if (routes_out != nullptr) { *routes_out = routes.codes; }
@@ -2285,7 +2285,7 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
   auto const gather = [&](std::vector<std::size_t> const& ids) {
     if (ids.empty()) { return; }
     if (!use_segmented_gather) {
-      CUDF_EXPECTS(
+      JNI_EXPECTS(
         rows < INT32_MAX, "Size of output exceeds the column size limit", std::overflow_error);
       auto const i    = ids.front();
       auto const view = cudf::device_span<row_pair const>{workspace.pairs.data() + i * rows,
@@ -2315,10 +2315,10 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
 
     auto const limit = static_cast<unsigned long long>(cudf::strings::get_offset64_threshold());
     auto const wide  = [limit](output_segment const& col) { return col.bytes >= limit; };
-    CUDF_EXPECTS(rows < INT32_MAX && (cudf::strings::is_large_strings_enabled() ||
-                                      std::none_of(host.begin(), host.begin() + n, wide)),
-                 "Size of output exceeds the column size limit",
-                 std::overflow_error);
+    JNI_EXPECTS(rows < INT32_MAX && (cudf::strings::is_large_strings_enabled() ||
+                                     std::none_of(host.begin(), host.begin() + n, wide)),
+                "Size of output exceeds the column size limit",
+                std::overflow_error);
     for (int64_t p = 0; p < n; ++p) {
       auto& col       = host[p];
       col.offset_type = cudf::data_type{wide(col) ? cudf::type_id::INT64 : cudf::type_id::INT32};
@@ -2412,8 +2412,8 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
   }
   run_pass(retry_paths, retry_routes);
   auto const end = workspace.host_flags.begin() + flagged.size();
-  CUDF_EXPECTS(std::none_of(workspace.host_flags.begin(), end, [](auto v) { return v != 0; }),
-               "Unexpected out-of-bound write in get_json_object kernel.");
+  JNI_EXPECTS(std::none_of(workspace.host_flags.begin(), end, [](auto v) { return v != 0; }),
+              "Unexpected out-of-bound write in get_json_object kernel.");
   // Retry offsets are capacities, not committed lengths; gather from the rewritten pairs.
   gather(flagged);
   return out;
@@ -2667,15 +2667,15 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object_multiple_paths(
   rmm::device_async_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
-  CUDF_EXPECTS(match_policy == named_field_match_policy::LAST_NON_NULL,
-               "Invalid named-field match policy.");
-  CUDF_EXPECTS(std::all_of(json_paths.begin(),
-                           json_paths.end(),
-                           [](auto const& path) {
-                             return path.size() == 1 &&
-                                    std::get<0>(path.front()) == path_instruction_type::NAMED;
-                           }),
-               "LAST_NON_NULL requires paths containing exactly one named instruction.");
+  JNI_EXPECTS(match_policy == named_field_match_policy::LAST_NON_NULL,
+              "Invalid named-field match policy.");
+  JNI_EXPECTS(std::all_of(json_paths.begin(),
+                          json_paths.end(),
+                          [](auto const& path) {
+                            return path.size() == 1 &&
+                                   std::get<0>(path.front()) == path_instruction_type::NAMED;
+                          }),
+              "LAST_NON_NULL requires paths containing exactly one named instruction.");
   return detail::get_json_object(
     input, json_paths, memory_budget_bytes, parallel_override, true, stream, mr);
 }

@@ -750,7 +750,7 @@ std::unique_ptr<cudf::column> create_random_column<cudf::struct_view>(data_profi
       // Adopt remaining children as evenly as possible
       auto const num_to_adopt = cuda::ceil_div(std::distance(current_child, children.end()),
                                                std::distance(current_parent, parents.end()));
-      CUDF_EXPECTS(num_to_adopt > 0, "No children columns left to adopt");
+      JNI_EXPECTS(num_to_adopt > 0, "No children columns left to adopt");
 
       std::vector<std::unique_ptr<cudf::column>> children_to_adopt;
       children_to_adopt.insert(children_to_adopt.end(),
@@ -763,7 +763,7 @@ std::unique_ptr<cudf::column> create_random_column<cudf::struct_view>(data_profi
     }
 
     if (lvl == 1) {
-      CUDF_EXPECTS(parents.size() == 1, "There should be one top-level column");
+      JNI_EXPECTS(parents.size() == 1, "There should be one top-level column");
       return std::move(parents.front());
     }
     children = std::move(parents);
@@ -1010,9 +1010,9 @@ std::unique_ptr<cudf::table> create_random_table(std::vector<cudf::type_id> cons
       return sum + avg_element_size(profile, cudf::data_type(tid));
     });
   std::size_t const num_rows = std::lround(table_bytes.size / avg_row_bytes);
-  CUDF_EXPECTS(num_rows > 0, "Table size is too small for the given data types");
-  CUDF_EXPECTS(num_rows < std::numeric_limits<cudf::size_type>::max(),
-               "Table size is too large for the given data types");
+  JNI_EXPECTS(num_rows > 0, "Table size is too small for the given data types");
+  JNI_EXPECTS(num_rows < std::numeric_limits<cudf::size_type>::max(),
+              "Table size is too large for the given data types");
 
   return create_random_table(
     dtype_ids, row_count{static_cast<cudf::size_type>(num_rows)}, profile, seed);
@@ -1123,8 +1123,8 @@ std::pair<cuda::device_buffer<cudf::bitmask_type>, cudf::size_type> create_rando
   if (not null_probability.has_value()) {
     return {cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED), 0};
   }
-  CUDF_EXPECTS(*null_probability >= 0.0 and *null_probability <= 1.0,
-               "Null probability must be within the range [0.0, 1.0]");
+  JNI_EXPECTS(*null_probability >= 0.0 and *null_probability <= 1.0,
+              "Null probability must be within the range [0.0, 1.0]");
   if (*null_probability == 0.0f) {
     return {cudf::create_null_mask(size, cudf::mask_state::ALL_VALID), 0};
   } else if (*null_probability == 1.0) {

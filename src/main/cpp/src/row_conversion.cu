@@ -1237,7 +1237,7 @@ static int calc_fixed_width_kernel_dims(size_type const num_columns,
   // dimension is associated with one or more warps, that should correspond to the validity
   // words directly.
   int const block_size = (max_block_size / 32) * 32;
-  CUDF_EXPECTS(block_size != 0, "Row size is too large to fit in shared memory");
+  JNI_EXPECTS(block_size != 0, "Row size is too large to fit in shared memory");
 
   // The maximum number of blocks supported in the x dimension is 2 ^ 31 - 1
   // but in practice having too many can cause some overhead that I don't totally
@@ -1277,8 +1277,8 @@ static std::unique_ptr<column> fixed_width_convert_to_rows(
 {
   int64_t const total_allocation = static_cast<int64_t>(size_per_row) * num_rows;
   // We made a mistake in the split somehow
-  CUDF_EXPECTS(total_allocation < std::numeric_limits<size_type>::max(),
-               "Table is too large to fit!");
+  JNI_EXPECTS(total_allocation < std::numeric_limits<size_type>::max(),
+              "Table is too large to fit!");
 
   // Allocate and set the offsets row for the byte array
   std::unique_ptr<column> offsets =
@@ -1567,15 +1567,15 @@ batch_data build_batches(size_type num_rows,
 
     // If fewer than 32 rows fit before exceeding MAX_BATCH_SIZE, cuda::round_down(batch_size, 32)
     // would yield zero, and last_row_end would never advance. Surface this as an exception instead.
-    CUDF_EXPECTS(ub == search_end || batch_size >= 32,
-                 "Row too large: fewer than 32 rows fit in the 2 GiB row batch limit. "
-                 "Reduce per-row data volume.");
+    JNI_EXPECTS(ub == search_end || batch_size >= 32,
+                "Row too large: fewer than 32 rows fit in the 2 GiB row batch limit. "
+                "Reduce per-row data volume.");
 
     size_type const row_end = ub == search_end ? batch_size + last_row_end
                                                : last_row_end + cuda::round_down(batch_size, 32);
     // Defensive invariant: the while-loop only terminates if last_row_end strictly advances.
-    CUDF_EXPECTS(row_end > last_row_end,
-                 "build_batches did not make positive progress (row_end did not advance).");
+    JNI_EXPECTS(row_end > last_row_end,
+                "build_batches did not make positive progress (row_end did not advance).");
 
     // build offset list for each row in this batch
     auto const num_rows_in_batch = row_end - last_row_end;
@@ -1990,8 +1990,8 @@ std::vector<std::unique_ptr<column>> convert_to_rows(
     auto const variable_width_table =
       select_columns(tbl, [](auto col) { return is_compound(col.type()); });
 
-    CUDF_EXPECTS(!variable_width_table.is_empty(), "No variable-width columns when expected!");
-    CUDF_EXPECTS(variable_width_offsets.has_value(), "No variable width offset data!");
+    JNI_EXPECTS(!variable_width_table.is_empty(), "No variable-width columns when expected!");
+    JNI_EXPECTS(variable_width_offsets.has_value(), "No variable width offset data!");
 
     auto const variable_data_begin = cuda::make_transform_iterator(
       variable_width_table.begin(),
@@ -2099,14 +2099,14 @@ inline bool check_supported_columns(table_view const& tbl, bool fixed_width_only
         "are accepted.";
   bool all_fixed_width = true;
   for (auto const& c : tbl) {
-    CUDF_EXPECTS(is_supported_row_conversion_type(c.type(), fixed_width_only), type_msg);
+    JNI_EXPECTS(is_supported_row_conversion_type(c.type(), fixed_width_only), type_msg);
     all_fixed_width = all_fixed_width && is_fixed_width(c.type());
     // The row_conversion kernels assume column_view::offset() == 0 throughout. A non-zero
     // offset would make data<int8_t>() return a byte-misaligned pointer (head + offset
     // bytes instead of head + offset * sizeof(T)) and would also misalign the null_mask.
-    CUDF_EXPECTS(c.offset() == 0,
-                 "Sliced columns (column_view::offset() != 0) are not supported by row "
-                 "conversion. The caller must materialize a contiguous copy first.");
+    JNI_EXPECTS(c.offset() == 0,
+                "Sliced columns (column_view::offset() != 0) are not supported by row "
+                "conversion. The caller must materialize a contiguous copy first.");
   }
   return all_fixed_width;
 }
@@ -2119,7 +2119,7 @@ inline void check_supported_schema(std::vector<data_type> const& schema, bool fi
         "accepts fixed-width columns."
       : "Unsupported schema type for row conversion. Only fixed-width and STRING are accepted.";
   for (auto const& t : schema) {
-    CUDF_EXPECTS(is_supported_row_conversion_type(t, fixed_width_only), type_msg);
+    JNI_EXPECTS(is_supported_row_conversion_type(t, fixed_width_only), type_msg);
   }
 }
 
@@ -2302,14 +2302,14 @@ std::unique_ptr<table> convert_from_rows(lists_column_view const& input,
   // verify that the types are what we expect
   column_view child    = input.child();
   auto const list_type = child.type().id();
-  CUDF_EXPECTS(list_type == type_id::INT8 || list_type == type_id::UINT8,
-               "Only a list of bytes is supported as input");
+  JNI_EXPECTS(list_type == type_id::INT8 || list_type == type_id::UINT8,
+              "Only a list of bytes is supported as input");
   check_supported_schema(schema, /*fixed_width_only=*/false);
   // The kernels assume both the parent list and its byte child carry no slice offset; otherwise
   // child.data<int8_t>() and the null_mask would point into the middle of the underlying buffers.
-  CUDF_EXPECTS(input.parent().offset() == 0 && child.offset() == 0,
-               "Sliced row list (parent or child offset != 0) is not supported by row "
-               "conversion.");
+  JNI_EXPECTS(input.parent().offset() == 0 && child.offset() == 0,
+              "Sliced row list (parent or child offset != 0) is not supported by row "
+              "conversion.");
 
   // convert any strings in the schema to two int32 columns
   // This allows us to leverage the fixed-width copy code to fill in our offset and string length
@@ -2358,8 +2358,8 @@ std::unique_ptr<table> convert_from_rows(lists_column_view const& input,
                     detail::compute_column_information(schema.begin(), schema.end()).size_per_row,
                     JCUDF_ROW_ALIGNMENT)
                 : size_per_row;
-  CUDF_EXPECTS(static_cast<int64_t>(min_row_bytes) * num_rows <= child.size(),
-               "The layout of the data appears to be off");
+  JNI_EXPECTS(static_cast<int64_t>(min_row_bytes) * num_rows <= child.size(),
+              "The layout of the data appears to be off");
   auto dev_col_starts = make_device_uvector_async(
     column_info.column_starts, stream, rmm::mr::get_current_device_resource_ref());
   auto dev_col_sizes = make_device_uvector_async(
@@ -2631,12 +2631,12 @@ std::unique_ptr<table> convert_from_rows_fixed_width_optimized(lists_column_view
   // verify that the types are what we expect
   column_view child    = input.child();
   auto const list_type = child.type().id();
-  CUDF_EXPECTS(list_type == type_id::INT8 || list_type == type_id::UINT8,
-               "Only a list of bytes is supported as input");
+  JNI_EXPECTS(list_type == type_id::INT8 || list_type == type_id::UINT8,
+              "Only a list of bytes is supported as input");
   check_supported_schema(schema, /*fixed_width_only=*/true);
-  CUDF_EXPECTS(input.parent().offset() == 0 && child.offset() == 0,
-               "Sliced row list (parent or child offset != 0) is not supported by row "
-               "conversion.");
+  JNI_EXPECTS(input.parent().offset() == 0 && child.offset() == 0,
+              "Sliced row list (parent or child offset != 0) is not supported by row "
+              "conversion.");
 
   auto const num_columns = schema.size();
 
@@ -2651,8 +2651,8 @@ std::unique_ptr<table> convert_from_rows_fixed_width_optimized(lists_column_view
   // Ideally we would check that the offsets are all the same, etc. but for now this is probably
   // fine. The product is computed in 64 bits: size_per_row * num_rows overflows int for large
   // inputs.
-  CUDF_EXPECTS(static_cast<int64_t>(size_per_row) * num_rows == child.size(),
-               "The layout of the data appears to be off");
+  JNI_EXPECTS(static_cast<int64_t>(size_per_row) * num_rows == child.size(),
+              "The layout of the data appears to be off");
   auto dev_column_start =
     make_device_uvector_async(column_start, stream, rmm::mr::get_current_device_resource_ref());
   auto dev_column_size =

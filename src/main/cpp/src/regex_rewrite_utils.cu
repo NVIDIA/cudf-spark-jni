@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "nvtx_ranges.hpp"
 
 #include <cudf/column/column_device_view.cuh>
@@ -75,7 +76,7 @@ std::unique_ptr<cudf::column> find_literal_range_pattern(cudf::strings_column_vi
   auto const strings_count = strings.size();
   if (strings_count == 0) { return cudf::make_empty_column(cudf::type_id::BOOL8); }
 
-  CUDF_EXPECTS(prefix.is_valid(stream), "Parameter prefix must be valid.");
+  JNI_EXPECTS(prefix.is_valid(stream), "Parameter prefix must be valid.");
 
   auto const d_prefix       = cudf::string_view(prefix.data(), prefix.size());
   auto const strings_column = cudf::column_device_view::create(

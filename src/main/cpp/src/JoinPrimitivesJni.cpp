@@ -15,6 +15,7 @@
  */
 
 #include "cudf_jni_apis.hpp"
+#include "definitions.hpp"
 #include "jni_compiled_expr.hpp"
 #include "join_primitives.hpp"
 
@@ -39,8 +40,8 @@ jlongArray gather_maps_to_java(
   std::pair<cuda::device_buffer<cudf::size_type>, cuda::device_buffer<cudf::size_type>> gather_maps)
 {
   // Both gather maps must have the same size for paired results
-  CUDF_EXPECTS(gather_maps.first.size() == gather_maps.second.size(),
-               "Left and right gather maps must have the same size");
+  JNI_EXPECTS(gather_maps.first.size() == gather_maps.second.size(),
+              "Left and right gather maps must have the same size");
 
   // Release the underlying device buffers to Java
   auto left_map_buffer = std::make_unique<cuda::device_buffer<std::byte>>(

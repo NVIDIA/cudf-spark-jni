@@ -46,11 +46,11 @@ void check_multiply_inputs(cudf::data_type left_type,
                            bool is_ansi_mode,
                            bool is_try_mode)
 {
-  CUDF_EXPECTS(left_type == right_type, "Input columns must have the same data type");
-  CUDF_EXPECTS(is_basic_spark_numeric(left_type), "Unsupported data type for multiplication.");
-  CUDF_EXPECTS(left_size == right_size, "Input columns must have the same size");
-  CUDF_EXPECTS(!(is_ansi_mode && is_try_mode),
-               "Cannot enable both ANSI mode and TRY mode at the same time");
+  JNI_EXPECTS(left_type == right_type, "Input columns must have the same data type");
+  JNI_EXPECTS(is_basic_spark_numeric(left_type), "Unsupported data type for multiplication.");
+  JNI_EXPECTS(left_size == right_size, "Input columns must have the same size");
+  JNI_EXPECTS(!(is_ansi_mode && is_try_mode),
+              "Cannot enable both ANSI mode and TRY mode at the same time");
 }
 
 /**

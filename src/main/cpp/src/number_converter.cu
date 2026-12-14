@@ -488,27 +488,27 @@ void check_types(convert_number_t const& input,
   // check input type
   if (is_cv(input)) {
     auto const input_cv = std::get<cudf::column_view>(input);
-    CUDF_EXPECTS(input_cv.type().id() == cudf::type_id::STRING,
-                 "Input column must be of type STRING");
+    JNI_EXPECTS(input_cv.type().id() == cudf::type_id::STRING,
+                "Input column must be of type STRING");
   } else {
     auto const input_scalar = std::get<cudf::string_scalar>(input);
-    CUDF_EXPECTS(input_scalar.type().id() == cudf::type_id::STRING,
-                 "Input scalar must be of type STRING");
-    CUDF_EXPECTS(input_scalar.is_valid(stream), "Input scalar must be valid");
+    JNI_EXPECTS(input_scalar.type().id() == cudf::type_id::STRING,
+                "Input scalar must be of type STRING");
+    JNI_EXPECTS(input_scalar.is_valid(stream), "Input scalar must be valid");
   }
 
   // check from_base type
   if (is_cv(from_base)) {
     auto const from_base_cv = std::get<cudf::column_view>(from_base);
-    CUDF_EXPECTS(from_base_cv.type().id() == cudf::type_id::INT32,
-                 "From base column must be of type INT32");
+    JNI_EXPECTS(from_base_cv.type().id() == cudf::type_id::INT32,
+                "From base column must be of type INT32");
   }
 
   // check to_base type
   if (is_cv(to_base)) {
     auto const to_base_cv = std::get<cudf::column_view>(to_base);
-    CUDF_EXPECTS(to_base_cv.type().id() == cudf::type_id::INT32,
-                 "To base column must be of type INT32");
+    JNI_EXPECTS(to_base_cv.type().id() == cudf::type_id::INT32,
+                "To base column must be of type INT32");
   }
 }
 
