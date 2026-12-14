@@ -236,6 +236,54 @@ public class IpcMemUtilsTest {
   }
 
   @Test
+  void acceptThatLosesTheConnectionToAnotherThreadTimesOut() throws Exception {
+    // Two threads wait on one listener and one connection arrives. Both are woken, one accepts
+    // it, and the other must still return when its timeout passes.
+    String path = dir.resolve("recv.sock").toString();
+    IpcMemUtils.FdReceiver listener = IpcMemUtils.listenFdReceiver(path, 4);
+    IpcMemUtils.FdReceiver other =
+        IpcMemUtils.listenFdReceiver(dir.resolve("other.sock").toString(), 1);
+    AtomicInteger received = new AtomicInteger();
+    AtomicInteger timedOut = new AtomicInteger();
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    Runnable accept = () -> {
+      try {
+        IpcMemUtils.ReceivedFd got = IpcMemUtils.acceptFd(listener.fd, 1000);
+        IpcMemUtils.closeFd(got.fd);
+        received.incrementAndGet();
+      } catch (SocketTimeoutException e) {
+        timedOut.incrementAndGet();
+      } catch (Throwable t) {
+        failure.set(t);
+      }
+    };
+    Thread first = new Thread(accept);
+    Thread second = new Thread(accept);
+    first.start();
+    second.start();
+    try {
+      Thread.sleep(200);
+      IpcMemUtils.sendFd(path, new byte[] {1}, other.fd);
+      first.join(3000);
+      second.join(3000);
+      boolean hung = first.isAlive() || second.isAlive();
+      if (hung) {
+        // Unblock the thread stuck in accept so the test can finish.
+        IpcMemUtils.sendFd(path, new byte[] {2}, other.fd);
+        first.join();
+        second.join();
+      }
+      assertFalse(hung, "an acceptFd that lost the connection did not return by its timeout");
+      assertNull(failure.get());
+      assertEquals(1, received.get());
+      assertEquals(1, timedOut.get());
+    } finally {
+      IpcMemUtils.closeFdReceiver(other);
+      IpcMemUtils.closeFdReceiver(listener);
+    }
+  }
+
+  @Test
   void listenReplacesAStaleSocketThisUserLeftBehind() throws Exception {
     String path = dir.resolve("recv.sock").toString();
 

@@ -265,6 +265,26 @@ bool send_payload_and_fds(
 }
 
 /**
+ * Accepts one connection on the non-blocking {@code listen_fd} before {@code deadline}, or without
+ * a limit if {@code timeout_ms} is negative. Another thread may accept the connection a wait
+ * reported, so the wait repeats until this thread accepts one. The connection is non-blocking.
+ * Returns -1, with a Java exception pending, on timeout or error.
+ */
+int accept_before(JNIEnv* env,
+                  int listen_fd,
+                  int timeout_ms,
+                  std::chrono::steady_clock::time_point deadline)
+{
+  int conn;
+  do {
+    if (!wait_readable(env, listen_fd, timeout_ms, deadline, "accept")) { return -1; }
+    conn = ::accept4(listen_fd, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
+  } while (conn < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK));
+  if (conn < 0) { throw_io(env, "accept", errno); }
+  return conn;
+}
+
+/**
  * Returns the first fd in the SCM_RIGHTS parts of {@code msg}, or -1 if there is none, and closes
  * every other one. Sets {@code n_fds} to the number of fds the message carried.
  */
@@ -291,12 +311,19 @@ int take_first_fd(msghdr& msg, int& n_fds)
 }
 
 /**
- * Receives one message on {@code conn}: its payload into {@code payload}, of {@code capacity}
- * bytes, and its length into {@code len}. Returns the one fd the message carried. Returns -1, with
- * a Java exception pending and no received fd left open, if the receive fails, the peer closed the
- * connection, or the message does not carry exactly one fd and a payload that fits.
+ * Waits, as accept_before does, for one message on the non-blocking {@code conn} and receives
+ * it: its payload into {@code payload}, of {@code capacity} bytes, and its length into {@code len}.
+ * Returns the one fd the message carried. Returns -1, with a Java exception pending and no received
+ * fd left open, on timeout, if the receive fails, if the peer closed the connection, or if the
+ * message does not carry exactly one fd and a payload that fits.
  */
-int receive_one_fd(JNIEnv* env, int conn, void* payload, size_t capacity, ssize_t& len)
+int receive_one_fd(JNIEnv* env,
+                   int conn,
+                   int timeout_ms,
+                   std::chrono::steady_clock::time_point deadline,
+                   void* payload,
+                   size_t capacity,
+                   ssize_t& len)
 {
   iovec iov{payload, capacity};
   alignas(cmsghdr) char ctrl[CMSG_SPACE(sizeof(int))];
@@ -305,9 +332,12 @@ int receive_one_fd(JNIEnv* env, int conn, void* payload, size_t capacity, ssize_
   msg.msg_iovlen     = 1;
   msg.msg_control    = ctrl;
   msg.msg_controllen = sizeof(ctrl);
+  // conn is non-blocking: a wait that reports it readable is followed by a recvmsg that cannot
+  // block, and the wait repeats if that recvmsg finds nothing.
   do {
+    if (!wait_readable(env, conn, timeout_ms, deadline, "recvmsg")) { return -1; }
     len = ::recvmsg(conn, &msg, MSG_CMSG_CLOEXEC);
-  } while (len < 0 && errno == EINTR);
+  } while (len < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK));
   if (len < 0) {
     throw_io(env, "recvmsg", errno);
     return -1;
@@ -355,7 +385,8 @@ JNIEXPORT jlongArray JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_listen
       return nullptr;
     }
     if (!remove_own_socket(env, path)) { return nullptr; }
-    unique_fd sock(::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0));
+    // Non-blocking, so an accept for a connection another thread took does not block.
+    unique_fd sock(::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
     if (sock.get() < 0) {
       throw_io(env, "socket(AF_UNIX, SOCK_SEQPACKET)", errno);
       return nullptr;
@@ -433,15 +464,8 @@ JNIEXPORT jobject JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_acceptFd(
     // One deadline for the whole call: the wait for a connection and the wait for its message.
     auto const deadline =
       std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(timeout, 0));
-    if (!wait_readable(env, listen_fd, timeout, deadline, "accept")) { return nullptr; }
-    int accepted;
-    do {
-      accepted = ::accept4(listen_fd, nullptr, nullptr, SOCK_CLOEXEC);
-    } while (accepted < 0 && errno == EINTR);
-    if (accepted < 0) {
-      throw_io(env, "accept", errno);
-      return nullptr;
-    }
+    int const accepted = accept_before(env, listen_fd, timeout, deadline);
+    if (accepted < 0) { return nullptr; }
 
     // The connection is closed whatever the outcome. Only the received fd outlives this call.
     unique_fd const conn(accepted);
@@ -452,11 +476,11 @@ JNIEXPORT jobject JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_acceptFd(
       throw_io(env, "getsockopt(SO_PEERCRED)", errno);
       return nullptr;
     }
-    if (!wait_readable(env, conn.get(), timeout, deadline, "recvmsg")) { return nullptr; }
 
     std::array<jbyte, MAX_PAYLOAD> payload;
     ssize_t n;
-    int const fd = receive_one_fd(env, conn.get(), payload.data(), payload.size(), n);
+    int const fd =
+      receive_one_fd(env, conn.get(), timeout, deadline, payload.data(), payload.size(), n);
     if (fd < 0) { return nullptr; }
 
     jbyteArray out_payload = env->NewByteArray(static_cast<jsize>(n));
