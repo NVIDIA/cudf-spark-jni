@@ -205,6 +205,7 @@ std::tuple<cuda::device_buffer<char>, char, std::unique_ptr<cudf::column>> unify
   // The bug was fixed in libcudf's JSON reader by the same way like this.
   auto unified_buff =
     cuda::device_buffer<char>(stream, default_mr, concatenated_buff->size() + 1, cuda::no_init);
+  // Device-to-device: no host endpoint, so there is nothing for sync_on_throw to drain.
   JNI_CUDA_TRY(memcpy_async(
     unified_buff.data(), concatenated_buff->data(), concatenated_buff->size(), stream));
   JNI_CUDA_TRY(cudaMemsetAsync(unified_buff.data() + concatenated_buff->size(),
@@ -1718,8 +1719,8 @@ conversion_gates compute_transform_gates(extraction_spec first,
                    });
 
   int32_t gates_host[num_gates];
-  JNI_CUDA_TRY(
-    cudaMemcpyAsync(gates_host, gates.data(), sizeof(gates_host), cudaMemcpyDefault, stream.get()));
+  // No sync_on_throw: nothing throws between this copy and the stream.sync() that follows it.
+  JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(gates_host, gates.data(), sizeof(gates_host), stream));
   stream.sync();
   return {{first, gates_host[0] != 0},
           {second, gates_host[1] != 0},
