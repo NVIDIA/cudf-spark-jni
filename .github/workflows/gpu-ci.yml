@@ -72,16 +72,17 @@ jobs:
           base-branch: ${{ steps.target.outputs.base-branch }}
           selector-job: select
   gpu-test:
-    name: JNI ${{ matrix.classifier }} tests
+    name: JNI ${{ matrix.classifier }} ${{ matrix.architecture }} tests
     needs: select
     if: contains(fromJSON(needs.select.outputs.suites), 'jni')
     strategy:
       fail-fast: false
       matrix:
         classifier: [cuda12, cuda13]
+        architecture: [amd64, arm64]
     runs-on: ubuntu-latest
-    # Six fifteen-minute queues + up to four hours on the allocated worker,
-    # with headroom for dispatch/cleanup.
+    # Up to six fifteen-minute queues (amd64) or four (arm64) + up to four hours
+    # on the allocated worker, with headroom for dispatch/cleanup.
     timeout-minutes: 360
     permissions:
       contents: read
@@ -95,8 +96,8 @@ jobs:
           workflow-ref: ${{ github.ref_name }}
           source-ref: ${{ github.ref }}
           source-sha: ${{ github.sha }}
-          workload: '{"classifier":"${{ matrix.classifier }}","base-branch":"${{ needs.select.outputs.base-branch }}"}'
-          runner-type: gpu-amd64
+          workload: '{"classifier":"${{ matrix.classifier }}","architecture":"${{ matrix.architecture }}","base-branch":"${{ needs.select.outputs.base-branch }}"}'
+          runner-type: gpu-${{ matrix.architecture }}
           queue-policy: standard
           queue-timeout-minutes: '15'
           execution-timeout-minutes: '240'

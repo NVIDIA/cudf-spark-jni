@@ -15,6 +15,7 @@
  */
 
 #include "cast_string.hpp"
+#include "cuda_memcpy.hpp"
 
 #include <cudf/column/column.hpp>
 #include <cudf/column/column_factories.hpp>
@@ -45,7 +46,7 @@
 
 using namespace cudf;
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace detail {
 
@@ -1335,21 +1336,19 @@ std::unique_ptr<column> string_to_float(data_type dtype,
     if (val >= 0) {
       auto const error_row = num_rows - val;
       size_type string_bounds[2];
-      cudaMemcpyAsync(&string_bounds,
-                      &string_col.offsets().data<size_type>()[error_row],
-                      sizeof(size_type) * 2,
-                      cudaMemcpyDefault,
-                      stream.get());
+      CUDF_CUDA_TRY(memcpy_async(&string_bounds,
+                                 &string_col.offsets().data<size_type>()[error_row],
+                                 sizeof(size_type) * 2,
+                                 stream));
       stream.sync();
 
       std::string dest;
       dest.resize(string_bounds[1] - string_bounds[0]);
 
-      cudaMemcpyAsync(dest.data(),
-                      &string_col.chars_begin(stream)[string_bounds[0]],
-                      string_bounds[1] - string_bounds[0],
-                      cudaMemcpyDefault,
-                      stream.get());
+      CUDF_CUDA_TRY(memcpy_async(dest.data(),
+                                 &string_col.chars_begin(stream)[string_bounds[0]],
+                                 string_bounds[1] - string_bounds[0],
+                                 stream));
       stream.sync();
 
       throw cast_error(error_row, dest);
@@ -1479,4 +1478,4 @@ std::unique_ptr<column> parse_csv_float_strings(data_type dtype,
   return out;
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

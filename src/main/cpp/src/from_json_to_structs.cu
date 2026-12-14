@@ -43,6 +43,7 @@
 
 #include <cub/device/device_segmented_reduce.cuh>
 #include <cuda/atomic>
+#include <cuda/buffer>
 #include <cuda/functional>
 #include <cuda/std/functional>
 #include <cuda/std/tuple>
@@ -67,7 +68,7 @@
 #include <utility>
 #include <vector>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace detail {
 
@@ -277,12 +278,11 @@ void nullify_rows(cudf::column& input,
 
   auto const use_word_updates =
     word_updates.size() * sizeof(mask_word_update) < row_indices.size() * sizeof(cudf::size_type);
+  // Synchronous uploads keep the host sources valid until the copy completes, including
+  // CUDA 13's stream-ordered source access, without pinned staging.
   if (use_word_updates) {
-    auto h_word_updates =
-      cudf::detail::make_empty_pinned_vector<mask_word_update>(word_updates.size(), stream);
-    h_word_updates.insert(h_word_updates.end(), word_updates.begin(), word_updates.end());
-    auto d_word_updates = cudf::detail::make_device_uvector_async(
-      h_word_updates, stream, cudf::get_current_device_resource_ref());
+    auto d_word_updates = cudf::detail::make_device_uvector(
+      word_updates, stream, cudf::get_current_device_resource_ref());
     thrust::for_each(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
                      d_word_updates.begin(),
                      d_word_updates.end(),
@@ -290,11 +290,10 @@ void nullify_rows(cudf::column& input,
                        mask_ptr[update.word_index] &= ~update.bits_to_clear;
                      });
   } else {
-    auto h_row_indices =
-      cudf::detail::make_empty_pinned_vector<cudf::size_type>(row_indices.size(), stream);
-    h_row_indices.insert(h_row_indices.end(), row_indices.begin(), row_indices.end());
-    auto d_row_indices = cudf::detail::make_device_uvector_async(
-      h_row_indices, stream, cudf::get_current_device_resource_ref());
+    auto d_row_indices = cudf::detail::make_device_uvector(
+      cudf::host_span<cudf::size_type const>{row_indices.data(), row_indices.size()},
+      stream,
+      cudf::get_current_device_resource_ref());
     thrust::for_each(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
                      d_row_indices.begin(),
                      d_row_indices.end(),
@@ -331,7 +330,7 @@ void nullify_rows(cudf::column& input,
   children.emplace_back(std::move(child_column));
   auto output = std::make_unique<cudf::column>(cudf::data_type{cudf::type_id::LIST},
                                                num_rows,
-                                               rmm::device_buffer{},
+                                               cuda::device_buffer<std::byte>{stream, mr},
                                                std::move(null_mask),
                                                null_count,
                                                std::move(children));
@@ -360,7 +359,7 @@ void nullify_rows(cudf::column& input,
 
   return std::make_unique<cudf::column>(cudf::data_type{cudf::type_id::STRUCT},
                                         num_rows,
-                                        rmm::device_buffer{},
+                                        cuda::device_buffer<std::byte>{stream, mr},
                                         std::move(null_mask),
                                         null_count,
                                         std::move(children));
@@ -378,7 +377,7 @@ using string_index_pair = cuda::std::pair<char const*, cudf::size_type>;
  */
 __device__ char unicode_decimal_digit_to_ascii(cudf::char_utf8 character)
 {
-  auto const code_point = spark_rapids_jni::util::utf8_to_codepoint(character);
+  auto const code_point = cudf_spark_jni::util::utf8_to_codepoint(character);
   if (code_point > 0x00'FFFF) { return '\0'; }
   auto const packed_values = packed_decimal_digit_values_device[code_point / 2];
   auto const digit =
@@ -502,7 +501,7 @@ std::unique_ptr<cudf::column> cast_strings_to_integers(cudf::column_view const& 
                           input_sv.offset(),
                           std::vector<cudf::column_view>{input_sv.offsets()}};
 
-  return spark_rapids_jni::string_to_integer(
+  return cudf_spark_jni::string_to_integer(
     output_type,
     null_count == input.null_count() ? input_sv : cudf::strings_column_view{input_applied_null},
     /*ansi_mode*/ false,
@@ -572,7 +571,7 @@ std::pair<std::unique_ptr<cudf::column>, bool> try_remove_quotes_for_floats(
                      return {str, size};
                    });
 
-  auto const size_it = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto const size_it = cudf_spark_jni::util::make_counting_transform_iterator(
     0,
     cuda::proclaim_return_type<cudf::size_type>(
       [string_pairs = string_pairs.begin()] __device__(cudf::size_type idx) -> cudf::size_type {
@@ -589,7 +588,7 @@ std::pair<std::unique_ptr<cudf::column>, bool> try_remove_quotes_for_floats(
 
   return {cudf::make_strings_column(string_count,
                                     std::move(offsets_column),
-                                    chars_data.release(),
+                                    std::move(chars_data),
                                     input.null_count(),
                                     cudf::copy_bitmask(input, stream, mr)),
           true};
@@ -609,14 +608,14 @@ std::unique_ptr<cudf::column> cast_strings_to_floats(cudf::column_view const& in
   if (allow_nonnumeric_numbers) {
     // Non-numeric numbers are always quoted.
     auto const [removed_quotes, success] = try_remove_quotes_for_floats(input, stream, mr);
-    return spark_rapids_jni::string_to_float(
+    return cudf_spark_jni::string_to_float(
       output_type,
       cudf::strings_column_view{success ? removed_quotes->view() : input},
       /*ansi_mode*/ false,
       stream,
       mr);
   }
-  return spark_rapids_jni::string_to_float(
+  return cudf_spark_jni::string_to_float(
     output_type, cudf::strings_column_view{input}, /*ansi_mode*/ false, stream, mr);
 }
 
@@ -647,7 +646,7 @@ std::unique_ptr<cudf::column> cast_strings_to_decimals(cudf::column_view const& 
 
   {
     using count_type    = cuda::std::tuple<int8_t, int8_t, cudf::size_type>;
-    auto const check_it = spark_rapids_jni::util::make_counting_transform_iterator(
+    auto const check_it = cudf_spark_jni::util::make_counting_transform_iterator(
       0,
       cuda::proclaim_return_type<count_type>([chars =
                                                 input_sv.chars_begin(stream)] __device__(auto idx) {
@@ -655,9 +654,9 @@ std::unique_ptr<cudf::column> cast_strings_to_decimals(cudf::column_view const& 
         auto const is_quote                  = byte == '"';
         auto const should_remove             = is_quote || byte == ',';
         cudf::size_type digit_byte_reduction = 0;
-        if (!spark_rapids_jni::util::is_utf8_continuation_char(static_cast<unsigned char>(byte))) {
+        if (!cudf_spark_jni::util::is_utf8_continuation_char(static_cast<unsigned char>(byte))) {
           cudf::char_utf8 character;
-          auto const character_width = spark_rapids_jni::util::to_char_utf8(chars + idx, character);
+          auto const character_width = cudf_spark_jni::util::to_char_utf8(chars + idx, character);
           if (character_width > 1 && unicode_decimal_digit_to_ascii(character) != '\0') {
             digit_byte_reduction = character_width - 1;
           }
@@ -699,7 +698,7 @@ std::unique_ptr<cudf::column> cast_strings_to_decimals(cudf::column_view const& 
                                        stream.get());
   }
 
-  auto const out_size_it = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto const out_size_it = cudf_spark_jni::util::make_counting_transform_iterator(
     0,
     cuda::proclaim_return_type<cudf::size_type>(
       [offsets               = in_offsets,
@@ -723,19 +722,19 @@ std::unique_ptr<cudf::column> cast_strings_to_decimals(cudf::column_view const& 
   // Direct conversion requires a zero-offset view; sliced inputs are copied below even if their
   // total byte count is unchanged.
   if (input_sv.offset() == 0 && bytes == input_sv.chars_size(stream)) {
-    return spark_rapids_jni::string_to_decimal(precision,
-                                               output_type.scale(),
-                                               input_sv,
-                                               /*ansi_mode*/ false,
-                                               /*strip*/ false,
-                                               cudf::device_span<int8_t const>{quote_counts},
-                                               stream,
-                                               mr);
+    return cudf_spark_jni::string_to_decimal(precision,
+                                             output_type.scale(),
+                                             input_sv,
+                                             /*ansi_mode*/ false,
+                                             /*strip*/ false,
+                                             cudf::device_span<int8_t const>{quote_counts},
+                                             stream,
+                                             mr);
   }
 
   auto const out_offsets =
     cudf::detail::offsetalator_factory::make_input_iterator(offsets_column->view());
-  auto chars_data = rmm::device_uvector<char>(bytes, stream, mr);
+  auto chars_data = cuda::device_buffer<char>(stream, mr, bytes, cuda::no_init);
 
   // Since the strings store decimal numbers, they should not be very long.
   // As such, using one thread per string should be fine.
@@ -755,7 +754,7 @@ std::unique_ptr<cudf::column> cast_strings_to_decimals(cudf::column_view const& 
                      // string. Such string may still contain other alphabet characters, but that
                      // should be handled in the conversion function later on.
                      if (in_size == out_size) {
-                       memcpy(output + out_offsets[idx], input + in_offsets[idx], in_size);
+                       memcpy(&output[out_offsets[idx]], input + in_offsets[idx], in_size);
                      } else {
                        auto const is_quoted = quote_counts[idx] != 0;
                        auto in_ptr          = input + in_offsets[idx];
@@ -764,14 +763,14 @@ std::unique_ptr<cudf::column> cast_strings_to_decimals(cudf::column_view const& 
                        while (in_ptr != in_end) {
                          cudf::char_utf8 character;
                          auto const character_width =
-                           spark_rapids_jni::util::to_char_utf8(in_ptr, character);
+                           cudf_spark_jni::util::to_char_utf8(in_ptr, character);
                          auto const ascii_digit =
                            character_width > 1 ? unicode_decimal_digit_to_ascii(character) : '\0';
                          if (ascii_digit != '\0') {
                            *out_ptr = ascii_digit;
                            ++out_ptr;
                          } else if (!is_quoted || (*in_ptr != '"' && *in_ptr != ',')) {
-                           memcpy(out_ptr, in_ptr, character_width);
+                           memcpy(&*out_ptr, in_ptr, character_width);
                            out_ptr += character_width;
                          }
                          in_ptr += character_width;
@@ -781,18 +780,18 @@ std::unique_ptr<cudf::column> cast_strings_to_decimals(cudf::column_view const& 
 
   auto const unquoted_strings = cudf::make_strings_column(string_count,
                                                           std::move(offsets_column),
-                                                          chars_data.release(),
+                                                          std::move(chars_data),
                                                           input.null_count(),
                                                           cudf::copy_bitmask(input, stream, mr));
 
-  return spark_rapids_jni::string_to_decimal(precision,
-                                             output_type.scale(),
-                                             cudf::strings_column_view{unquoted_strings->view()},
-                                             /*ansi_mode*/ false,
-                                             /*strip*/ false,
-                                             cudf::device_span<int8_t const>{quote_counts},
-                                             stream,
-                                             mr);
+  return cudf_spark_jni::string_to_decimal(precision,
+                                           output_type.scale(),
+                                           cudf::strings_column_view{unquoted_strings->view()},
+                                           /*ansi_mode*/ false,
+                                           /*strip*/ false,
+                                           cudf::device_span<int8_t const>{quote_counts},
+                                           stream,
+                                           mr);
 }
 
 std::pair<std::unique_ptr<cudf::column>, bool> try_remove_quotes(
@@ -836,7 +835,7 @@ std::pair<std::unique_ptr<cudf::column>, bool> try_remove_quotes(
                      return {chars + start_offset, size};
                    });
 
-  auto const size_it = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto const size_it = cudf_spark_jni::util::make_counting_transform_iterator(
     0,
     cuda::proclaim_return_type<cudf::size_type>(
       [string_pairs = string_pairs.begin()] __device__(cudf::size_type idx) -> cudf::size_type {
@@ -855,7 +854,7 @@ std::pair<std::unique_ptr<cudf::column>, bool> try_remove_quotes(
     auto output = cudf::make_strings_column(
       string_count,
       std::move(offsets_column),
-      chars_data.release(),
+      std::move(chars_data),
       0,
       cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED, stream, mr));
 
@@ -872,7 +871,7 @@ std::pair<std::unique_ptr<cudf::column>, bool> try_remove_quotes(
 
   return {cudf::make_strings_column(string_count,
                                     std::move(offsets_column),
-                                    chars_data.release(),
+                                    std::move(chars_data),
                                     input.null_count(),
                                     cudf::copy_bitmask(input.parent(), stream, mr)),
           true};
@@ -1288,4 +1287,4 @@ std::unique_ptr<cudf::column> remove_quotes(cudf::strings_column_view const& inp
   return success ? std::move(removed_quotes) : std::make_unique<cudf::column>(input_cv, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

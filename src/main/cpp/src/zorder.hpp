@@ -25,7 +25,7 @@
 
 #include <memory>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 std::unique_ptr<cudf::column> interleave_bits(
   cudf::table_view const& tbl,
@@ -38,4 +38,4 @@ std::unique_ptr<cudf::column> hilbert_index(
   cuda::stream_ref stream           = cudf::get_default_stream(),
   rmm::device_async_resource_ref mr = rmm::mr::get_current_device_resource_ref());
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

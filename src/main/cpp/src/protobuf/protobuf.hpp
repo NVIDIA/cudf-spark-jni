@@ -30,7 +30,7 @@
 #include <memory>
 #include <vector>
 
-namespace spark_rapids_jni::protobuf {
+namespace cudf_spark_jni::protobuf {
 
 enum class proto_encoding : int {
   DEFAULT     = 0,
@@ -131,4 +131,4 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
                                                         cuda::stream_ref stream,
                                                         rmm::device_async_resource_ref mr);
 
-}  // namespace spark_rapids_jni::protobuf
+}  // namespace cudf_spark_jni::protobuf

@@ -29,7 +29,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_CaseWhen_selectFirstTru
     cudf::jni::native_jpointerArray<cudf::column_view> n_cudf_bool_columns(env, bool_cols);
     auto bool_column_views = n_cudf_bool_columns.get_dereferenced();
     return cudf::jni::release_as_jlong(
-      spark_rapids_jni::select_first_true_index(cudf::table_view(bool_column_views)));
+      cudf_spark_jni::select_first_true_index(cudf::table_view(bool_column_views)));
   }
   JNI_CATCH(env, 0);
 }

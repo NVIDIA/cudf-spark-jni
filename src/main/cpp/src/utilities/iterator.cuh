@@ -21,7 +21,7 @@
 #include <cuda/iterator>
 #include <thrust/iterator/transform_iterator.h>
 
-namespace spark_rapids_jni::util {
+namespace cudf_spark_jni::util {
 
 /**
  * @brief Convenience wrapper for creating a `thrust::transform_iterator` over a
@@ -58,4 +58,4 @@ CUDF_HOST_DEVICE inline auto make_counting_transform_iterator(CountingIterType s
   return thrust::make_transform_iterator(cuda::make_counting_iterator(start), f);
 }
 
-}  // namespace spark_rapids_jni::util
+}  // namespace cudf_spark_jni::util

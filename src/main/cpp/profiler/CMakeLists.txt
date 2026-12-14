@@ -17,15 +17,15 @@ include(../cmake/get_flatbuffers.cmake)
 # ##################################################################################################
 # * flatbuffer generation---------------------------------------------------------------------------
 
-set(SPARK_RAPIDS_JNI_FBS_DIR "${SPARK_RAPIDS_JNI_SOURCE_DIR}/../fbs")
+set(CUDF_SPARK_JNI_FBS_DIR "${CUDF_SPARK_JNI_SOURCE_DIR}/../fbs")
 add_custom_command(
-  OUTPUT ${SPARK_RAPIDS_JNI_GENERATED_INCLUDE_DIR}/profiler_generated.h
-  DEPENDS "${SPARK_RAPIDS_JNI_FBS_DIR}/profiler.fbs"
-  WORKING_DIRECTORY "${SPARK_RAPIDS_JNI_FBS_DIR}"
+  OUTPUT ${CUDF_SPARK_JNI_GENERATED_INCLUDE_DIR}/profiler_generated.h
+  DEPENDS "${CUDF_SPARK_JNI_FBS_DIR}/profiler.fbs"
+  WORKING_DIRECTORY "${CUDF_SPARK_JNI_FBS_DIR}"
   VERBATIM
-  COMMAND ${CMAKE_COMMAND} -E make_directory "${SPARK_RAPIDS_JNI_GENERATED_INCLUDE_DIR}"
+  COMMAND ${CMAKE_COMMAND} -E make_directory "${CUDF_SPARK_JNI_GENERATED_INCLUDE_DIR}"
   COMMAND
-    $<TARGET_FILE:flatbuffers::flatc> --cpp -o "${SPARK_RAPIDS_JNI_GENERATED_INCLUDE_DIR}" profiler.fbs
+    $<TARGET_FILE:flatbuffers::flatc> --cpp -o "${CUDF_SPARK_JNI_GENERATED_INCLUDE_DIR}" profiler.fbs
   COMMENT "Generating profiler flatbuffer code"
 )
 
@@ -36,8 +36,8 @@ add_library(profilerjni SHARED
   ProfilerJni.cpp
   profiler_debug.cpp
   profiler_serializer.cpp
-  "${SPARK_RAPIDS_JNI_GENERATED_SOURCE_DIR}/spark_rapids_jni_version.cpp"
-  "${SPARK_RAPIDS_JNI_GENERATED_INCLUDE_DIR}/profiler_generated.h"
+  "${CUDF_SPARK_JNI_GENERATED_SOURCE_DIR}/cudf_spark_jni_version.cpp"
+  "${CUDF_SPARK_JNI_GENERATED_INCLUDE_DIR}/profiler_generated.h"
 )
 
 set_target_properties(
@@ -55,8 +55,8 @@ target_include_directories(
   profilerjni
   PRIVATE "${JNI_INCLUDE_DIRS}"
           "${CUDAToolkit_INCLUDE_DIRS}"
-          "${SPARK_RAPIDS_JNI_GENERATED_INCLUDE_DIR}"
-          "${SPARK_RAPIDS_JNI_SOURCE_DIR}/src"
+          "${CUDF_SPARK_JNI_GENERATED_INCLUDE_DIR}"
+          "${CUDF_SPARK_JNI_SOURCE_DIR}/src"
 )
 
 find_library(CUPTI_LIBRARY_PATH cupti_static PATHS
@@ -68,18 +68,18 @@ target_link_libraries(profilerjni
   PRIVATE ${CUPTI_LIBRARY_PATH} nvtx3::nvtx3-cpp flatbuffers::flatbuffers
 )
 
-if(SPARK_RAPIDS_JNI_BUILD_TESTS)
+if(CUDF_SPARK_JNI_BUILD_TESTS)
   find_package(Threads REQUIRED)
   add_executable(PROFILER_INIT_TEST
     profiler_init_test.cpp
-    "${SPARK_RAPIDS_JNI_GENERATED_INCLUDE_DIR}/profiler_generated.h"
+    "${CUDF_SPARK_JNI_GENERATED_INCLUDE_DIR}/profiler_generated.h"
   )
   target_compile_features(PROFILER_INIT_TEST PRIVATE cxx_std_20)
   target_include_directories(PROFILER_INIT_TEST PRIVATE
     ${JNI_INCLUDE_DIRS}
     ${CUDAToolkit_INCLUDE_DIRS}
-    "${SPARK_RAPIDS_JNI_GENERATED_INCLUDE_DIR}"
-    "${SPARK_RAPIDS_JNI_SOURCE_DIR}/src"
+    "${CUDF_SPARK_JNI_GENERATED_INCLUDE_DIR}"
+    "${CUDF_SPARK_JNI_SOURCE_DIR}/src"
   )
   target_link_libraries(PROFILER_INIT_TEST PRIVATE
     GTest::gtest_main flatbuffers::flatbuffers Threads::Threads
@@ -91,10 +91,10 @@ if(SPARK_RAPIDS_JNI_BUILD_TESTS)
   set_tests_properties(PROFILER_INIT_TEST PROPERTIES TIMEOUT 30)
 endif()
 
-file(READ "${SPARK_RAPIDS_JNI_FBS_DIR}/profiler.fbs" SPARK_RAPIDS_JNI_PROFILER_SCHEMA)
+file(READ "${CUDF_SPARK_JNI_FBS_DIR}/profiler.fbs" CUDF_SPARK_JNI_PROFILER_SCHEMA)
 configure_file(
   profiler_schema.cpp.in
-  "${SPARK_RAPIDS_JNI_GENERATED_SOURCE_DIR}/profiler_schema.cpp"
+  "${CUDF_SPARK_JNI_GENERATED_SOURCE_DIR}/profiler_schema.cpp"
   @ONLY
 )
 
@@ -103,18 +103,18 @@ add_executable(spark_rapids_profile_converter
   init_nvtxw.cpp
   nvtxw3.cpp
   NvtxwEvents.cpp
-  "${SPARK_RAPIDS_JNI_GENERATED_SOURCE_DIR}/profiler_schema.cpp"
-  "${SPARK_RAPIDS_JNI_GENERATED_SOURCE_DIR}/spark_rapids_jni_version.cpp"
-  "${SPARK_RAPIDS_JNI_GENERATED_INCLUDE_DIR}/profiler_generated.h"
+  "${CUDF_SPARK_JNI_GENERATED_SOURCE_DIR}/profiler_schema.cpp"
+  "${CUDF_SPARK_JNI_GENERATED_SOURCE_DIR}/cudf_spark_jni_version.cpp"
+  "${CUDF_SPARK_JNI_GENERATED_INCLUDE_DIR}/profiler_generated.h"
 )
 
 target_include_directories(
   spark_rapids_profile_converter
   PRIVATE
   "${CUDAToolkit_INCLUDE_DIRS}"
-  "${SPARK_RAPIDS_JNI_SOURCE_DIR}/profiler"
-  "${SPARK_RAPIDS_JNI_SOURCE_DIR}/src"
-  "${SPARK_RAPIDS_JNI_GENERATED_INCLUDE_DIR}"
+  "${CUDF_SPARK_JNI_SOURCE_DIR}/profiler"
+  "${CUDF_SPARK_JNI_SOURCE_DIR}/src"
+  "${CUDF_SPARK_JNI_GENERATED_INCLUDE_DIR}"
 )
 
 target_link_libraries(spark_rapids_profile_converter

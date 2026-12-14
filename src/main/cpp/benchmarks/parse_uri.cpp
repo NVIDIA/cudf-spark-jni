@@ -34,7 +34,7 @@ static void bench_random_parse_uri(nvbench::state& state)
 
   state.exec(nvbench::exec_tag::sync, [&](nvbench::launch& launch) {
     auto out =
-      spark_rapids_jni::parse_uri_to_protocol(cudf::strings_column_view{table->get_column(0)});
+      cudf_spark_jni::parse_uri_to_protocol(cudf::strings_column_view{table->get_column(0)});
   });
 
   state.add_buffer_size(n_rows, "trc", "Total Rows");
@@ -130,7 +130,7 @@ static void bench_parse_uri(nvbench::state& state)
 
   state.exec(nvbench::exec_tag::sync, [&](nvbench::launch& launch) {
     auto out =
-      spark_rapids_jni::parse_uri_to_protocol(cudf::strings_column_view{table->get_column(0)});
+      cudf_spark_jni::parse_uri_to_protocol(cudf::strings_column_view{table->get_column(0)});
   });
 
   state.add_buffer_size(n_rows, "trc", "Total Rows");

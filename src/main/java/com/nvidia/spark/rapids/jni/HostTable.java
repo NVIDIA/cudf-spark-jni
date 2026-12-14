@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2024, NVIDIA CORPORATION.
+ *  Copyright (c) 2024-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -38,7 +38,9 @@ public class HostTable implements AutoCloseable {
 
   /**
    * Copies a device table to a host table asynchronously.
-   * NOTE: The caller must synchronize on the stream before examining the data on the host.
+   * NOTE: The caller must synchronize on the stream before examining the data,
+   * and equally before closing or reusing this HostTable or its host buffer, or
+   * a pending D2H copy may still write into the freed or recycled memory.
    * @param table device table to copy
    * @param stream stream to use for the copy
    * @return host table
@@ -106,39 +108,85 @@ public class HostTable implements AutoCloseable {
    * Copies the host table to a device table asynchronously.
    * NOTE: The caller must synchronize on the stream before closing this instance,
    * or the copy could still be in-flight when the host memory is invalidated or reused.
+   * NOTE: With Java assertions enabled, column construction validates nested/string
+   * offsets and null masks on cudf's default stream, so a caller-supplied non-default
+   * stream must be synchronized (or the table built on the default stream) before
+   * construction when nullable nested/string columns are present.
    * @param stream stream to use for the copy
    * @return device table
    */
   public Table toTableAsync(Cuda.Stream stream) {
     long size = hostBuffer.getLength();
     Table table = null;
+    // Set just before the H2D copy is submitted: once true, every unwinding path
+    // must drain the stream before freeing device memory or letting the caller
+    // free the host source.
+    boolean submitted = false;
     try (DeviceMemoryBuffer devBuffer = DeviceMemoryBuffer.allocate(size, stream)) {
-      devBuffer.copyFromHostBufferAsync(hostBuffer, stream);
-      long hostToDevPtrOffset = devBuffer.getAddress() - hostBuffer.getAddress();
-      long[] columnViewHandles = toDeviceColumnViews(nativeTableView, hostToDevPtrOffset);
-      ColumnVector[] columns = new ColumnVector[columnViewHandles.length];
+      long[] columnViewHandles = null;
+      ColumnVector[] columns = null;
       boolean done = false;
+      Throwable primary = null;
       try {
+        submitted = true;
+        devBuffer.copyFromHostBufferAsync(hostBuffer, stream);
+        long hostToDevPtrOffset = devBuffer.getAddress() - hostBuffer.getAddress();
+        columnViewHandles = toDeviceColumnViews(nativeTableView, hostToDevPtrOffset);
+        // The handles are owned by this cleanup from here on; each slot is zeroed
+        // right before the constructor adopts it, so the frees below only see
+        // handles no column took over. Never free a slot unconditionally on
+        // failure - the constructor may have already consumed it.
+        columns = new ColumnVector[columnViewHandles.length];
         for (int i = 0; i < columnViewHandles.length; i++) {
-          columns[i] = ColumnVector.fromViewWithContiguousAllocation(columnViewHandles[i], devBuffer);
+          long viewHandle = columnViewHandles[i];
+          // setting address to zero, so we don't clean it in case of an exception as it
+          // will be cleaned up by the ColumnView  constructor
           columnViewHandles[i] = 0;
+          columns[i] = ColumnVector.fromViewWithContiguousAllocation(viewHandle, devBuffer);
         }
         table = new Table(columns);
         // Need to synchronize before returning to ensure host copy completed, otherwise caller may
         // free and reuse the host buffer before device copy completes.
         stream.sync();
         done = true;
+      } catch (Throwable t) {
+        primary = t;
+        throw t;
       } finally {
-        // always close columns because Table incremented refcounts
-        for (ColumnVector c : columns) {
-          if (c != null) {
-            c.close();
+        if (submitted && !done) {
+          // The try block threw while its own H2D copy of the host buffer is still pending
+          // on the stream (fromTableAsync's D2H copies may also be in flight in general
+          // usage); the frees below and the caller closing the host buffer must wait until
+          // those writes complete. A failed sync must not mask the original throw.
+          try {
+            stream.sync();
+          } catch (Throwable ignored) {
           }
         }
-        if (!done) {
+        // always close columns because Table incremented refcounts
+        if (columns != null) {
+          for (ColumnVector c : columns) {
+            if (c != null) {
+              try {
+                c.close();
+              } catch (Throwable t2) {
+                if (primary != null) {
+                  primary.addSuppressed(t2);
+                } else {
+                  throw t2;
+                }
+              }
+            }
+          }
+        }
+        if (!done && columnViewHandles != null) {
           for (long viewHandle : columnViewHandles) {
             if (viewHandle != 0) {
-              freeDeviceColumnView(viewHandle);
+              try {
+                freeDeviceColumnView(viewHandle);
+              } catch (Throwable t2) {
+                primary.addSuppressed(t2);
+              }
             }
           }
         }

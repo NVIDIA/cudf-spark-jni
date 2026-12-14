@@ -14,7 +14,7 @@ gpu_args=()
 if [[ "$mode" == test ]]; then gpu_args=(--gpus all); fi
 home_dir=${RUNNER_TEMP:?}/jni-home
 mkdir -p "$home_dir/.m2/repository" "$home_dir/.ccache" "$home_dir/.cache/cpm" target
-echo "JNI $CLASSIFIER: mode=$mode; Maven, ccache and CPM caches enabled"
+echo "JNI $CLASSIFIER (${JNI_ARCH:-$(uname -m)}): mode=$mode; Maven, ccache and CPM caches enabled"
 auth_dir=
 container_started=false
 
@@ -97,16 +97,18 @@ timeout -k 30s "${remaining}s" docker run --rm --init "${gpu_args[@]}" \
   -e MAVEN_OPTS='-Duser.home=/home/ci -Dmaven.repo.local=/home/ci/.m2/repository' \
   -e "MVN_SETTINGS=/workspace/.github/scripts/gpu-ci/${MVN_SETTINGS_FILE:-settings.xml}" \
   -e "PARALLEL_LEVEL=${PARALLEL_LEVEL:-}" \
-  -e CCACHE_DIR=/home/ci/.ccache -e CCACHE_BASEDIR=/workspace -e CCACHE_MAXSIZE=3G \
+  -e CCACHE_DIR=/home/ci/.ccache -e CCACHE_BASEDIR=/workspace -e CCACHE_MAXSIZE=3G -e CCACHE_STATSLOG \
   -e CPM_SOURCE_CACHE=/home/ci/.cache/cpm \
   -e CMAKE_C_COMPILER_LAUNCHER=ccache -e CMAKE_CXX_COMPILER_LAUNCHER=ccache \
   -e CMAKE_CUDA_COMPILER_LAUNCHER=ccache \
   --entrypoint /bin/bash "$JNI_IMAGE" -c '
     set -eo pipefail
     source build/env.sh
-    # Preserve the ARM POM policy when premerge-build.sh supplies Maven properties.
-    # The static CUPTI library required by the profiler is unavailable on ARM64.
+    # Preserve the ARM build policy across cache preparation and premerge builds.
+    # GDS cuFile RDMA libraries and libcupti_static.a are unavailable on ARM64.
     if [[ "$(uname -m)" == aarch64 ]]; then
+      export USE_GDS=OFF
+      export BUILD_FAULTINJ=OFF
       export BUILD_PROFILER=OFF
     fi
     # Size compilation where it runs, not from the Docker client cgroup.
@@ -184,6 +186,7 @@ timeout -k 30s "${remaining}s" docker run --rm --init "${gpu_args[@]}" \
       printf "build-only cache preparation\n" > target/gha-phase.txt || :
       echo "=== JNI cache preparation (no tests) ==="
       git submodule update --init --recursive
+      USE_GDS=${USE_GDS:-ON}
       BUILD_FAULTINJ=${BUILD_FAULTINJ:-ON}
       BUILD_PROFILER=${BUILD_PROFILER:-ON}
       if [[ "$CUDA_VER" == cuda13 ]]; then
@@ -194,7 +197,7 @@ timeout -k 30s "${remaining}s" docker run --rm --init "${gpu_args[@]}" \
       # and test: those phases execute code that requires a GPU.
       ${sclCMD} "mvn -B -s $MVN_SETTINGS -Dmaven.wagon.http.retryHandler.count=3 test-compile \
         -DCPP_PARALLEL_LEVEL=$PARALLEL_LEVEL -Dlibcudf.build.configure=true \
-        -DUSE_GDS=ON -DBUILD_TESTS=ON -DBUILD_BENCHMARKS=ON \
+        -DUSE_GDS=$USE_GDS -DBUILD_TESTS=ON -DBUILD_BENCHMARKS=ON \
         -DBUILD_FAULTINJ=$BUILD_FAULTINJ -DBUILD_PROFILER=$BUILD_PROFILER"
       printf "build_only_seconds=%s\n" "$SECONDS" > target/gha-timing.txt || :
     else

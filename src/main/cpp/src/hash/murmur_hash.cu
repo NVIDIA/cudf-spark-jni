@@ -34,7 +34,7 @@
 #include <thrust/iterator/counting_iterator.h>
 #include <thrust/tabulate.h>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 
@@ -257,4 +257,4 @@ std::unique_ptr<cudf::column> murmur_hash3_32_pmod(cudf::table_view const& input
     mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni
