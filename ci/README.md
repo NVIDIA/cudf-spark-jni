@@ -29,9 +29,10 @@ or use emulation. Missing, duplicate, stale-source or mismatched-recipe records
 fail publication for that CUDA version; a failed CUDA family does not prevent the
 other complete pair from publishing. Caches remain architecture-specific.
 
-Publisher runs are serialized per branch. An active run finishes; only the latest
-pending refresh for that branch is retained. A second, shared lock serializes main
-and its matching release publisher per release line, CUDA family and platform.
+Publisher runs and cleanup share one package-wide lock across main and release
+branches. An active run finishes while pending runs queue; each publisher still
+builds up to four images in parallel. Separate locks serialize main and its
+matching release publisher per release line, CUDA family and platform.
 The combined manifest has a separate release-line/CUDA-family lock to protect
 its version aliases across main and release publishers.
 Publication builds fresh, checks anonymous pulls and smoke tests, then promotes the
@@ -40,6 +41,11 @@ that lock; only a confirmed absent branch permits its version alias. API or
 publication-output errors fail closed. A release publisher cannot be overwritten
 by an already-running main publisher during branch-out. Initial GHCR package
 visibility may need to be made public before publication succeeds.
+
+Daily cleanup retires build-only versions and unreferenced untagged manifests
+older than seven days, capped at 20 versions per run. Live main/release aliases
+and their dependencies remain protected. Manual cleanup defaults to dry-run;
+drain older publishers and inspect a dry-run before the first scheduled deletion.
 
 ## Tags And Compatibility
 
@@ -55,8 +61,8 @@ main-cuda13.4.3-rockylinux8
 Each tag contains `linux/amd64` and `linux/arm64`; Docker selects the host platform,
 or callers can specify `--platform`. CUDA 12 and CUDA 13 remain distinct tags.
 
-Versioned tags use only major.minor: `26.12.0-SNAPSHOT` and `26.12.1` both use
-`26.12-`. Patch versions and snapshot suffixes do not create new tags. The image
+Versioned tags use only major.minor: `YY.MM.0-SNAPSHOT` and `YY.MM.1` both use
+`YY.MM-`. Patch versions and snapshot suffixes do not create new tags. The image
 version label contains a recipe fingerprint of the Dockerfile,
 platform, resolved build arguments and explicit `recipe-inputs` files. The shared
 `container-image/metadata.py` helper computes it; the catalog excludes only build
@@ -153,7 +159,7 @@ Unrelated changes skip the image jobs, not the gate.
 These hosted PR jobs have read-only permissions and never publish images. They use
 `ubuntu-latest` for amd64 and `ubuntu-26.04-arm` for arm64, both native 4-CPU runners;
 GitHub currently has no `ubuntu-latest-arm` label. Publication uses the same native
-runner labels. Existing Jenkins product-test coverage is unchanged.
+runner labels. [GPU CI](../.github/scripts/gpu-ci/README.md) provides PR product-test coverage.
 
 Builds export separate layer-cache scopes for each full CUDA version and
 architecture. The existing amd64 PR builds can also import earlier major-series

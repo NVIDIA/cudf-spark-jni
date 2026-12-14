@@ -18,7 +18,7 @@
 
 #include <nvtx3/nvtx3.hpp>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 /**
  * @brief Tag type for the NVTX domain
  */
@@ -26,11 +26,11 @@ struct srj_domain {
   static constexpr char const* name{"srj"};  ///< Name of the domain
 };
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni
 
 /**
  * @brief Convenience macro for generating an NVTX range in the
- * spark_rapids_jni domain for the lifetime of a function.
+ * cudf_spark_jni domain for the lifetime of a function.
  *
  * Uses the name of the immediately enclosing function returned by `__func__` to
  * name the range.
@@ -43,4 +43,4 @@ struct srj_domain {
  * }
  * ```
  */
-#define SRJ_FUNC_RANGE() NVTX3_FUNC_RANGE_IN(spark_rapids_jni::srj_domain)
+#define SRJ_FUNC_RANGE() NVTX3_FUNC_RANGE_IN(cudf_spark_jni::srj_domain)

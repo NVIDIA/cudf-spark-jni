@@ -32,7 +32,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_StringUtils_randomUUIDs
   JNI_TRY
   {
     cudf::jni::auto_set_device(env);
-    return cudf::jni::release_as_jlong(spark_rapids_jni::random_uuids(row_count, seed));
+    return cudf::jni::release_as_jlong(cudf_spark_jni::random_uuids(row_count, seed));
   }
   JNI_CATCH(env, 0);
 }
@@ -46,7 +46,7 @@ Java_com_nvidia_spark_rapids_jni_StringUtils_reverseStrings(JNIEnv* env, jclass,
     cudf::jni::auto_set_device(env);
     auto const input = std::bit_cast<cudf::column_view const*>(input_handle);
     return cudf::jni::release_as_jlong(
-      spark_rapids_jni::reverse_strings(cudf::strings_column_view{*input}));
+      cudf_spark_jni::reverse_strings(cudf::strings_column_view{*input}));
   }
   JNI_CATCH(env, 0);
 }
@@ -63,7 +63,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_StringUtils_like(
     auto const input       = std::bit_cast<cudf::column_view const*>(input_handle);
     auto const patterns    = std::bit_cast<cudf::column_view const*>(patterns_handle);
     auto const escape_char = std::bit_cast<cudf::string_scalar const*>(escape_char_handle);
-    return cudf::jni::release_as_jlong(spark_rapids_jni::like(
+    return cudf::jni::release_as_jlong(cudf_spark_jni::like(
       cudf::strings_column_view{*input}, cudf::strings_column_view{*patterns}, *escape_char));
   }
   CATCH_EXCEPTION_WITH_ROW_INDEX(env, 0);

@@ -33,7 +33,7 @@
 #include <unordered_set>
 #include <vector>
 
-namespace spark_rapids_jni::profiler {
+namespace cudf_spark_jni::profiler {
 
 bool create_nvtxw_stream(nvtxwInterfaceCore_t const* nvtxwInterface,
                          nvtxwSessionHandle_t const& session,
@@ -190,4 +190,4 @@ int initialize_nvtxw(std::ifstream& in,
   return errorCode;
 }
 
-}  // namespace spark_rapids_jni::profiler
+}  // namespace cudf_spark_jni::profiler

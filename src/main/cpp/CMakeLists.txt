@@ -12,7 +12,7 @@
 # the License.
 # =============================================================================
 
-cmake_minimum_required(VERSION 4.0 FATAL_ERROR)
+cmake_minimum_required(VERSION 4.3 FATAL_ERROR)
 
 # CUDF_DIR is set from the environment variable, allowing to specify
 # a custom cudf repository other than `thirdparty/cudf`.
@@ -40,11 +40,11 @@ include(rapids-export)
 include(rapids-find)
 rapids_cpm_init()
 
-rapids_cuda_init_architectures(SPARK_RAPIDS_JNI)
+rapids_cuda_init_architectures(CUDF_SPARK_JNI)
 
 project(
-  SPARK_RAPIDS_JNI
-  VERSION 26.12.00
+  CUDF_SPARK_JNI
+  VERSION 27.02.00
   LANGUAGES CXX CUDA
 )
 
@@ -58,31 +58,34 @@ set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 option(CUDF_USE_PER_THREAD_DEFAULT_STREAM "Build with per-thread default stream" ON)
 option(USE_GDS "Build with GPUDirect Storage (GDS)/cuFile support" OFF)
+option(DEBUG_FROM_JSON "Enable debug output for from_json raw map conversion" OFF)
 option(BUILD_TESTS "Configure CMake to build tests" OFF)
 option(BUILD_BENCHMARKS "Configure CMake to build (google) benchmarks" OFF)
 option(BUILD_FAULTINJ "Configure CMake to build fault injection" ON)
 option(BUILD_PROFILER "Configure CMake to build profiler" ON)
 option(HIDE_PRIVATE_CUDA_SYMBOLS "Hide private symbols from static CUDA compiler libraries" ON)
 
+mark_as_advanced(DEBUG_FROM_JSON)
+
 message(
-  VERBOSE "SPARK_RAPIDS_JNI: Build with per-thread default stream:
+  VERBOSE "CUDF_SPARK_JNI: Build with per-thread default stream:
             ${CUDF_USE_PER_THREAD_DEFAULT_STREAM}"
 )
-message(VERBOSE "SPARK_RAPIDS_JNI: Configure CMake to build tests: ${BUILD_TESTS}")
-message(VERBOSE "SPARK_RAPIDS_JNI: Configure CMake to build (nvbench) benchmarks: ${BUILD_BENCHMARKS}")
-message(VERBOSE "SPARK_RAPIDS_JNI: Configure CMake to build fault injection: ${BUILD_FAULTINJ}")
+message(VERBOSE "CUDF_SPARK_JNI: Configure CMake to build tests: ${BUILD_TESTS}")
+message(VERBOSE "CUDF_SPARK_JNI: Configure CMake to build (nvbench) benchmarks: ${BUILD_BENCHMARKS}")
+message(VERBOSE "CUDF_SPARK_JNI: Configure CMake to build fault injection: ${BUILD_FAULTINJ}")
 message(VERBOSE
-        "SPARK_RAPIDS_JNI: Hide private static CUDA compiler symbols: ${HIDE_PRIVATE_CUDA_SYMBOLS}"
+        "CUDF_SPARK_JNI: Hide private static CUDA compiler symbols: ${HIDE_PRIVATE_CUDA_SYMBOLS}"
 )
 
-set(SPARK_RAPIDS_JNI_BUILD_TESTS ${BUILD_TESTS})
-set(SPARK_RAPIDS_JNI_BUILD_BENCHMARKS ${BUILD_BENCHMARKS})
-set(SPARK_RAPIDS_JNI_BUILD_FAULTINJ ${BUILD_FAULTINJ})
-if(NOT SPARK_RAPIDS_JNI_GENERATED_INCLUDE_DIR)
-  set(SPARK_RAPIDS_JNI_GENERATED_INCLUDE_DIR ${SPARK_RAPIDS_JNI_BINARY_DIR}/generated/include)
+set(CUDF_SPARK_JNI_BUILD_TESTS ${BUILD_TESTS})
+set(CUDF_SPARK_JNI_BUILD_BENCHMARKS ${BUILD_BENCHMARKS})
+set(CUDF_SPARK_JNI_BUILD_FAULTINJ ${BUILD_FAULTINJ})
+if(NOT CUDF_SPARK_JNI_GENERATED_INCLUDE_DIR)
+  set(CUDF_SPARK_JNI_GENERATED_INCLUDE_DIR ${CUDF_SPARK_JNI_BINARY_DIR}/generated/include)
 endif()
-if(NOT SPARK_RAPIDS_JNI_GENERATED_SOURCE_DIR)
-  set(SPARK_RAPIDS_JNI_GENERATED_SOURCE_DIR ${SPARK_RAPIDS_JNI_BINARY_DIR}/generated/src)
+if(NOT CUDF_SPARK_JNI_GENERATED_SOURCE_DIR)
+  set(CUDF_SPARK_JNI_GENERATED_SOURCE_DIR ${CUDF_SPARK_JNI_BINARY_DIR}/generated/src)
 endif()
 
 # Set RMM logging level
@@ -93,7 +96,7 @@ set(RMM_LOGGING_LEVEL
 set_property(
   CACHE RMM_LOGGING_LEVEL PROPERTY STRINGS "TRACE" "DEBUG" "INFO" "WARN" "ERROR" "CRITICAL" "OFF"
 )
-message(VERBOSE "SPARK_RAPIDS_JNI: RMM_LOGGING_LEVEL = '${RMM_LOGGING_LEVEL}'.")
+message(VERBOSE "CUDF_SPARK_JNI: RMM_LOGGING_LEVEL = '${RMM_LOGGING_LEVEL}'.")
 
 # ##################################################################################################
 # * compiler options ------------------------------------------------------------------------------
@@ -111,13 +114,13 @@ find_package(Git REQUIRED)
 execute_process(COMMAND
   "${GIT_EXECUTABLE}" describe --abbrev=40 --always --dirty --long
   WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-  OUTPUT_VARIABLE SPARK_RAPIDS_JNI_COMMIT_DETAILS
+  OUTPUT_VARIABLE CUDF_SPARK_JNI_COMMIT_DETAILS
   ERROR_QUIET
   OUTPUT_STRIP_TRAILING_WHITESPACE
 )
 configure_file(
-  src/spark_rapids_jni_version.cpp.in
-  "${SPARK_RAPIDS_JNI_GENERATED_SOURCE_DIR}/spark_rapids_jni_version.cpp"
+  src/cudf_spark_jni_version.cpp.in
+  "${CUDF_SPARK_JNI_GENERATED_SOURCE_DIR}/cudf_spark_jni_version.cpp"
   @ONLY
 )
 
@@ -163,6 +166,9 @@ endif()
 include(${rapids-cmake-dir}/cpm/cuco.cmake)
 rapids_cpm_cuco()
 
+# Zstd
+find_package(zstd CONFIG REQUIRED)
+
 # Get the compilation flags and definitions from cudf.
 get_target_property(CUDF_CXX_FLAGS cudf::cudf CUDF_CXX_FLAGS)
 get_target_property(CUDF_CUDA_FLAGS cudf::cudf CUDF_CUDA_FLAGS)
@@ -179,41 +185,16 @@ find_library(ARROW_LIB "libarrow.a" REQUIRED NO_DEFAULT_PATH
   HINTS "${CUDFJNI_BUILD_DIR}/_deps/arrow-build/release/"
 )
 
-# parquet
-find_library(PARQUET_LIB "libparquet.a" REQUIRED NO_DEFAULT_PATH
-  HINTS "${CUDFJNI_BUILD_DIR}/_deps/arrow-build/release/"
-)
-
-# Internal parquet headers
-set (GENERATED_PARQUET_INCLUDE
-    "${CUDFJNI_BUILD_DIR}/_deps/arrow-src/cpp/src/"
-    CACHE STRING "generated parquet thrift headers"
-)
-
-# thrift
-find_library(THRIFT_LIB "libthrift.a" REQUIRED NO_DEFAULT_PATH
-    HINTS "${CUDFJNI_BUILD_DIR}/lib/"
-)
-
 set(CUDFJNI_INCLUDE_DIRS
   "${CUDF_DIR}/java/src/main/native/include"
   "${CUDF_DIR}/java/src/main/native/src"
-)
-
-# Headers generated/vendored from Arrow and Thrift, fetched from upstream and not
-# something we edit; treated as SYSTEM below so their warnings (e.g. deprecated
-# declarations) don't trip our -Werror.
-set(CUDFJNI_VENDORED_INCLUDE_DIRS
-  "${GENERATED_PARQUET_INCLUDE}"
-  "${CUDFJNI_BUILD_DIR}/_deps/thrift-build/"
-  "${CUDFJNI_BUILD_DIR}/_deps/thrift-src/lib/cpp/src/"
 )
 
 # ##################################################################################################
 # * library targets -------------------------------------------------------------------------------
 
 add_library(
-  spark_rapids_jni SHARED
+  cudf_spark_jni SHARED
   # Files starting with uppercase
   src/Aggregation64Utils.cpp
   src/ArithmeticJni.cpp
@@ -236,6 +217,7 @@ add_library(
   src/MapZipWithUtilsJNI.cpp
   src/MemoryUtilsJni.cpp
   src/JoinPrimitivesJni.cpp
+  src/NativeFileSourceJni.cpp
   src/NativeParquetJni.cpp
   src/NumberConverterJni.cpp
   src/PageablePoolJni.cpp
@@ -249,6 +231,7 @@ add_library(
   src/SubStringIndexJni.cpp
   src/TaskPriorityJni.cpp
   src/ZOrderJni.cpp
+  src/ZstdMemoryEstimatorJni.cpp
   src/iceberg/IcebergBucketJni.cpp
   src/iceberg/IcebergDateTimeUtilJni.cpp
   src/iceberg/IcebergTruncateJni.cpp
@@ -263,6 +246,7 @@ add_library(
   src/cast_string_to_datetime.cu
   src/cast_string_to_float.cu
   src/charset_decode.cu
+  src/cuda_memcpy.cu
   src/datetime_rebase.cu
   src/datetime_truncate.cu
   src/decimal_utils.cu
@@ -313,7 +297,7 @@ add_library(
 )
 
 set_target_properties(
-  spark_rapids_jni
+  cudf_spark_jni
   PROPERTIES BUILD_RPATH "\$ORIGIN"
              INSTALL_RPATH "\$ORIGIN"
              # set target compile options
@@ -328,40 +312,42 @@ set_target_properties(
 )
 
 target_compile_options(
-  spark_rapids_jni PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CUDF_CXX_FLAGS}>"
+  cudf_spark_jni PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CUDF_CXX_FLAGS}>"
                            "$<$<COMPILE_LANGUAGE:CUDA>:${CUDF_CUDA_FLAGS}>"
 )
 
 # Specify include paths for the current target and dependents
 target_include_directories(
-  spark_rapids_jni
-  PRIVATE "${SPARK_RAPIDS_JNI_SOURCE_DIR}/src"
+  cudf_spark_jni
+  PRIVATE "${CUDF_SPARK_JNI_SOURCE_DIR}/src"
           "${CUDFJNI_INCLUDE_DIRS}"
 )
 
 # Mark include dirs we do not control as SYSTEM so -Werror does not trip on warnings
-# (e.g. deprecated declarations) originating from vendored/generated headers.
 target_include_directories(
-  spark_rapids_jni SYSTEM
+  cudf_spark_jni SYSTEM
   PRIVATE "${JNI_INCLUDE_DIRS}"
-          "${CUDFJNI_VENDORED_INCLUDE_DIRS}"
           "${CUDAToolkit_INCLUDE_DIRS}"
 )
 
 target_compile_definitions(
-  spark_rapids_jni PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:${CUDF_CXX_DEFINITIONS}>"
+  cudf_spark_jni PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:${CUDF_CXX_DEFINITIONS}>"
                           "$<BUILD_INTERFACE:$<$<COMPILE_LANGUAGE:CUDA>:${CUDF_CUDA_DEFINITIONS}>>"
 )
+
+if(DEBUG_FROM_JSON)
+  target_compile_definitions(cudf_spark_jni PRIVATE DEBUG_FROM_JSON)
+endif()
 
 # Per-thread default stream
 if(CUDF_USE_PER_THREAD_DEFAULT_STREAM)
   target_compile_definitions(
-    spark_rapids_jni PUBLIC CUDA_API_PER_THREAD_DEFAULT_STREAM  CUDF_USE_PER_THREAD_DEFAULT_STREAM
+    cudf_spark_jni PUBLIC CUDA_API_PER_THREAD_DEFAULT_STREAM  CUDF_USE_PER_THREAD_DEFAULT_STREAM
   )
 endif()
 
 target_link_libraries(
-  spark_rapids_jni PRIVATE
+  cudf_spark_jni PRIVATE
   -Wl,--whole-archive
     ${CUDFJNI_LIB}
     cudf::cudf
@@ -370,14 +356,13 @@ target_link_libraries(
     cuco::cuco
     spdlog::spdlog_header_only
     ${ARROW_LIB}
-    ${PARQUET_LIB}
-    ${THRIFT_LIB}
+    zstd::libzstd_static
 )
 if(HIDE_PRIVATE_CUDA_SYMBOLS)
   # These toolkit implementation symbols are not part of the cuDF or JNI ABI. Localizing them keeps
   # the regular ELF symbol table for diagnostics while removing them from the dynamic export table.
   target_link_options(
-    spark_rapids_jni
+    cudf_spark_jni
     PRIVATE "LINKER:--exclude-libs,libnvrtc_static.a"
             "LINKER:--exclude-libs,libnvrtc-builtins_static.a"
             "LINKER:--exclude-libs,libnvptxcompiler_static.a"
@@ -385,18 +370,18 @@ if(HIDE_PRIVATE_CUDA_SYMBOLS)
             "LINKER:--exclude-libs,libnvcomp_static.a"
   )
 endif()
-rapids_cuda_set_runtime(spark_rapids_jni USE_STATIC ON)
-set_target_properties(spark_rapids_jni PROPERTIES LINK_LANGUAGE "CXX")
+rapids_cuda_set_runtime(cudf_spark_jni USE_STATIC ON)
+set_target_properties(cudf_spark_jni PROPERTIES LINK_LANGUAGE "CXX")
 # For backwards-compatibility with the cudf Java bindings and RAPIDS accelerated UDFs,
 # all of the code is built into libcudf.so that is statically linked to the CUDA runtime library.
 # libcudfjni.so is a stub library dynamically-linked to libcudf.so.
-set_target_properties(spark_rapids_jni PROPERTIES OUTPUT_NAME "cudf")
+set_target_properties(cudf_spark_jni PROPERTIES OUTPUT_NAME "cudf")
 
 
 add_library(cudfjnistub SHARED src/emptyfile.cpp)
 set_target_properties(cudfjnistub PROPERTIES OUTPUT_NAME "cudfjni")
-target_link_libraries(cudfjnistub -Wl,--no-as-needed $<TARGET_FILE:spark_rapids_jni> -Wl,--as-needed)
-add_dependencies(cudfjnistub spark_rapids_jni)
+target_link_libraries(cudfjnistub -Wl,--no-as-needed $<TARGET_FILE:cudf_spark_jni> -Wl,--as-needed)
+add_dependencies(cudfjnistub cudf_spark_jni)
 
 # ##################################################################################################
 # * NVML JNI ---------------------------------------------------------------------------------------
@@ -449,7 +434,7 @@ if(USE_GDS)
     -Wl,--whole-archive
       ${CUFILEJNI_LIB}
     -Wl,--no-whole-archive
-    spark_rapids_jni
+    cudf_spark_jni
     CUDA::cuFile_static
   )
   rapids_cuda_set_runtime(cufilejni USE_STATIC ON)
@@ -458,7 +443,7 @@ endif()
 # ##################################################################################################
 # * add tests -------------------------------------------------------------------------------------
 
-if(SPARK_RAPIDS_JNI_BUILD_TESTS)
+if(CUDF_SPARK_JNI_BUILD_TESTS)
   # include CTest module -- automatically calls enable_testing()
   include(CTest)
   add_subdirectory(tests)
@@ -467,14 +452,14 @@ endif()
 # ##################################################################################################
 # * add benchmarks --------------------------------------------------------------------------------
 
-if(SPARK_RAPIDS_JNI_BUILD_BENCHMARKS)
+if(CUDF_SPARK_JNI_BUILD_BENCHMARKS)
   # Find or install NVBench
   include(${rapids-cmake-dir}/cpm/nvbench.cmake)
   rapids_cpm_nvbench()
   add_subdirectory(benchmarks)
 endif()
 
-if(SPARK_RAPIDS_JNI_BUILD_FAULTINJ)
+if(CUDF_SPARK_JNI_BUILD_FAULTINJ)
   add_subdirectory(faultinj)
 endif()
 

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2023-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -32,7 +32,7 @@
 #include <cuda/stream>
 #include <thrust/tabulate.h>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 
@@ -236,13 +236,13 @@ hash_value_type __device__ inline XXHash_64<uint16_t>::operator()(uint16_t const
 template <>
 hash_value_type __device__ inline XXHash_64<float>::operator()(float const& key) const
 {
-  return compute<float>(spark_rapids_jni::normalize_nans_and_zeros(key));
+  return compute<float>(cudf_spark_jni::normalize_nans_and_zeros(key));
 }
 
 template <>
 hash_value_type __device__ inline XXHash_64<double>::operator()(double const& key) const
 {
-  return compute<double>(spark_rapids_jni::normalize_nans_and_zeros(key));
+  return compute<double>(cudf_spark_jni::normalize_nans_and_zeros(key));
 }
 
 template <>
@@ -350,10 +350,10 @@ class device_row_hasher {
       }
 
       template <typename T>
-      __device__ hash_value_type operator()(cudf::column_device_view const& col,
-                                            cudf::size_type row_index) const noexcept
         requires(cudf::column_device_view::has_element_accessor<T>() and
                  not cudf::concepts::dictionary<T>)
+      __device__ hash_value_type operator()(cudf::column_device_view const& col,
+                                            cudf::size_type row_index) const noexcept
       {
         if (_check_nulls && col.is_null(row_index)) { return _seed; }
         return XXHash_64<T>{_seed}(col.element<T>(row_index));
@@ -364,9 +364,9 @@ class device_row_hasher {
        * like its decoded STRING column. Keys are checked to be STRING on the host.
        */
       template <typename T>
+        requires(cudf::concepts::dictionary<T>)
       __device__ hash_value_type operator()(cudf::column_device_view const& col,
                                             cudf::size_type row_index) const noexcept
-        requires(cudf::concepts::dictionary<T>)
       {
         if (_check_nulls && col.is_null(row_index)) { return _seed; }
         auto const keys      = col.child(cudf::dictionary_column_view::keys_column_index);
@@ -375,15 +375,16 @@ class device_row_hasher {
       }
 
       template <typename T>
+        requires(not cudf::column_device_view::has_element_accessor<T>())
       __device__ hash_value_type operator()(cudf::column_device_view const&,
                                             cudf::size_type) const noexcept
-        requires(not cudf::column_device_view::has_element_accessor<T>())
       {
         CUDF_UNREACHABLE("Unsupported type for xxhash64");
       }
     };
 
-    template <typename T, CUDF_ENABLE_IF(not cudf::is_nested<T>())>
+    template <typename T>
+      requires(not cudf::concepts::nested<T>)
     __device__ hash_value_type operator()(cudf::column_device_view const& col,
                                           cudf::size_type row_index,
                                           Nullate const _check_nulls,
@@ -465,7 +466,7 @@ class device_row_hasher {
      *
      * @note This function is only enabled for nested columns.
      */
-    template <typename T, CUDF_ENABLE_IF(cudf::is_nested<T>())>
+    template <cudf::concepts::nested T>
     __device__ hash_value_type operator()(cudf::column_device_view const& col,
                                           cudf::size_type row_index,
                                           Nullate const _check_nulls,
@@ -602,4 +603,4 @@ std::unique_ptr<cudf::column> xxhash64(cudf::table_view const& input,
   return output;
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

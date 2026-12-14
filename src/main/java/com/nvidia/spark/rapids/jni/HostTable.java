@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2024, NVIDIA CORPORATION.
+ *  Copyright (c) 2024-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -16,6 +16,7 @@
 
 package com.nvidia.spark.rapids.jni;
 
+import ai.rapids.cudf.AssertEmptyNulls;
 import ai.rapids.cudf.ColumnVector;
 import ai.rapids.cudf.Cuda;
 import ai.rapids.cudf.DeviceMemoryBuffer;
@@ -38,7 +39,10 @@ public class HostTable implements AutoCloseable {
 
   /**
    * Copies a device table to a host table asynchronously.
-   * NOTE: The caller must synchronize on the stream before examining the data on the host.
+   * NOTE: The caller must keep both the input device {@code table} and the returned
+   * {@link HostTable} (and its host buffer) alive and unmodified until {@code stream} is
+   * synchronized; otherwise a pending D2H copy may read freed device memory or write into freed
+   * or recycled host memory.
    * @param table device table to copy
    * @param stream stream to use for the copy
    * @return host table
@@ -102,47 +106,105 @@ public class HostTable implements AutoCloseable {
     return hostBuffer;
   }
 
+  @FunctionalInterface
+  interface DeviceBufferAllocator {
+    DeviceMemoryBuffer allocate(long size, Cuda.Stream stream);
+  }
+
   /**
-   * Copies the host table to a device table asynchronously.
-   * NOTE: The caller must synchronize on the stream before closing this instance,
-   * or the copy could still be in-flight when the host memory is invalidated or reused.
+   * Copies the host table to a device table asynchronously on the given stream.
+   * NOTE: Keep this {@link HostTable} (and its host buffer), the returned {@link Table}, and
+   * {@code stream} alive until {@code stream} is synchronized (on the producer thread under
+   * per-thread default streams) before closing or reusing this {@link HostTable}, reading the
+   * returned {@link Table} on another stream, or closing it from another thread. On failure,
+   * makes a best-effort {@code stream.sync()} (plus {@code Cuda.DEFAULT_STREAM.sync()} when
+   * assertions ordered validation work onto the default stream) before releasing the device
+   * buffer.
    * @param stream stream to use for the copy
    * @return device table
    */
   public Table toTableAsync(Cuda.Stream stream) {
+    return toTableAsync(
+        stream, DeviceMemoryBuffer::allocate, stream::sync, Cuda.DEFAULT_STREAM::sync);
+  }
+
+  Table toTableAsync(Cuda.Stream stream, DeviceBufferAllocator allocator, Runnable syncStream) {
+    return toTableAsync(stream, allocator, syncStream, Cuda.DEFAULT_STREAM::sync);
+  }
+
+  Table toTableAsync(Cuda.Stream stream, DeviceBufferAllocator allocator, Runnable syncStream,
+                     Runnable syncDefaultStream) {
     long size = hostBuffer.getLength();
     Table table = null;
-    try (DeviceMemoryBuffer devBuffer = DeviceMemoryBuffer.allocate(size, stream)) {
+    DeviceMemoryBuffer devBuffer = null;
+    long[] columnViewHandles = null;
+    ColumnVector[] columns = null;
+    Throwable primary = null;
+    boolean orderedDefaultStream = false;
+    try {
+      devBuffer = allocator.allocate(size, stream);
       devBuffer.copyFromHostBufferAsync(hostBuffer, stream);
+      if (AssertEmptyNulls.class.desiredAssertionStatus()
+          && stream.getStream() != Cuda.DEFAULT_STREAM.getStream()) {
+        // Under -ea, ColumnView.<init> runs AssertEmptyNulls.assertNullsAreEmpty on
+        // Cuda.DEFAULT_STREAM; order the default stream after stream on the GPU without
+        // host synchronization.
+        try (Cuda.Event event = new Cuda.Event()) {
+          event.record(stream);
+          Cuda.DEFAULT_STREAM.waitOn(event);
+          orderedDefaultStream = true;
+        }
+      }
       long hostToDevPtrOffset = devBuffer.getAddress() - hostBuffer.getAddress();
-      long[] columnViewHandles = toDeviceColumnViews(nativeTableView, hostToDevPtrOffset);
-      ColumnVector[] columns = new ColumnVector[columnViewHandles.length];
-      boolean done = false;
-      try {
-        for (int i = 0; i < columnViewHandles.length; i++) {
-          columns[i] = ColumnVector.fromViewWithContiguousAllocation(columnViewHandles[i], devBuffer);
-          columnViewHandles[i] = 0;
-        }
-        table = new Table(columns);
-        // Need to synchronize before returning to ensure host copy completed, otherwise caller may
-        // free and reuse the host buffer before device copy completes.
-        stream.sync();
-        done = true;
-      } finally {
-        // always close columns because Table incremented refcounts
-        for (ColumnVector c : columns) {
-          if (c != null) {
-            c.close();
-          }
-        }
-        if (!done) {
-          for (long viewHandle : columnViewHandles) {
-            if (viewHandle != 0) {
-              freeDeviceColumnView(viewHandle);
-            }
+      columnViewHandles = toDeviceColumnViews(nativeTableView, hostToDevPtrOffset);
+      columns = new ColumnVector[columnViewHandles.length];
+      for (int i = 0; i < columnViewHandles.length; i++) {
+        long viewHandle = columnViewHandles[i];
+        // The factory may free the view before throwing; never free a handed-off handle here.
+        columnViewHandles[i] = 0;
+        columns[i] = ColumnVector.fromViewWithContiguousAllocation(viewHandle, devBuffer);
+      }
+      table = new Table(columns);
+    } catch (Throwable t) {
+      primary = t;
+      // Even allocation failure can leave an earlier device-to-host copy pending on this stream.
+      Arms.runAndSuppress(syncStream, primary);
+      if (orderedDefaultStream) {
+        // Under -ea, ColumnView construction may have submitted AssertEmptyNulls reads on
+        // Cuda.DEFAULT_STREAM; drain it before releasing devBuffer.
+        Arms.runAndSuppress(syncDefaultStream, primary);
+      }
+    }
+
+    // A completed table holds its own column references.
+    if (columns != null) {
+      for (ColumnVector column : columns) {
+        primary = Arms.closeAndCollect(column, primary);
+      }
+    }
+    if (table == null && columnViewHandles != null) {
+      for (long viewHandle : columnViewHandles) {
+        if (viewHandle != 0) {
+          try {
+            freeDeviceColumnView(viewHandle);
+          } catch (Throwable t) {
+            primary = Arms.collectFailure(primary, t);
           }
         }
       }
+    }
+    primary = Arms.closeAndCollect(devBuffer, primary);
+    if (primary != null) {
+      if (table != null) {
+        // A temporary close failed; drain the copy (and any -ea validation work on
+        // Cuda.DEFAULT_STREAM) before table.close() drops the final buffer reference.
+        Arms.runAndSuppress(syncStream, primary);
+        if (orderedDefaultStream) {
+          Arms.runAndSuppress(syncDefaultStream, primary);
+        }
+        Arms.closeAndCollect(table, primary);
+      }
+      Arms.rethrowUnchecked(primary);
     }
     return table;
   }
@@ -153,9 +215,18 @@ public class HostTable implements AutoCloseable {
    * @return device table
    */
   public Table toTable(Cuda.Stream stream) {
-    Table table = toTableAsync(stream);
-    stream.sync();
-    return table;
+    return toTable(stream, DeviceMemoryBuffer::allocate, stream::sync);
+  }
+
+  Table toTable(Cuda.Stream stream, DeviceBufferAllocator allocator, Runnable syncStream) {
+    Table table = toTableAsync(stream, allocator, syncStream);
+    try {
+      syncStream.run();
+      return table;
+    } catch (Throwable t) {
+      Arms.closeAndCollect(table, t);
+      throw t;
+    }
   }
 
   /**

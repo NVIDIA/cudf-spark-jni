@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2023-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -27,7 +27,7 @@ extern "C" {
 
 JNIEXPORT jint JNICALL Java_com_nvidia_spark_rapids_jni_Hash_getMaxStackDepth(JNIEnv* env, jclass)
 {
-  return spark_rapids_jni::MAX_STACK_DEPTH;
+  return cudf_spark_jni::MAX_STACK_DEPTH;
 }
 
 JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_Hash_murmurHash32(
@@ -41,7 +41,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_Hash_murmurHash32(
     auto column_views =
       cudf::jni::native_jpointerArray<cudf::column_view>{env, column_handles}.get_dereferenced();
     return cudf::jni::release_as_jlong(
-      spark_rapids_jni::murmur_hash3_32(cudf::table_view{column_views}, seed));
+      cudf_spark_jni::murmur_hash3_32(cudf::table_view{column_views}, seed));
   }
   JNI_CATCH(env, 0);
 }
@@ -59,7 +59,22 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_Hash_xxhash64(JNIEnv* e
     auto column_views =
       cudf::jni::native_jpointerArray<cudf::column_view>{env, column_handles}.get_dereferenced();
     return cudf::jni::release_as_jlong(
-      spark_rapids_jni::xxhash64(cudf::table_view{column_views}, seed));
+      cudf_spark_jni::xxhash64(cudf::table_view{column_views}, seed));
+  }
+  JNI_CATCH(env, 0);
+}
+
+JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_Hash_murmurHash32Pmod(
+  JNIEnv* env, jclass, jint seed, jint num_partitions, jlongArray column_handles)
+{
+  JNI_NULL_CHECK(env, column_handles, "array of column handles is null", 0);
+  JNI_TRY
+  {
+    cudf::jni::auto_set_device(env);
+    auto column_views =
+      cudf::jni::native_jpointerArray<cudf::column_view>{env, column_handles}.get_dereferenced();
+    return cudf::jni::release_as_jlong(
+      cudf_spark_jni::murmur_hash3_32_pmod(cudf::table_view{column_views}, num_partitions, seed));
   }
   JNI_CATCH(env, 0);
 }
@@ -75,7 +90,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_Hash_hiveHash(JNIEnv* e
     cudf::jni::auto_set_device(env);
     auto column_views =
       cudf::jni::native_jpointerArray<cudf::column_view>{env, column_handles}.get_dereferenced();
-    return cudf::jni::release_as_jlong(spark_rapids_jni::hive_hash(cudf::table_view{column_views}));
+    return cudf::jni::release_as_jlong(cudf_spark_jni::hive_hash(cudf::table_view{column_views}));
   }
   JNI_CATCH(env, 0);
 }
@@ -87,7 +102,7 @@ Java_com_nvidia_spark_rapids_jni_Hash_sha224NullsPreserved(JNIEnv* env, jclass, 
   JNI_TRY
   {
     cudf::jni::auto_set_device(env);
-    return cudf::jni::release_as_jlong(spark_rapids_jni::sha224_nulls_preserved(
+    return cudf::jni::release_as_jlong(cudf_spark_jni::sha224_nulls_preserved(
       *std::bit_cast<cudf::column_view const*>(column_handle)));
   }
   JNI_CATCH(env, 0);
@@ -100,7 +115,7 @@ Java_com_nvidia_spark_rapids_jni_Hash_sha256NullsPreserved(JNIEnv* env, jclass, 
   JNI_TRY
   {
     cudf::jni::auto_set_device(env);
-    return cudf::jni::release_as_jlong(spark_rapids_jni::sha256_nulls_preserved(
+    return cudf::jni::release_as_jlong(cudf_spark_jni::sha256_nulls_preserved(
       *std::bit_cast<cudf::column_view const*>(column_handle)));
   }
   JNI_CATCH(env, 0);
@@ -113,7 +128,7 @@ Java_com_nvidia_spark_rapids_jni_Hash_sha384NullsPreserved(JNIEnv* env, jclass, 
   JNI_TRY
   {
     cudf::jni::auto_set_device(env);
-    return cudf::jni::release_as_jlong(spark_rapids_jni::sha384_nulls_preserved(
+    return cudf::jni::release_as_jlong(cudf_spark_jni::sha384_nulls_preserved(
       *std::bit_cast<cudf::column_view const*>(column_handle)));
   }
   JNI_CATCH(env, 0);
@@ -126,7 +141,7 @@ Java_com_nvidia_spark_rapids_jni_Hash_sha512NullsPreserved(JNIEnv* env, jclass, 
   JNI_TRY
   {
     cudf::jni::auto_set_device(env);
-    return cudf::jni::release_as_jlong(spark_rapids_jni::sha512_nulls_preserved(
+    return cudf::jni::release_as_jlong(cudf_spark_jni::sha512_nulls_preserved(
       *std::bit_cast<cudf::column_view const*>(column_handle)));
   }
   JNI_CATCH(env, 0);

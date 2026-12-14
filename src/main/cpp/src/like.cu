@@ -28,7 +28,7 @@
 #include <thrust/find.h>
 #include <thrust/iterator/counting_iterator.h>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 namespace detail {
 namespace {
 
@@ -82,7 +82,7 @@ void validate_patterns(cudf::strings_column_view const& input,
                     begin,
                     end,
                     invalid_like_pattern_fn{*d_input, *d_patterns, escape});
-  if (invalid != end) { throw spark_rapids_jni::exception_with_row_index(*invalid); }
+  if (invalid != end) { throw cudf_spark_jni::exception_with_row_index(*invalid); }
 }
 
 }  // namespace
@@ -99,4 +99,4 @@ std::unique_ptr<cudf::column> like(cudf::strings_column_view const& input,
   return cudf::strings::like(input, patterns, escape_character, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

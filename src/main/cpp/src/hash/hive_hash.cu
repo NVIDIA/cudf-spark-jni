@@ -33,7 +33,7 @@
 #include <thrust/iterator/counting_iterator.h>
 #include <thrust/tabulate.h>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 
@@ -114,14 +114,14 @@ hive_hash_value_t __device__ inline hive_hash_function<int64_t>::operator()(
 template <>
 hive_hash_value_t __device__ inline hive_hash_function<float>::operator()(float const& key) const
 {
-  auto const normalized = spark_rapids_jni::normalize_nans(key);
+  auto const normalized = cudf_spark_jni::normalize_nans(key);
   return compute_int(cuda::std::bit_cast<int32_t>(normalized));
 }
 
 template <>
 hive_hash_value_t __device__ inline hive_hash_function<double>::operator()(double const& key) const
 {
-  auto const normalized = spark_rapids_jni::normalize_nans(key);
+  auto const normalized = cudf_spark_jni::normalize_nans(key);
   return compute_long(cuda::std::bit_cast<int64_t>(normalized));
 }
 
@@ -206,7 +206,8 @@ class hive_device_row_hasher {
     {
     }
 
-    template <typename T, CUDF_ENABLE_IF(not cudf::is_nested<T>())>
+    template <typename T>
+      requires(not cudf::concepts::nested<T>)
     __device__ hive_hash_value_t operator()(cudf::column_device_view const& col,
                                             cudf::size_type row_index) const noexcept
     {
@@ -363,7 +364,7 @@ class hive_device_row_hasher {
      *
      * @note This function is only enabled for nested column types.
      */
-    template <typename T, CUDF_ENABLE_IF(cudf::is_nested<T>())>
+    template <cudf::concepts::nested T>
     __device__ hive_hash_value_t operator()(cudf::column_device_view const& col,
                                             cudf::size_type row_index) const noexcept
     {
@@ -504,4 +505,4 @@ std::unique_ptr<cudf::column> hive_hash(cudf::table_view const& input,
   return output;
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

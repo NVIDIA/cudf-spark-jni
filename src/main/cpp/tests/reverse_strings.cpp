@@ -43,14 +43,14 @@ struct ReverseStringsTests : public cudf::test::BaseFixture {};
 TEST_F(ReverseStringsTests, EmptyAndNulls)
 {
   auto const input  = cudf::test::strings_column_wrapper{};
-  auto const result = spark_rapids_jni::reverse_strings(cudf::strings_column_view{input});
+  auto const result = cudf_spark_jni::reverse_strings(cudf::strings_column_view{input});
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*result, input);
 
   auto const with_nulls =
     cudf::test::strings_column_wrapper({"abc", "", "世界"}, {true, false, true});
   auto const expected =
     cudf::test::strings_column_wrapper({"cba", "", "界世"}, {true, false, true});
-  auto const reversed = spark_rapids_jni::reverse_strings(cudf::strings_column_view{with_nulls});
+  auto const reversed = cudf_spark_jni::reverse_strings(cudf::strings_column_view{with_nulls});
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*reversed, expected);
 
   // Valid empty string (not a null) plus a nonzero-offset slice of the input.
@@ -59,7 +59,7 @@ TEST_F(ReverseStringsTests, EmptyAndNulls)
   auto const slice        = cudf::slice(slice_source, {1, 4}).front();
   auto const slice_expected =
     cudf::test::strings_column_wrapper({"", "ignored", "界世"}, {true, false, true});
-  auto const slice_reversed = spark_rapids_jni::reverse_strings(cudf::strings_column_view{slice});
+  auto const slice_reversed = cudf_spark_jni::reverse_strings(cudf::strings_column_view{slice});
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*slice_reversed, slice_expected);
 }
 
@@ -76,7 +76,7 @@ TEST_F(ReverseStringsTests, WellFormedUtf8)
                                         bytes_to_string({0xC3, 0xA9, 0x41}),
                                         bytes_to_string({0xE4, 0xB8, 0x96, 0x41}),
                                         bytes_to_string({0xF0, 0x90, 0x8D, 0x88, 0x41})});
-  auto const result = spark_rapids_jni::reverse_strings(cudf::strings_column_view{input});
+  auto const result = cudf_spark_jni::reverse_strings(cudf::strings_column_view{input});
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*result, expected);
 }
 
@@ -104,7 +104,7 @@ TEST_F(ReverseStringsTests, TruncatedTrailingUtf8NoOverread)
      bytes_to_string({0xCE, 0xE4, 0xB8, 0x96}),
      bytes_to_string({0x45})});
 
-  auto const result = spark_rapids_jni::reverse_strings(cudf::strings_column_view{input});
+  auto const result = cudf_spark_jni::reverse_strings(cudf::strings_column_view{input});
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*result, expected);
 }
 
@@ -116,6 +116,6 @@ TEST_F(ReverseStringsTests, DisallowedUtf8LeadBytesAreWidthOne)
   auto const expected = cudf::test::strings_column_wrapper(
     {bytes_to_string({0x45, 0xFF, 0x44, 0xF5, 0x43, 0xC1, 0x42, 0xC0, 0x41})});
 
-  auto const result = spark_rapids_jni::reverse_strings(cudf::strings_column_view{input});
+  auto const result = cudf_spark_jni::reverse_strings(cudf::strings_column_view{input});
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*result, expected);
 }

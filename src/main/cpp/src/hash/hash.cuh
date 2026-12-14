@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2023-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -37,7 +37,7 @@
 #include <thrust/find.h>
 #include <thrust/reverse.h>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 struct java_big_decimal_bytes {
   cuda::std::array<cuda::std::byte, sizeof(__int128_t)> bytes;
@@ -106,17 +106,17 @@ class dictionary_aware_element_hasher {
   }
 
   template <typename T>
+    requires(not cudf::concepts::dictionary<T>)
   __device__ result_type operator()(cudf::column_device_view const& col,
                                     cudf::size_type row_index) const noexcept
-    requires(not cudf::concepts::dictionary<T>)
   {
     return _hasher.template operator()<T>(col, row_index);
   }
 
   template <typename T>
+    requires(cudf::concepts::dictionary<T>)
   __device__ result_type operator()(cudf::column_device_view const& col,
                                     cudf::size_type row_index) const noexcept
-    requires(cudf::concepts::dictionary<T>)
   {
     if (_hasher._check_nulls && col.is_null(row_index)) { return _hasher._null_hash; }
     auto const keys      = col.child(cudf::dictionary_column_view::keys_column_index);
@@ -203,4 +203,4 @@ __device__ __inline__ java_big_decimal_bytes to_java_bigdecimal(numeric::decimal
 
   return {big_endian_data, length};
 }
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

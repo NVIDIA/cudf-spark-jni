@@ -14,15 +14,17 @@
  * limitations under the License.
  */
 
+#include "cuda_memcpy.hpp"
 #include "nvtx_ranges.hpp"
 #include "protobuf/protobuf_kernels.cuh"
 
-#include <cudf/detail/utilities/cuda_memcpy.hpp>
+#include <cudf/detail/structs/utilities.hpp>
 #include <cudf/detail/utilities/vector_factories.hpp>
 #include <cudf/lists/lists_column_view.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 #include <cudf/utilities/type_dispatcher.hpp>
 
+#include <cuda/buffer>
 #include <cuda/stream>
 #include <thrust/iterator/counting_iterator.h>
 
@@ -36,7 +38,7 @@
 #include <type_traits>
 #include <utility>
 
-namespace spark_rapids_jni::protobuf {
+namespace cudf_spark_jni::protobuf {
 
 namespace {
 
@@ -112,31 +114,90 @@ std::unique_ptr<cudf::column> make_null_column_with_schema(protobuf_schema const
                                                            cuda::stream_ref stream,
                                                            rmm::device_async_resource_ref mr)
 {
-  auto const& field = schema[schema_idx];
-  auto const dtype  = cudf::data_type{field.output_type};
+  auto const& field  = schema[schema_idx];
+  auto const dtype   = cudf::data_type{field.output_type};
+  auto all_null_mask = [&] {
+    return cudf::create_null_mask(num_rows, cudf::mask_state::ALL_NULL, stream, mr);
+  };
+  auto null_list = [&](std::unique_ptr<cudf::column> element) {
+    return cudf::make_lists_column(num_rows,
+                                   make_zero_offsets_column(num_rows, stream, mr),
+                                   std::move(element),
+                                   num_rows,
+                                   all_null_mask());
+  };
 
   if (field.is_repeated) {
-    std::unique_ptr<cudf::column> empty_child;
-    if (dtype.id() == cudf::type_id::STRUCT) {
-      empty_child = make_empty_struct_column_with_schema(schema, schema_idx, stream, mr);
-    } else {
-      empty_child = make_empty_column_safe(dtype, stream, mr);
-    }
-    return make_null_list_column_with_child(std::move(empty_child), num_rows, stream, mr);
+    return null_list(dtype.id() == cudf::type_id::STRUCT
+                       ? make_empty_struct_column_with_schema(schema, schema_idx, stream, mr)
+                       : make_empty_column_safe(dtype, stream, mr));
   }
 
-  if (dtype.id() == cudf::type_id::STRUCT) {
-    auto const& child_indices = schema.children(schema_idx);
-    std::vector<std::unique_ptr<cudf::column>> children;
-    for (auto const child_idx : child_indices) {
-      children.push_back(make_null_column_with_schema(schema, child_idx, num_rows, stream, mr));
+  switch (dtype.id()) {
+    case cudf::type_id::BOOL8:
+    case cudf::type_id::INT32:
+    case cudf::type_id::UINT32:
+    case cudf::type_id::INT64:
+    case cudf::type_id::UINT64:
+    case cudf::type_id::FLOAT32:
+    case cudf::type_id::FLOAT64:
+      return cudf::make_fixed_width_column(dtype, num_rows, all_null_mask(), num_rows, stream, mr);
+    case cudf::type_id::STRING:
+      return cudf::make_strings_column(num_rows,
+                                       make_zero_offsets_column(num_rows, stream, mr),
+                                       cuda::device_buffer<char>{stream, mr},
+                                       num_rows,
+                                       all_null_mask());
+    case cudf::type_id::LIST:  // bytes
+      return null_list(cudf::make_empty_column(cudf::type_id::UINT8));
+    case cudf::type_id::STRUCT: {
+      std::vector<std::unique_ptr<cudf::column>> children;
+      for (auto const child_idx : schema.children(schema_idx)) {
+        children.push_back(make_null_column_with_schema(schema, child_idx, num_rows, stream, mr));
+      }
+      // The children are all null already, so skip the superimpose_and_sanitize_nulls() pass that
+      // make_structs_column would run on each of them.
+      return cudf::create_structs_hierarchy(
+        num_rows, std::move(children), num_rows, all_null_mask(), stream, mr);
     }
-    auto null_mask = cudf::create_null_mask(num_rows, cudf::mask_state::ALL_NULL, stream, mr);
-    return cudf::make_structs_column(
-      num_rows, std::move(children), num_rows, std::move(null_mask), stream, mr);
+    default:
+      CUDF_FAIL("Protobuf decode internal error: unsupported output type " +
+                cudf::type_to_name(dtype));
   }
+}
 
-  return make_null_column(dtype, num_rows, stream, mr);
+std::unique_ptr<cudf::column> make_struct_column_with_schema(
+  protobuf_schema const& schema,
+  std::vector<int> const& child_indices,
+  cudf::size_type num_rows,
+  std::vector<std::unique_ptr<cudf::column>> children,
+  cudf::size_type null_count,
+  cuda::device_buffer<cudf::bitmask_type> null_mask,
+  cuda::stream_ref stream,
+  rmm::device_async_resource_ref mr)
+{
+  CUDF_EXPECTS(children.size() == child_indices.size(),
+               "Protobuf decode internal error: struct child count mismatch");
+  for (std::size_t i = 0; i < children.size(); ++i) {
+    auto const schema_idx = child_indices[i];
+    auto& child           = children[i];
+    if (!schema.is_output(schema_idx)) {
+      CUDF_EXPECTS(child == nullptr,
+                   "Protobuf decode internal error: hidden field " + std::to_string(schema_idx) +
+                     " was decoded");
+      child = make_null_column_with_schema(schema, schema_idx, num_rows, stream, mr);
+      continue;
+    }
+    CUDF_EXPECTS(child != nullptr,
+                 "Protobuf decode internal error: visible field " + std::to_string(schema_idx) +
+                   " was not decoded");
+    if (null_count > 0) {
+      child = cudf::structs::detail::superimpose_and_sanitize_nulls(
+        null_mask.data(), null_count, std::move(child), stream, mr);
+    }
+  }
+  return cudf::create_structs_hierarchy(
+    num_rows, std::move(children), null_count, std::move(null_mask), stream, mr);
 }
 
 bool is_encoding_compatible(nested_field_descriptor const& field, cudf::data_type const& type)
@@ -232,15 +293,12 @@ void validate_decode_context(protobuf_decode_context const& context)
       CUDF_EXPECTS(schema[field.parent_idx].output_type == cudf::type_id::STRUCT,
                    "protobuf decode context: parent must be STRUCT at field " + std::to_string(i),
                    std::invalid_argument);
-      if (!context.output_fields.empty()) {
-        // A field and its parent must share the same output flag: a hidden STRUCT cannot have
-        // visible descendants (the parent would have to be materialized anyway), and a visible
-        // STRUCT cannot have hidden children. Forbid the mismatch up front.
-        CUDF_EXPECTS(
-          context.output_fields[i] == context.output_fields[field.parent_idx],
-          "protobuf decode context: child output flag mismatch at field " + std::to_string(i),
-          std::invalid_argument);
-      }
+      // A hidden STRUCT is returned as all nulls, so it cannot have visible descendants.
+      CUDF_EXPECTS(context.output_fields.empty() || !context.output_fields[i] ||
+                     context.output_fields[field.parent_idx],
+                   "protobuf decode context: visible field under a hidden parent at field " +
+                     std::to_string(i),
+                   std::invalid_argument);
     }
 
     CUDF_EXPECTS(
@@ -371,25 +429,9 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
   auto const num_rows   = binary_input.size();
   auto const num_fields = static_cast<int>(schema.size());
 
+  auto const& top_level_indices = schema_context.children(-1);
   if (num_rows == 0) {
-    std::vector<std::unique_ptr<cudf::column>> empty_children;
-    for (int i = 0; i < num_fields; i++) {
-      if (schema[i].parent_idx != -1 || !schema_context.is_output(i)) { continue; }
-      auto field_type  = cudf::data_type{schema[i].output_type};
-      auto empty_child = (field_type.id() == cudf::type_id::STRUCT)
-                           ? make_empty_struct_column_with_schema(schema_context, i, stream, mr)
-                           : make_empty_column_safe(field_type, stream, mr);
-      if (schema[i].is_repeated) {
-        empty_child = make_empty_list_column(std::move(empty_child), stream, mr);
-      }
-      empty_children.push_back(std::move(empty_child));
-    }
-    return cudf::make_structs_column(0,
-                                     std::move(empty_children),
-                                     0,
-                                     cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED),
-                                     stream,
-                                     mr);
+    return make_empty_struct_column_from_children(schema_context, top_level_indices, stream, mr);
   }
 
   // Extract shared input data pointers (used by scalar, repeated, and nested sections)
@@ -472,11 +514,7 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
     }
 
     auto field_descs = make_field_descriptors(
-      count_field_indices, schema_context, stream, scratch_mr, output_indices);
-    auto h_field_lookup = build_field_lookup_table(
-      field_descs.host.data(), static_cast<int>(field_descs.host.size()), stream);
-    auto d_field_lookup =
-      cudf::detail::make_device_uvector_async(h_field_lookup, stream, scratch_mr);
+      count_field_indices, schema_context, stream, scratch_mr, output_indices, true);
 
     launch_count_repeated_fields(
       *d_in,
@@ -485,10 +523,7 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
         .repeated_info           = {.data = d_repeated_info.data(), .stride = num_repeated},
         .singular_message_info   = {.data = d_nested_occurrence_info.data(), .stride = num_nested},
         .multiple_message_fields = d_multiple_nested_fields.data(),
-        .lookup                  = {.data        = field_descs.device.data(),
-                                    .size        = static_cast<int>(field_descs.host.size()),
-                                    .direct      = h_field_lookup.empty() ? nullptr : d_field_lookup.data(),
-                                    .direct_size = static_cast<int>(h_field_lookup.size())}},
+        .lookup                  = field_descs.view()},
       d_error.data(),
       d_deferred_enum_error.data(),
       d_row_force_null.data(),
@@ -498,10 +533,10 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
   std::vector<std::optional<repeated_field_work>> nested_merge_work(num_nested);
   if (num_nested > 0) {
     auto h_multiple_nested_fields = cudf::detail::make_pinned_vector_async<int>(num_nested, stream);
-    CUDF_CUDA_TRY(cudf::detail::memcpy_async(h_multiple_nested_fields.data(),
-                                             d_multiple_nested_fields.data(),
-                                             num_nested * sizeof(int),
-                                             stream));
+    CUDF_CUDA_TRY(memcpy_async(h_multiple_nested_fields.data(),
+                               d_multiple_nested_fields.data(),
+                               num_nested * sizeof(int),
+                               stream));
     stream.sync();
 
     std::vector<int> merge_positions;
@@ -532,14 +567,10 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
   // Process scalar fields using scan + extract infrastructure
   if (run_field_scan) {
     auto field_descs =
-      make_field_descriptors(scalar_field_indices, schema_context, stream, scratch_mr);
+      make_field_descriptors(scalar_field_indices, schema_context, stream, scratch_mr, {}, true);
 
     rmm::device_uvector<field_location> d_locations(
       static_cast<size_t>(num_rows) * num_scalar, stream, scratch_mr);
-
-    auto h_field_lookup = build_field_lookup_table(field_descs.host.data(), num_scalar, stream);
-    auto d_field_lookup =
-      cudf::detail::make_device_uvector_async(h_field_lookup, stream, scratch_mr);
 
     launch_scan_all_fields(
       *d_in,
@@ -547,10 +578,7 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
                       .repeated_info           = {.data = nullptr, .stride = 0},
                       .singular_message_info   = {.data = nullptr, .stride = 0},
                       .multiple_message_fields = nullptr,
-                      .lookup                  = {.data   = field_descs.device.data(),
-                                                  .size   = num_scalar,
-                                                  .direct = h_field_lookup.empty() ? nullptr : d_field_lookup.data(),
-                                                  .direct_size = static_cast<int>(h_field_lookup.size())}},
+                      .lookup                  = field_descs.view()},
       d_error.data(),
       d_deferred_enum_error.data(),
       d_row_force_null.data(),
@@ -601,17 +629,17 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
         int const nf = static_cast<int>(indices.size());
         if (nf == 0) return;
 
-        std::vector<rmm::device_uvector<T>> outputs;
+        std::vector<cuda::device_buffer<T>> outputs;
         std::vector<rmm::device_uvector<bool>> valid;
         outputs.reserve(nf);
         valid.reserve(nf);
-        auto h_descs = cudf::detail::make_pinned_vector_async<batched_scalar_desc<T>>(nf, stream);
+        std::vector<batched_scalar_desc<T>> h_descs(nf);
 
         for (int j = 0; j < nf; j++) {
           int const location_idx = indices[j];
           int const schema_idx   = scalar_field_indices[location_idx];
           auto const field_meta  = schema_context.field(schema_idx);
-          outputs.emplace_back(num_rows, stream, mr);
+          outputs.emplace_back(stream, mr, num_rows, cuda::no_init);
           valid.emplace_back(num_rows, stream, scratch_mr);
           h_descs[j] = {location_idx,
                         outputs.back().data(),
@@ -620,7 +648,9 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
         }
 
         if (num_rows > 0) {
-          auto d_descs = cudf::detail::make_device_uvector_async(h_descs, stream, scratch_mr);
+          // Finish uploading descriptors before make_null_mask_from_valid can throw on OOM
+          // and unwind h_descs while the queued copy and kernel are still pending.
+          auto d_descs = cudf::detail::make_device_uvector(h_descs, stream, scratch_mr);
           dim3 grid((num_rows + threads - 1u) / threads, nf);
           auto const batch_input = batched_scalar_input_view<T>{
             input, d_locations.data(), num_scalar, d_descs.data(), nf, d_error.data()};
@@ -634,7 +664,7 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
           auto type               = cudf::data_type{schema[schema_idx].output_type};
           auto [mask, null_count] = make_null_mask_from_valid(valid[j], num_rows, stream, mr);
           column_map[schema_idx]  = std::make_unique<cudf::column>(
-            type, num_rows, outputs[j].release(), std::move(mask), null_count);
+            type, num_rows, std::move(outputs[j]), std::move(mask), null_count);
         }
       };
 
@@ -814,8 +844,8 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
         }
         default:
           // Schema validation rejects unsupported output types before dispatch.
-          CUDF_FAIL("Protobuf decode internal error: unsupported repeated element type id=" +
-                    std::to_string(static_cast<int>(element_type)));
+          CUDF_FAIL("Protobuf decode internal error: unsupported repeated element type " +
+                    cudf::type_to_name(cudf::data_type{element_type}));
       }
     }  // for (ri)
   }
@@ -854,14 +884,11 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
     }
   }
 
-  // Assemble top_level_children in schema order (not processing order). Hidden fields are
-  // still decoded above (so validation errors surface), but dropped from the output struct.
+  // Assemble top_level_children in schema order (not processing order).
   std::vector<std::unique_ptr<cudf::column>> top_level_children;
-  for (int i = 0; i < num_fields; i++) {
-    if (schema[i].parent_idx != -1 || !schema_context.is_output(i)) { continue; }
-    top_level_children.push_back(
-      column_map[i] ? std::move(column_map[i])
-                    : make_null_column_with_schema(schema_context, i, num_rows, stream, mr));
+  top_level_children.reserve(top_level_indices.size());
+  for (auto const i : top_level_indices) {
+    top_level_children.push_back(std::move(column_map[i]));
   }
 
   {
@@ -869,10 +896,16 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
     CUDF_CHECK_CUDA(stream.get());
     protobuf_error h_error               = NONE;
     protobuf_error h_deferred_enum_error = NONE;
-    CUDF_CUDA_TRY(
-      cudf::detail::memcpy_async(&h_error, d_error.data(), sizeof(protobuf_error), stream));
-    CUDF_CUDA_TRY(cudf::detail::memcpy_async(
-      &h_deferred_enum_error, d_deferred_enum_error.data(), sizeof(protobuf_error), stream));
+    try {
+      CUDF_CUDA_TRY(memcpy_async(&h_error, d_error.data(), sizeof(protobuf_error), stream));
+      CUDF_CUDA_TRY(memcpy_async(
+        &h_deferred_enum_error, d_deferred_enum_error.data(), sizeof(protobuf_error), stream));
+    } catch (...) {
+      // On failure an earlier copy may still be queued; it must complete before
+      // the stack locals go out of scope, or it writes to freed memory.
+      static_cast<void>(cudaStreamSynchronize(stream.get()));
+      throw;
+    }
     stream.sync();
     if (h_error == NONE) { h_error = h_deferred_enum_error; }
     if (h_error == SCHEMA_TOO_LARGE || h_error == REPEATED_COUNT_MISMATCH) {
@@ -906,8 +939,14 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
     if (null_count > 0) { struct_mask = std::move(mask); }
   }
 
-  return cudf::make_structs_column(
-    num_rows, std::move(top_level_children), struct_null_count, std::move(struct_mask), stream, mr);
+  return make_struct_column_with_schema(schema_context,
+                                        top_level_indices,
+                                        num_rows,
+                                        std::move(top_level_children),
+                                        struct_null_count,
+                                        std::move(struct_mask),
+                                        stream,
+                                        mr);
 }
 
 }  // namespace detail
@@ -921,4 +960,4 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
   return detail::decode_protobuf_to_struct(binary_input, context, stream, mr);
 }
 
-}  // namespace spark_rapids_jni::protobuf
+}  // namespace cudf_spark_jni::protobuf

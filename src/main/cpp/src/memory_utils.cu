@@ -14,16 +14,15 @@
  * limitations under the License.
  */
 
+#include "cuda_memcpy.hpp"
 #include "memory_utils.hpp"
 
-#include <cudf/detail/utilities/cuda_memcpy.hpp>
-#include <cudf/logger.hpp>
 #include <cudf/utilities/error.hpp>
 #include <cudf/utilities/span.hpp>
 
 #include <cuda_runtime_api.h>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 
@@ -97,7 +96,6 @@ std::vector<std::unique_ptr<rmm::device_buffer>> copy_packed_async(
     packs.push_back(std::make_unique<rmm::device_buffer>(size, stream, mr));
   }
 
-  // Allocate the copies
   batched_copies copies;
   copies.dsts.reserve(buffers.size());
   copies.srcs.reserve(buffers.size());
@@ -113,24 +111,13 @@ std::vector<std::unique_ptr<rmm::device_buffer>> copy_packed_async(
     first += plan.pack_counts[p];
   }
 
-  // Queue the copies in one call.
+  // Queue the copies in one call; memcpy_batch_async drains `stream` on failure before returning,
+  // so the caller can safely free host buffers.
   if (!copies.dsts.empty()) {
-    try {
-      CUDF_CUDA_TRY(cudf::detail::memcpy_batch_async(
-        copies.dsts.data(), copies.srcs.data(), copies.sizes.data(), copies.dsts.size(), stream));
-    } catch (...) {
-      // On error, block until any copies already queued finish, since the caller may then free
-      // their buffers
-      if (auto const status = cudaStreamSynchronize(stream.get()); status != cudaSuccess) {
-        // Clear it, so a later unrelated check doesn't report it
-        cudaGetLastError();
-        CUDF_LOG_ERROR("Failed to wait for copies after a copy error: %s",
-                       cudaGetErrorString(status));
-      }
-      throw;
-    }
+    CUDF_CUDA_TRY(memcpy_batch_async(
+      copies.dsts.data(), copies.srcs.data(), copies.sizes.data(), copies.dsts.size(), stream));
   }
   return packs;
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

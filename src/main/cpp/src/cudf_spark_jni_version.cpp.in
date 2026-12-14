@@ -14,10 +14,10 @@
  * limitations under the License.
  */
 
-#pragma once
+#include "cudf_spark_jni_version.h"
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
-extern char const Version[];
+char const Version[] = "@CMAKE_PROJECT_VERSION@ @CUDF_SPARK_JNI_COMMIT_DETAILS@";
 
 }

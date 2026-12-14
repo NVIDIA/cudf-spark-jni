@@ -21,10 +21,10 @@
 #include <cstdint>
 #include <string>
 
-namespace spark_rapids_jni::profiler {
+namespace cudf_spark_jni::profiler {
 
 std::string activity_kind_to_string(CUpti_ActivityKind kind);
 
 void print_cupti_buffer(uint8_t* buffer, size_t valid_size);
 
-}  // namespace spark_rapids_jni::profiler
+}  // namespace cudf_spark_jni::profiler

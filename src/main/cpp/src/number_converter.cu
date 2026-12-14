@@ -19,6 +19,7 @@
 #include <cudf/column/column_factories.hpp>
 #include <cudf/detail/utilities/assert.cuh>
 #include <cudf/strings/detail/strings_children.cuh>
+#include <cudf/strings/string_view.cuh>
 #include <cudf/transform.hpp>
 #include <cudf/types.hpp>
 #include <cudf/utilities/memory_resource.hpp>
@@ -34,7 +35,7 @@
 /**
  * This file is ported from Spark 3.5.0 org.apache.spark.sql.catalyst.util.NumberConverter
  */
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 
@@ -402,7 +403,7 @@ std::unique_ptr<cudf::column> convert_impl(cudf::size_type num_rows,
 
   return cudf::make_strings_column(num_rows,
                                    std::move(offsets),
-                                   chars.release(),
+                                   std::move(chars),
                                    null_count,
                                    null_count
                                      ? std::move(*null_mask.release())
@@ -744,4 +745,4 @@ bool is_convert_overflow(convert_number_t const& input,
   }
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

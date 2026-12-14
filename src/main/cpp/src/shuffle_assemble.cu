@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "cuda_memcpy.hpp"
 #include "nvtx_ranges.hpp"
 #include "shuffle_split.hpp"
 #include "shuffle_split_detail.hpp"
@@ -56,10 +57,10 @@
 #include <cstddef>
 #include <numeric>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 using namespace cudf;
-using namespace spark_rapids_jni::detail;
+using namespace cudf_spark_jni::detail;
 
 /*
  * Code block for computing assemble_column_info structures for columns and column instances.
@@ -325,11 +326,11 @@ assemble_build_column_info(shuffle_split_metadata const& h_global_metadata,
     [] __device__(bitmask_type const* const has_validity_buf, int col_index) -> bool {
       return has_validity_buf[col_index / 32] & (1 << (col_index % 32)) ? 1 : 0;
     });
-  auto column_keys = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto column_keys = cudf_spark_jni::util::make_counting_transform_iterator(
     0, cuda::proclaim_return_type<size_type>([num_partitions] __device__(size_type i) {
       return i / num_partitions;
     }));
-  auto has_validity_values = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto has_validity_values = cudf_spark_jni::util::make_counting_transform_iterator(
     0,
     cuda::proclaim_return_type<bool>([num_partitions,
                                       partitions        = partitions.data(),
@@ -441,11 +442,11 @@ assemble_build_column_info(shuffle_split_metadata const& h_global_metadata,
     });
 
   // compute row indices per column instance
-  auto col_inst_row_index = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto col_inst_row_index = cudf_spark_jni::util::make_counting_transform_iterator(
     0, cuda::proclaim_return_type<int&>([col_instance_vertical] __device__(int i) -> int& {
       return col_instance_vertical(i).row_index;
     }));
-  auto col_inst_row_count = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto col_inst_row_count = cudf_spark_jni::util::make_counting_transform_iterator(
     0, cuda::proclaim_return_type<size_type>([col_instance_vertical] __device__(int i) {
       return col_instance_vertical(i).num_rows;
     }));
@@ -456,11 +457,11 @@ assemble_build_column_info(shuffle_split_metadata const& h_global_metadata,
                                 col_inst_row_index);
 
   // compute char indices per column instance
-  auto col_inst_char_index = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto col_inst_char_index = cudf_spark_jni::util::make_counting_transform_iterator(
     0, cuda::proclaim_return_type<int&>([col_instance_vertical] __device__(int i) -> int& {
       return col_instance_vertical(i).char_index;
     }));
-  auto col_inst_char_count = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto col_inst_char_count = cudf_spark_jni::util::make_counting_transform_iterator(
     0, cuda::proclaim_return_type<size_type>([col_instance_vertical] __device__(int i) {
       return col_instance_vertical(i).num_chars;
     }));
@@ -507,7 +508,7 @@ namespace {
 __host__ __device__ constexpr size_t bitmask_allocation_size_bytes(size_type number_of_bits,
                                                                    int pad)
 {
-  return spark_rapids_jni::util::round_up_safe((number_of_bits + 7) / 8, pad);
+  return cudf_spark_jni::util::round_up_safe((number_of_bits + 7) / 8, pad);
 }
 
 /**
@@ -527,7 +528,7 @@ __host__ __device__ constexpr size_t bitmask_allocation_size_bytes(size_type num
 struct assemble_src_buffer_size_functor {
   int const src_row_index;
 
-  template <typename T, typename OutputIter, CUDF_ENABLE_IF(cudf::is_fixed_width<T>())>
+  template <cudf::concepts::fixed_width T, typename OutputIter>
   __device__ void operator()(assemble_column_info const& col,
                              OutputIter validity_out,
                              OutputIter offsets_out,
@@ -543,9 +544,7 @@ struct assemble_src_buffer_size_functor {
     *data_out = cudf::type_dispatcher(data_type{col.type}, size_of_helper{}) * col.num_rows;
   }
 
-  template <typename T,
-            typename OutputIter,
-            CUDF_ENABLE_IF(cuda::std::is_same_v<T, cudf::list_view>)>
+  template <cudf::concepts::list_view T, typename OutputIter>
   __device__ void operator()(assemble_column_info const& col,
                              OutputIter validity_out,
                              OutputIter offsets_out,
@@ -561,9 +560,7 @@ struct assemble_src_buffer_size_functor {
     *data_out = 0;
   }
 
-  template <typename T,
-            typename OutputIter,
-            CUDF_ENABLE_IF(cuda::std::is_same_v<T, cudf::struct_view>)>
+  template <cudf::concepts::struct_view T, typename OutputIter>
   __device__ void operator()(assemble_column_info const& col,
                              OutputIter validity_out,
                              OutputIter offsets_out,
@@ -577,9 +574,7 @@ struct assemble_src_buffer_size_functor {
     *data_out    = 0;
   }
 
-  template <typename T,
-            typename OutputIter,
-            CUDF_ENABLE_IF(cuda::std::is_same_v<T, cudf::string_view>)>
+  template <cudf::concepts::string_view T, typename OutputIter>
   __device__ void operator()(assemble_column_info const& col,
                              OutputIter validity_out,
                              OutputIter offsets_out,
@@ -595,12 +590,9 @@ struct assemble_src_buffer_size_functor {
     *offsets_out = offsets_size(col);
   }
 
-  template <typename T,
-            typename OutputIter,
-            CUDF_ENABLE_IF(!cuda::std::is_same_v<T, cudf::struct_view> &&
-                           !cuda::std::is_same_v<T, cudf::list_view> &&
-                           !cuda::std::is_same_v<T, cudf::string_view> &&
-                           !cudf::is_fixed_width<T>())>
+  template <typename T, typename OutputIter>
+    requires(not cudf::concepts::struct_view<T> && not cudf::concepts::list_view<T> &&
+             not cudf::concepts::string_view<T> && not cudf::concepts::fixed_width<T>)
   __device__ void operator()(assemble_column_info const& col,
                              OutputIter validity_out,
                              OutputIter offsets_out,
@@ -658,7 +650,7 @@ rmm::device_uvector<std::invoke_result_t<GroupFunction>> transform_expand(
   auto temp_mr = cudf::get_current_device_resource_ref();
 
   auto value_count  = std::distance(first, last);
-  auto size_wrapper = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto size_wrapper = cudf_spark_jni::util::make_counting_transform_iterator(
     0, cuda::proclaim_return_type<size_t>([value_count, first] __device__(size_t i) {
       return i >= value_count ? 0 : first[i];
     }));
@@ -696,7 +688,7 @@ rmm::device_uvector<std::invoke_result_t<GroupFunction>> transform_expand(
  * @brief Functor to calculate buffer sizes for the shared buffer approach.
  */
 struct shared_buffer_size_functor {
-  template <typename T, CUDF_ENABLE_IF(cudf::is_fixed_width<T>())>
+  template <cudf::concepts::fixed_width T>
   void operator()(assemble_column_info const& col,
                   size_t& validity_size,
                   size_t& offsets_size,
@@ -709,11 +701,11 @@ struct shared_buffer_size_functor {
     offsets_size = 0;
 
     // data
-    data_size = spark_rapids_jni::util::round_up_safe(
+    data_size = cudf_spark_jni::util::round_up_safe(
       cudf::type_dispatcher(data_type{col.type}, size_of_helper{}) * col.num_rows, split_align);
   }
 
-  template <typename T, CUDF_ENABLE_IF(std::is_same_v<T, cudf::list_view>)>
+  template <cudf::concepts::list_view T>
   void operator()(assemble_column_info const& col,
                   size_t& validity_size,
                   size_t& offsets_size,
@@ -729,7 +721,7 @@ struct shared_buffer_size_functor {
     data_size = 0;
   }
 
-  template <typename T, CUDF_ENABLE_IF(std::is_same_v<T, cudf::struct_view>)>
+  template <cudf::concepts::struct_view T>
   void operator()(assemble_column_info const& col,
                   size_t& validity_size,
                   size_t& offsets_size,
@@ -743,7 +735,7 @@ struct shared_buffer_size_functor {
     data_size    = 0;
   }
 
-  template <typename T, CUDF_ENABLE_IF(std::is_same_v<T, cudf::string_view>)>
+  template <cudf::concepts::string_view T>
   void operator()(assemble_column_info const& col,
                   size_t& validity_size,
                   size_t& offsets_size,
@@ -754,16 +746,15 @@ struct shared_buffer_size_functor {
 
     // chars
     data_size =
-      spark_rapids_jni::util::round_up_safe(static_cast<size_t>(col.num_chars), split_align);
+      cudf_spark_jni::util::round_up_safe(static_cast<size_t>(col.num_chars), split_align);
 
     // offsets
     offsets_size = get_output_offsets_size(col);
   }
 
-  template <typename T,
-            CUDF_ENABLE_IF(!std::is_same_v<T, cudf::struct_view> &&
-                           !std::is_same_v<T, cudf::list_view> &&
-                           !std::is_same_v<T, cudf::string_view> && !cudf::is_fixed_width<T>())>
+  template <typename T>
+    requires(not cudf::concepts::struct_view<T> && not cudf::concepts::list_view<T> &&
+             not cudf::concepts::string_view<T> && not cudf::concepts::fixed_width<T>)
   void operator()(assemble_column_info const& col,
                   size_t& validity_size,
                   size_t& offsets_size,
@@ -779,7 +770,7 @@ struct shared_buffer_size_functor {
   size_t get_output_validity_size(assemble_column_info const& col) const
   {
     return col.has_validity
-             ? spark_rapids_jni::util::round_up_safe(
+             ? cudf_spark_jni::util::round_up_safe(
                  bitmask_allocation_size_bytes(col.num_rows, split_align), split_align)
              : 0;
   }
@@ -789,8 +780,7 @@ struct shared_buffer_size_functor {
    */
   size_t get_output_offsets_size(assemble_column_info const& col) const
   {
-    return spark_rapids_jni::util::round_up_safe(sizeof(size_type) * (col.num_rows + 1),
-                                                 split_align);
+    return cudf_spark_jni::util::round_up_safe(sizeof(size_type) * (col.num_rows + 1), split_align);
   }
 };
 
@@ -1063,7 +1053,7 @@ std::pair<shuffle_assemble_result, rmm::device_uvector<assemble_batch>> assemble
     //      validity  offsets  data
     // P0:  0 A       0 B      0 C
     // P1   0 D       0 E      0 E
-    auto section_keys = spark_rapids_jni::util::make_counting_transform_iterator(
+    auto section_keys = cudf_spark_jni::util::make_counting_transform_iterator(
       0, cuda::proclaim_return_type<size_t>([num_columns] __device__(size_t i) {
         return (i / num_columns);
       }));
@@ -1114,11 +1104,11 @@ std::pair<shuffle_assemble_result, rmm::device_uvector<assemble_batch>> assemble
     // compute: destination buffer offsets. see note above about ordering of dst_offsets.
     // Note: we're wasting a little work here as the work for validity has to be redone later.
     {
-      auto dst_buf_key = spark_rapids_jni::util::make_counting_transform_iterator(
+      auto dst_buf_key = cudf_spark_jni::util::make_counting_transform_iterator(
         0, cuda::proclaim_return_type<size_t>([num_partitions] __device__(size_t i) {
           return i / num_partitions;
         }));
-      auto size_iter = spark_rapids_jni::util::make_counting_transform_iterator(
+      auto size_iter = cudf_spark_jni::util::make_counting_transform_iterator(
         0,
         cuda::proclaim_return_type<size_t>([src_sizes_unpadded = src_sizes_unpadded.begin(),
                                             num_partitions,
@@ -1205,7 +1195,7 @@ std::pair<shuffle_assemble_result, rmm::device_uvector<assemble_batch>> assemble
       }
       return src_sizes_unpadded[src_buf_index];
     });
-  auto batch_count_iter = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto batch_count_iter = cudf_spark_jni::util::make_counting_transform_iterator(
     0,
     cuda::proclaim_return_type<size_t>(
       [batch_src_buf_size, src_buf_to_type] __device__(size_t src_buf_index) {
@@ -1597,7 +1587,7 @@ void assemble_copy(cudf::device_span<assemble_batch> batches,
 
   // main data copy. everything except validity and offsets
   {
-    auto input_iter = spark_rapids_jni::util::make_counting_transform_iterator(
+    auto input_iter = cudf_spark_jni::util::make_counting_transform_iterator(
       0,
       cuda::proclaim_return_type<void*>(
         [batches = batches.begin(), num_columns = column_info.size()] __device__(size_t i) {
@@ -1605,7 +1595,7 @@ void assemble_copy(cudf::device_span<assemble_batch> batches,
                    ? reinterpret_cast<void*>(const_cast<uint8_t*>(batches[i].src))
                    : nullptr;
         }));
-    auto output_iter = spark_rapids_jni::util::make_counting_transform_iterator(
+    auto output_iter = cudf_spark_jni::util::make_counting_transform_iterator(
       0,
       cuda::proclaim_return_type<void*>(
         [batches = batches.begin(), num_columns = column_info.size()] __device__(size_t i) {
@@ -1613,7 +1603,7 @@ void assemble_copy(cudf::device_span<assemble_batch> batches,
                    ? reinterpret_cast<void*>(const_cast<uint8_t*>(batches[i].dst))
                    : nullptr;
         }));
-    auto size_iter = spark_rapids_jni::util::make_counting_transform_iterator(
+    auto size_iter = cudf_spark_jni::util::make_counting_transform_iterator(
       0,
       cuda::proclaim_return_type<size_t>(
         [batches = batches.begin(), num_columns = column_info.size()] __device__(size_t i) {
@@ -1651,11 +1641,10 @@ void assemble_copy(cudf::device_span<assemble_batch> batches,
 
   // we have to sync because the build_table step will need the cpu-side valid_count in
   // h_column_info when constructing the columns.
-  cudaMemcpyAsync(h_column_info.data(),
-                  column_info.data(),
-                  column_info.size() * sizeof(assemble_column_info),
-                  cudaMemcpyDefault,
-                  stream.get());
+  CUDF_CUDA_TRY(memcpy_async(h_column_info.data(),
+                             column_info.data(),
+                             column_info.size() * sizeof(assemble_column_info),
+                             stream));
   stream.sync();
 }
 
@@ -1761,7 +1750,7 @@ struct assemble_column_view_functor {
   cuda::stream_ref stream;
   rmm::device_async_resource_ref mr;
 
-  template <typename T, CUDF_ENABLE_IF(cudf::is_fixed_width<T>())>
+  template <cudf::concepts::fixed_width T>
   std::pair<size_t, std::unique_ptr<cudf::column_view>> operator()(size_t col_index) const
   {
     auto const& col      = assemble_data[col_index];
@@ -1778,7 +1767,7 @@ struct assemble_column_view_functor {
     // Create cudf::data_type with proper scale for fixed-point types
     cudf::type_id type = static_cast<cudf::type_id>(col.type);
     int32_t scale =
-      spark_rapids_jni::is_fixed_point(cudf::data_type{col.type}) ? meta_col.scale() : 0;
+      cudf_spark_jni::is_fixed_point(cudf::data_type{col.type}) ? meta_col.scale() : 0;
     cudf::data_type dtype{type, scale};
 
     cudf::size_type null_count = col.has_validity ? (col.num_rows - col.valid_count) : 0;
@@ -1793,7 +1782,7 @@ struct assemble_column_view_functor {
     return {col_index + 1, std::move(column_view)};
   }
 
-  template <typename T, CUDF_ENABLE_IF(std::is_same_v<T, cudf::struct_view>)>
+  template <cudf::concepts::struct_view T>
   std::pair<size_t, std::unique_ptr<cudf::column_view>> operator()(size_t col_index) const
   {
     auto const& col = assemble_data[col_index];
@@ -1830,7 +1819,7 @@ struct assemble_column_view_functor {
     return {next, std::move(column_view)};
   }
 
-  template <typename T, CUDF_ENABLE_IF(std::is_same_v<T, cudf::string_view>)>
+  template <cudf::concepts::string_view T>
   std::pair<size_t, std::unique_ptr<cudf::column_view>> operator()(size_t col_index) const
   {
     auto const& col = assemble_data[col_index];
@@ -1868,7 +1857,7 @@ struct assemble_column_view_functor {
     return {col_index + 1, std::move(column_view)};
   }
 
-  template <typename T, CUDF_ENABLE_IF(std::is_same_v<T, cudf::list_view>)>
+  template <cudf::concepts::list_view T>
   std::pair<size_t, std::unique_ptr<cudf::column_view>> operator()(size_t col_index) const
   {
     auto const& col = assemble_data[col_index];
@@ -1910,10 +1899,9 @@ struct assemble_column_view_functor {
     return {next_idx, std::move(column_view)};
   }
 
-  template <typename T,
-            CUDF_ENABLE_IF(!cudf::is_fixed_width<T>() and !std::is_same_v<T, cudf::struct_view> and
-                           !std::is_same_v<T, cudf::string_view> and
-                           !std::is_same_v<T, cudf::list_view>)>
+  template <typename T>
+    requires(not cudf::concepts::fixed_width<T> and not cudf::concepts::struct_view<T> and
+             not cudf::concepts::string_view<T> and not cudf::concepts::list_view<T>)
   std::pair<size_t, std::unique_ptr<cudf::column_view>> operator()(size_t col_index) const
   {
     CUDF_FAIL("Unsupported type in assemble_column_view_functor");
@@ -1948,7 +1936,7 @@ void build_table(cudf::host_span<shuffle_split_col_data const> column_meta,
 }  // namespace
 
 /**
- * @copydoc spark_rapids_jni::shuffle_assemble
+ * @copydoc cudf_spark_jni::shuffle_assemble
  */
 shuffle_assemble_result shuffle_assemble(shuffle_split_metadata const& metadata,
                                          cudf::device_span<uint8_t const> partitions,
@@ -2050,4 +2038,4 @@ shuffle_assemble_result shuffle_assemble(shuffle_split_metadata const& metadata,
   return std::move(assemble_result);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

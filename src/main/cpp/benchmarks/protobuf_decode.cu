@@ -14,19 +14,22 @@
  * limitations under the License.
  */
 
+#include "cuda_memcpy.hpp"
 #include "protobuf/protobuf.hpp"
 #include "protobuf/protobuf_kernels.cuh"
 
 #include <cudf/column/column_factories.hpp>
-#include <cudf/detail/utilities/cuda_memcpy.hpp>
+#include <cudf/detail/utilities/buffer_factories.hpp>
 #include <cudf/detail/utilities/vector_factories.hpp>
 #include <cudf/lists/lists_column_view.hpp>
+#include <cudf/null_mask.hpp>
 #include <cudf/utilities/default_stream.hpp>
 
 #include <rmm/device_buffer.hpp>
 #include <rmm/device_uvector.hpp>
 #include <rmm/exec_policy.hpp>
 
+#include <cuda/buffer>
 #include <cuda/stream>
 #include <thrust/fill.h>
 #include <thrust/iterator/counting_iterator.h>
@@ -52,8 +55,8 @@
 
 namespace {
 
-namespace protobuf        = spark_rapids_jni::protobuf;
-namespace protobuf_detail = spark_rapids_jni::protobuf::detail;
+namespace protobuf        = cudf_spark_jni::protobuf;
+namespace protobuf_detail = cudf_spark_jni::protobuf::detail;
 
 int sample_count_around_average(int average, std::mt19937& rng)
 {
@@ -166,8 +169,8 @@ std::unique_ptr<cudf::column> make_binary_column(std::vector<std::vector<uint8_t
     h_data.insert(h_data.end(), m.begin(), m.end());
   }
 
-  rmm::device_buffer d_data(h_data.data(), h_data.size(), stream, mr);
-  rmm::device_buffer d_offsets(h_offsets.data(), h_offsets.size() * sizeof(int32_t), stream, mr);
+  auto d_data    = cudf::detail::make_device_buffer_async(h_data, stream, mr);
+  auto d_offsets = cudf::detail::make_device_buffer_async(h_offsets, stream, mr);
   stream.sync();
 
   auto child_col =
@@ -865,7 +868,7 @@ void copy_to_device(rmm::device_uvector<T>& destination,
 {
   CUDF_EXPECTS(destination.size() == source.size(), "benchmark H2D size mismatch");
   if (!source.empty()) {
-    CUDF_CUDA_TRY(cudf::detail::memcpy_async(
+    CUDF_CUDA_TRY(cudf_spark_jni::memcpy_async(
       destination.data(), source.data(), source.size() * sizeof(T), stream));
   }
 }
@@ -874,7 +877,7 @@ void expect_no_protobuf_error(rmm::device_uvector<protobuf_detail::protobuf_erro
                               cuda::stream_ref stream)
 {
   auto host_error = protobuf_detail::protobuf_error::NONE;
-  CUDF_CUDA_TRY(cudf::detail::memcpy_async(
+  CUDF_CUDA_TRY(cudf_spark_jni::memcpy_async(
     &host_error, error.data(), sizeof(protobuf_detail::protobuf_error), stream));
   stream.sync();
   CUDF_EXPECTS(host_error == protobuf_detail::protobuf_error::NONE,
@@ -987,6 +990,85 @@ struct ManyRepeatedFieldsCase {
           encode_string_field(buf, cur_fn, random_string(str_len_dist(rng)));
         }
       }
+    }
+    return messages;
+  }
+};
+
+// Case 9: Hidden fields — the plugin hides every field a query does not read.
+//   message HiddenFieldsMessage {
+//     num_fields top-level fields (cycling through int32, int64, string)
+//     Inner inner = num_fields + 1;   (present in every other row)
+//   }
+//   message Inner { num_fields fields (cycling through int32, int64, string) }
+// The first hidden_percent of the fields at each level are hidden. Absent `inner` messages and
+// null input rows give both structs nulls to push into their children.
+struct hidden_fields_case {
+  using enum cudf::type_id;
+  static constexpr auto FIELD_TYPES = get_types({INT32, INT64, STRING});
+
+  int num_fields;
+  int hidden_percent;
+
+  int num_hidden() const { return num_fields * hidden_percent / 100; }
+
+  protobuf::protobuf_decode_context build_context() const
+  {
+    std::vector<nested_field_descriptor> schema;
+    std::vector<bool> output_fields;
+    auto add_fields = [&](int parent_idx, int depth) {
+      for (int i = 0; i < num_fields; i++) {
+        auto const field_type = FIELD_TYPES[i % FIELD_TYPES.size()];
+        schema.push_back(make_field_descriptor(i + 1,
+                                               parent_idx,
+                                               depth,
+                                               field_type.wire_type,
+                                               field_type.output_type,
+                                               false,
+                                               field_type.encoding));
+        output_fields.push_back(i >= num_hidden());
+      }
+    };
+
+    add_fields(-1, 0);
+    auto const inner_idx = static_cast<int>(schema.size());
+    schema.push_back(
+      make_field_descriptor(num_fields + 1, -1, 0, proto_wire_type::LEN, cudf::type_id::STRUCT));
+    output_fields.push_back(true);
+    add_fields(inner_idx, 1);
+
+    return {std::move(schema), true, cudf::get_default_stream(), std::move(output_fields)};
+  }
+
+  std::vector<std::vector<uint8_t>> generate_messages(int num_rows, std::mt19937& rng) const
+  {
+    std::vector<std::vector<uint8_t>> messages(num_rows);
+    std::uniform_int_distribution<int32_t> int_dist(0, 100000);
+    std::uniform_int_distribution<int> str_len_dist(5, 30);
+    std::string alphabet = "abcdefghijklmnopqrstuvwxyz";
+
+    auto encode_fields = [&](std::vector<uint8_t>& buf) {
+      for (int i = 0; i < num_fields; i++) {
+        switch (FIELD_TYPES[i % FIELD_TYPES.size()].output_type) {
+          case cudf::type_id::INT32:
+          case cudf::type_id::INT64: encode_varint_field(buf, i + 1, int_dist(rng)); break;
+          case cudf::type_id::STRING: {
+            std::string s(str_len_dist(rng), ' ');
+            for (auto& c : s) {
+              c = alphabet[rng() % alphabet.size()];
+            }
+            encode_string_field(buf, i + 1, s);
+            break;
+          }
+          default: CUDF_FAIL("unsupported generated hidden-field type");
+        }
+      }
+    };
+
+    for (int r = 0; r < num_rows; r++) {
+      auto& buf = messages[r];
+      encode_fields(buf);
+      if (r % 2 == 1) { encode_nested_message(buf, num_fields + 1, encode_fields); }
     }
     return messages;
   }
@@ -1390,7 +1472,7 @@ static void BM_protobuf_repeated_child_string_build(nvbench::state& state)
 
     for (int child_idx = 0; child_idx < num_repeated_children; ++child_idx) {
       auto const& work = child_work[child_idx];
-      rmm::device_uvector<int32_t> list_offsets(num_rows + 1, stream, mr);
+      cuda::device_buffer<int32_t> list_offsets(stream, mr, num_rows + 1, cuda::no_init);
       thrust::exclusive_scan(rmm::exec_policy_nosync(stream, mr),
                              work.counts.begin(),
                              work.counts.end(),
@@ -1421,7 +1503,7 @@ static void BM_protobuf_repeated_child_string_build(nvbench::state& state)
       auto offsets_column =
         std::make_unique<cudf::column>(cudf::data_type{cudf::type_id::INT32},
                                        num_rows + 1,
-                                       list_offsets.release(),
+                                       std::move(list_offsets),
                                        cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED),
                                        0);
       results.push_back(
@@ -1470,3 +1552,34 @@ NVBENCH_BENCH(BM_protobuf_many_repeated)
   .add_int64_axis("num_rows", {10'000, 100'000})
   .add_int64_axis("num_rep_fields",
                   {10, 20, 30, protobuf_detail::MAX_REPEATED_FIELDS_PER_KERNEL + 1});
+
+// ===========================================================================
+// Benchmark 11: Hidden fields — measures returning unread fields as all-null columns
+// ===========================================================================
+static void BM_protobuf_hidden_fields(nvbench::state& state)
+{
+  auto data = prepare_decode_benchmark<hidden_fields_case>(
+    state, int_axis_argument{"num_fields"}, int_axis_argument{"hidden_percent"});
+
+  cuda::stream_ref stream = cudf::get_default_stream();
+  // Null input rows give the top-level struct nulls to push into its children.
+  auto const num_null_rows = data.num_rows / 10;
+  auto null_mask           = cudf::create_null_mask(data.num_rows, cudf::mask_state::ALL_VALID);
+  cudf::set_null_mask(null_mask.data(), 0, num_null_rows, false, stream);
+  data.binary_col->set_null_mask(std::move(null_mask), num_null_rows);
+
+  state.set_cuda_stream(nvbench::make_cuda_stream_view(stream.get()));
+  state.exec(nvbench::exec_tag::sync, [&](nvbench::launch&) {
+    auto result = protobuf::decode_protobuf_to_struct(
+      data.binary_col->view(), data.context, stream, cudf::get_current_device_resource_ref());
+  });
+
+  state.add_element_count(data.num_rows, "Rows");
+  state.add_global_memory_reads<nvbench::int8_t>(data.total_bytes);
+}
+
+NVBENCH_BENCH(BM_protobuf_hidden_fields)
+  .set_name("Protobuf Hidden Fields")
+  .add_int64_axis("num_rows", {100'000, 500'000})
+  .add_int64_axis("num_fields", {20, 100})
+  .add_int64_axis("hidden_percent", {0, 50, 90});
