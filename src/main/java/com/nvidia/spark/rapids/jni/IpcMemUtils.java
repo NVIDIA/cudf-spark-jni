@@ -34,6 +34,23 @@ import ai.rapids.cudf.NativeDepsLoader;
  *       ({@code SO_PEERCRED}). Whether to accept the fd is the caller's decision.</li>
  *   <li>Memory pool and pointer attributes, for diagnostics.</li>
  * </ul>
+ *
+ * <p><b>Caller contract.</b> Every fd this class returns or takes is a plain POSIX fd. The caller
+ * owns it and closes it exactly once. After an fd is closed, the process can reuse its number for
+ * any file it opens next, so closing the same number again can close an unrelated file.
+ * <ul>
+ *   <li>{@link #listenFdReceiver} returns a listening socket and creates a socket file at the
+ *       path. The caller owns both and releases them with {@link #closeFdReceiver}.</li>
+ *   <li>{@link #acceptFd} returns a {@link ReceivedFd} whose fd the caller owns. The caller
+ *       either closes it with {@link #closeFd} or passes it to a call that takes ownership, such
+ *       as {@code Cuda.memPoolImportFromPosixFd}, which closes it. When {@link #acceptFd}
+ *       throws, no received fd is left open.</li>
+ *   <li>{@link #sendFd} does not close the fd it sends, whether or not it throws. The caller
+ *       closes it with {@link #closeFd} after {@link #sendFd} returns or throws, for example in
+ *       a {@code finally} block. The receiver gets its own copy, so closing the sender's fd does
+ *       not affect the receiver.</li>
+ *   <li>{@link #closeFd} releases the fd even when it throws, so the caller does not retry it.</li>
+ * </ul>
  */
 public final class IpcMemUtils {
   static {
