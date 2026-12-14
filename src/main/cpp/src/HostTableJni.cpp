@@ -88,12 +88,11 @@ std::size_t host_buffer_size(cudf::table_view const& t, cudaStream_t stream)
     });
 }
 
+template <typename T>
 uint8_t* enqueue_copy_to_host(
-  void const* src, uint8_t* dest, std::size_t size, uint8_t const* dest_end, batched_copies& copies)
+  T const* src, uint8_t* dest, std::size_t size, uint8_t const* dest_end, batched_copies& copies)
 {
-  if (size > static_cast<std::size_t>(dest_end - dest)) {
-    throw std::runtime_error("buffer overflow");
-  }
+  CUDF_EXPECTS(size <= static_cast<std::size_t>(dest_end - dest), "buffer overflow");
   // Skip zero-size copies so the CUDA <13 / default-stream fallback path never
   // receives an empty entry.
   if (size > 0) {
@@ -112,14 +111,12 @@ uint8_t* layout_host_column(cudf::column_view const& dev_col,
                             batched_copies& copies)
 {
   void const* host_data = nullptr;
-  void const* dev_data  = dev_col.data<uint8_t>();
+  auto const* dev_data  = dev_col.data<uint8_t>();
   if (dev_data != nullptr) {
     host_data              = bp;
     auto const data_size   = get_data_size(dev_col, stream);
     auto const padded_size = pad_size(data_size);
-    if (padded_size > static_cast<std::size_t>(bp_end - bp)) {
-      throw std::runtime_error("buffer overflow");
-    }
+    CUDF_EXPECTS(padded_size <= static_cast<std::size_t>(bp_end - bp), "buffer overflow");
     // Zero all padding tails on the CPU during this walk, before any async D2H
     // copy is submitted, so CPU zeroing cannot race a deferred GPU write on the
     // same cache line (either within a column or across adjacent columns when
@@ -154,9 +151,9 @@ std::unique_ptr<host_table_view> to_host_table_async(cudf::table_view const& dev
   std::vector<host_column_view> cols;
   cols.reserve(dev_table.num_columns());
   batched_copies copies;
-  std::for_each(dev_table.begin(), dev_table.end(), [&](cudf::column_view const& dev_col) {
+  for (auto const& dev_col : dev_table) {
     bp = layout_host_column(dev_col, bp, buffer_end, stream, cols, copies);
-  });
+  }
   // Construct the host_table_view before submitting the batch so any host-side
   // allocation failure unwinds with zero D2H copies queued.
   auto host_table = std::make_unique<host_table_view>(cols);
@@ -178,6 +175,7 @@ std::unique_ptr<host_table_view> to_host_table_async(cudf::table_view const& dev
           CUDF_LOG_ERROR("Failed to wait for copies after a copy error: %s",
                          cudaGetErrorString(status));
         } catch (...) {
+          // Best-effort logging during unwind; never mask the original copy error.
         }
       }
       throw;
