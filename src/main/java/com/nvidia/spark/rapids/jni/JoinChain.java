@@ -240,28 +240,56 @@ public final class JoinChain implements AutoCloseable {
       throw new IllegalStateException("native materialization failed without an exception");
     }
     // A zero-bound-column materialize (e.g. COUNT(*) over the chain) returns just the row
-    // count; the row-count-first ctor accepts it, others take the column handles.
+    // count; the row-count-first ctor accepts it, others take the column handles. The
+    // Table ctor increments the reference count of every column it adopts, so the
+    // reference this method created for each column must be released on BOTH paths:
+    // after a successful adoption the Table holds the surviving reference, and closing
+    // the creator reference leaves exactly one refcount per column (the Table's).
     if (result.length == 1) {
       return new Table(result[0]);
     }
     ColumnVector[] columns = new ColumnVector[result.length - 1];
+    Table table = null;
+    Throwable failure = null;
     try {
       for (int i = 0; i < columns.length; i++) {
         columns[i] = new ColumnVector(result[i + 1]);
       }
-      return new Table(result[0], columns);
-    } catch (Throwable t) {
+      table = new Table(result[0], columns);
+      // The Table took its own reference above; releasing the creator references here
+      // (idempotent close per ColumnVector) is what leaves exactly one refcount per
+      // column for the returned Table to hold.
       for (ColumnVector column : columns) {
-        if (column != null) {
-          try {
-            column.close();
-          } catch (Throwable suppressed) {
-            t.addSuppressed(suppressed);
-          }
+        column.close();
+      }
+      return table;
+    } catch (Throwable t) {
+      failure = t;
+      if (table != null) {
+        try {
+          table.close();
+        } catch (Throwable suppressed) {
+          failure.addSuppressed(suppressed);
         }
       }
-      throw t;
+      // Fall through to the per-column release below.
     }
+    for (ColumnVector column : columns) {
+      if (column != null) {
+        try {
+          column.close();
+        } catch (Throwable suppressed) {
+          failure.addSuppressed(suppressed);
+        }
+      }
+    }
+    if (failure instanceof RuntimeException) {
+      throw (RuntimeException) failure;
+    }
+    if (failure instanceof Error) {
+      throw (Error) failure;
+    }
+    throw new IllegalStateException(failure);
   }
 
   private void ensureOpen() {
@@ -377,14 +405,15 @@ public final class JoinChain implements AutoCloseable {
       if (buildKeys == null) {
         throw new IllegalArgumentException("build keys must not be null");
       }
-      // Retain the columns by refcount so the native hash table never outlives the build
-      // keys; getColumn hands out shared references the caller must incRef itself.
+      // The Table ctor takes its own reference to every column it adopts, and that is
+      // the reference this build keeps: no manual incRef here, or close would leave one
+      // refcount behind per column.
       ColumnVector[] columns = new ColumnVector[buildKeys.getNumberOfColumns()];
       Table retained = null;
       long handle = 0;
       try {
         for (int i = 0; i < columns.length; i++) {
-          columns[i] = buildKeys.getColumn(i).incRefCount();
+          columns[i] = buildKeys.getColumn(i);
         }
         retained = new Table(columns);
         handle = nativeHashBuildCreate(retained.getNativeView(), nullsEqual);
