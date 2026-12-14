@@ -29,12 +29,15 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -202,6 +205,32 @@ public class IpcMemUtilsTest {
       if (conn.get() >= 0) {
         IpcMemUtils.closeFd(conn.get());
       }
+      IpcMemUtils.closeFdReceiver(listener);
+    }
+  }
+
+  @Test
+  void acceptTimeoutMakesNoCudaContextCurrent() throws Exception {
+    // The fd functions make no CUDA calls, so a thread that only receives fds, and whose accept
+    // times out, still has no CUDA context afterwards.
+    IpcMemUtils.FdReceiver listener =
+        IpcMemUtils.listenFdReceiver(dir.resolve("recv.sock").toString(), 1);
+    AtomicLong ctx = new AtomicLong(-1);
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    Thread receiver = new Thread(() -> {
+      try {
+        assertThrows(SocketTimeoutException.class, () -> IpcMemUtils.acceptFd(listener.fd, 50));
+        ctx.set(IpcMemUtils.currentCudaContextForTest());
+      } catch (Throwable t) {
+        failure.set(t);
+      }
+    });
+    receiver.start();
+    receiver.join();
+    try {
+      assertNull(failure.get());
+      assertEquals(0L, ctx.get(), "a timed-out acceptFd left a CUDA context current");
+    } finally {
       IpcMemUtils.closeFdReceiver(listener);
     }
   }

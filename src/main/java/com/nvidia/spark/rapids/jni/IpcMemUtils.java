@@ -231,6 +231,9 @@ public final class IpcMemUtils {
    */
   static native int connectForTest(String path) throws IOException;
 
+  /** Test-only: the CUDA context current on the calling thread, or 0 if there is none. */
+  static native long currentCudaContextForTest();
+
   /**
    * Close {@code fd}, for example an fd from {@link #acceptFd} that the caller does not use, or an
    * fd the caller passed to {@link #sendFd}. The fd is released even if this throws.

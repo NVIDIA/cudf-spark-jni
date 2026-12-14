@@ -33,7 +33,9 @@
 #include <chrono>
 #include <cstring>
 #include <format>
+#include <new>
 #include <string>
+#include <system_error>
 #include <vector>
 
 namespace {
@@ -65,7 +67,9 @@ sockaddr const* as_sockaddr(sockaddr_un const& addr)
 
 void throw_io(JNIEnv* env, std::string const& what, int err)
 {
-  std::string const msg = std::format("{} failed: {} (errno={})", what, std::strerror(err), err);
+  // std::system_category().message is thread-safe; std::strerror is not required to be.
+  std::string const msg =
+    std::format("{} failed: {} (errno={})", what, std::system_category().message(err), err);
   cudf::jni::throw_java_exception(env, IO_EXCEPTION_CLASS, msg.c_str());
 }
 
@@ -102,6 +106,22 @@ class unique_fd {
   }
   int fd_;
 };
+
+/**
+ * Leaves a Java exception pending for {@code e}, which a function that makes no CUDA calls caught.
+ * Those functions do not use JNI_CATCH: it handles any std::exception by calling cudaFree(0), which
+ * makes a CUDA context current on the calling thread. A jni_exception means a Java exception is
+ * already pending.
+ */
+void set_java_exception(JNIEnv* env, std::exception const& e)
+{
+  if (env->ExceptionCheck()) { return; }
+  char const* class_name = dynamic_cast<std::bad_alloc const*>(&e) != nullptr
+                             ? "java/lang/OutOfMemoryError"
+                             : cudf::jni::CUDF_EXCEPTION_CLASS;
+  jclass ex_class        = env->FindClass(class_name);
+  if (ex_class != nullptr) { env->ThrowNew(ex_class, e.what()); }
+}
 
 /** Largest payload sendFd sends and acceptFd receives with an fd. */
 constexpr int MAX_PAYLOAD = 4096;
@@ -324,8 +344,7 @@ JNIEXPORT jlongArray JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_listen
   JNIEnv* env, jclass, jstring j_path, jint j_backlog)
 {
   JNI_NULL_CHECK(env, j_path, "path is null", nullptr);
-  JNI_TRY
-  {
+  try {
     std::string const path = cudf::jni::native_jstring(env, j_path);
     sockaddr_un addr;
     if (!to_sockaddr(path, addr)) {
@@ -368,8 +387,10 @@ JNIEXPORT jlongArray JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_listen
                      static_cast<jlong>(st.st_ino)};
     env->SetLongArrayRegion(out, 0, 3, vals);
     return out;
+  } catch (std::exception const& e) {
+    set_java_exception(env, e);
+    return nullptr;
   }
-  JNI_CATCH(env, nullptr);
 }
 
 JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_closeFdReceiver0(
@@ -378,8 +399,7 @@ JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_closeFdRecei
   // The listening socket is closed on every return, after the socket file is handled.
   unique_fd const listen_fd(static_cast<int>(j_listen_fd));
   JNI_NULL_CHECK(env, j_path, "path is null", );
-  JNI_TRY
-  {
+  try {
     std::string const path = cudf::jni::native_jstring(env, j_path);
     // Remove the socket file only if it is still the one this listener created; another listener
     // may have replaced it since. This runs before the socket is closed: the bound socket keeps
@@ -397,8 +417,9 @@ JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_closeFdRecei
     if (::unlink(path.c_str()) < 0 && errno != ENOENT) {
       throw_io(env, "unlink(" + path + ")", errno);
     }
+  } catch (std::exception const& e) {
+    set_java_exception(env, e);
   }
-  JNI_CATCH(env, );
 }
 
 JNIEXPORT jobject JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_acceptFd(JNIEnv* env,
@@ -406,8 +427,7 @@ JNIEXPORT jobject JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_acceptFd(
                                                                                 jint j_listen_fd,
                                                                                 jint j_timeout_ms)
 {
-  JNI_TRY
-  {
+  try {
     auto const listen_fd = static_cast<int>(j_listen_fd);
     auto const timeout   = static_cast<int>(j_timeout_ms);
     // One deadline for the whole call: the wait for a connection and the wait for its message.
@@ -459,8 +479,10 @@ JNIEXPORT jobject JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_acceptFd(
     // A Java exception is pending when any of these failed; the fd has no owner then.
     if (received == nullptr) { ::close(fd); }
     return received;
+  } catch (std::exception const& e) {
+    set_java_exception(env, e);
+    return nullptr;
   }
-  JNI_CATCH(env, nullptr);
 }
 
 JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_sendFd(
@@ -468,13 +490,13 @@ JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_sendFd(
 {
   JNI_NULL_CHECK(env, j_path, "path is null", );
   JNI_NULL_CHECK(env, j_payload, "payload is null", );
-  JNI_TRY
-  {
+  try {
     // fd is not closed: the caller owns it whether or not the send succeeds.
     auto const fd = static_cast<int>(j_fd);
     send_payload_and_fds(env, j_path, j_payload, &fd, 1);
+  } catch (std::exception const& e) {
+    set_java_exception(env, e);
   }
-  JNI_CATCH(env, );
 }
 
 JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_sendFdsForTest(
@@ -483,15 +505,15 @@ JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_sendFdsForTe
   JNI_NULL_CHECK(env, j_path, "path is null", );
   JNI_NULL_CHECK(env, j_payload, "payload is null", );
   JNI_NULL_CHECK(env, j_fds, "fds is null", );
-  JNI_TRY
-  {
+  try {
     std::vector<int> fds(env->GetArrayLength(j_fds));
     if (!fds.empty()) {
       env->GetIntArrayRegion(j_fds, 0, static_cast<jsize>(fds.size()), fds.data());
     }
     send_payload_and_fds(env, j_path, j_payload, fds.data(), fds.size());
+  } catch (std::exception const& e) {
+    set_java_exception(env, e);
   }
-  JNI_CATCH(env, );
 }
 
 JNIEXPORT jint JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_connectForTest(JNIEnv* env,
@@ -499,8 +521,7 @@ JNIEXPORT jint JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_connectForTe
                                                                                    jstring j_path)
 {
   JNI_NULL_CHECK(env, j_path, "path is null", -1);
-  JNI_TRY
-  {
+  try {
     std::string const path = cudf::jni::native_jstring(env, j_path);
     sockaddr_un dest;
     if (!to_sockaddr(path, dest)) {
@@ -524,22 +545,49 @@ JNIEXPORT jint JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_connectForTe
       return -1;
     }
     return static_cast<jint>(sock.release());
+  } catch (std::exception const& e) {
+    set_java_exception(env, e);
+    return -1;
   }
-  JNI_CATCH(env, -1);
 }
 
 JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_closeFd(JNIEnv* env,
                                                                             jclass,
                                                                             jint j_fd)
 {
-  JNI_TRY
-  {
+  try {
     // Not retried on EINTR: Linux releases the fd before close returns, even with EINTR.
     if (::close(static_cast<int>(j_fd)) < 0 && errno != EINTR) {
       throw_io(env, "close(" + std::to_string(j_fd) + ")", errno);
     }
+  } catch (std::exception const& e) {
+    set_java_exception(env, e);
   }
-  JNI_CATCH(env, );
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_nvidia_spark_rapids_jni_IpcMemUtils_currentCudaContextForTest(JNIEnv* env, jclass)
+{
+  JNI_TRY
+  {
+    // The driver API is not linked, so cuCtxGetCurrent is looked up through the runtime.
+    using ctx_get_current_t = int (*)(void**);
+    void* fn                = nullptr;
+    cudaDriverEntryPointQueryResult found{};
+    CUDF_CUDA_TRY(
+      cudaGetDriverEntryPointByVersion("cuCtxGetCurrent", &fn, 12000, cudaEnableDefault, &found));
+    if (fn == nullptr || found != cudaDriverEntryPointSuccess) {
+      cudf::jni::throw_java_exception(
+        env, "java/lang/IllegalStateException", "cuCtxGetCurrent not found");
+    }
+    void* ctx = nullptr;
+    if (std::bit_cast<ctx_get_current_t>(fn)(&ctx) != 0) {
+      cudf::jni::throw_java_exception(
+        env, "java/lang/IllegalStateException", "cuCtxGetCurrent failed");
+    }
+    return std::bit_cast<jlong>(ctx);
+  }
+  JNI_CATCH(env, 0);
 }
 
 // ---- Attributes ----
