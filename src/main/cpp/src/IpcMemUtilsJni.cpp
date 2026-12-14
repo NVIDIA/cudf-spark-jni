@@ -147,6 +147,23 @@ bool send_payload_and_fds(
   char payload[MAX_PAYLOAD];
   env->GetByteArrayRegion(j_payload, 0, len, reinterpret_cast<jbyte*>(payload));
 
+  iovec iov{payload, static_cast<size_t>(len)};
+  msghdr msg{};
+  msg.msg_iov    = &iov;
+  msg.msg_iovlen = 1;
+  // Built before the socket is opened, so an allocation failure cannot leave the socket open.
+  // operator new aligns the buffer for any fundamental type, so for cmsghdr.
+  std::vector<char> ctrl(num_fds > 0 ? CMSG_SPACE(num_fds * sizeof(int)) : 0);
+  if (num_fds > 0) {
+    msg.msg_control    = ctrl.data();
+    msg.msg_controllen = ctrl.size();
+    cmsghdr* c         = CMSG_FIRSTHDR(&msg);
+    c->cmsg_level      = SOL_SOCKET;
+    c->cmsg_type       = SCM_RIGHTS;
+    c->cmsg_len        = CMSG_LEN(num_fds * sizeof(int));
+    std::memcpy(CMSG_DATA(c), fds, num_fds * sizeof(int));
+  }
+
   int sock = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
   if (sock < 0) {
     throw_io(env, "socket(AF_UNIX, SOCK_SEQPACKET)", errno);
@@ -161,22 +178,6 @@ bool send_payload_and_fds(
     ::close(sock);
     throw_io(env, "connect(" + path + ")", err);
     return false;
-  }
-
-  iovec iov{payload, static_cast<size_t>(len)};
-  msghdr msg{};
-  msg.msg_iov    = &iov;
-  msg.msg_iovlen = 1;
-  // operator new aligns the buffer for any fundamental type, so for cmsghdr.
-  std::vector<char> ctrl(num_fds > 0 ? CMSG_SPACE(num_fds * sizeof(int)) : 0);
-  if (num_fds > 0) {
-    msg.msg_control    = ctrl.data();
-    msg.msg_controllen = ctrl.size();
-    cmsghdr* c         = CMSG_FIRSTHDR(&msg);
-    c->cmsg_level      = SOL_SOCKET;
-    c->cmsg_type       = SCM_RIGHTS;
-    c->cmsg_len        = CMSG_LEN(num_fds * sizeof(int));
-    std::memcpy(CMSG_DATA(c), fds, num_fds * sizeof(int));
   }
 
   ssize_t n;
