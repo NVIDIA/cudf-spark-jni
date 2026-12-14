@@ -17,6 +17,7 @@
 package com.nvidia.spark.rapids.jni.kudo;
 
 import ai.rapids.cudf.*;
+import com.nvidia.spark.rapids.jni.Arms;
 import com.nvidia.spark.rapids.jni.schema.Visitors;
 
 
@@ -90,52 +91,43 @@ public class KudoHostMergeResult implements AutoCloseable {
 
   static Table toTableStatic(HostMemoryBuffer hostBuf,
       Schema schema, ColumnViewInfo[] columnInfoList, Runnable syncStream) {
-    try (DeviceMemoryBuffer deviceMemBuf = DeviceMemoryBuffer.allocate(hostBuf.getLength())) {
-      boolean submitted = false;
-      boolean syncAttempted = false;
-      Throwable primary = null;
-      try {
-        if (hostBuf.getLength() > 0) {
-          submitted = true;
-          deviceMemBuf.copyFromHostBufferAsync(hostBuf, Cuda.DEFAULT_STREAM);
-        }
-
-        Table t;
-        try (TableBuilder builder = new TableBuilder(columnInfoList, deviceMemBuf)) {
-          t = Visitors.visitSchema(schema, builder);
-        } catch (Exception e) {
-          throw new RuntimeException(e);
-        }
-
-        syncAttempted = true;
-        try {
-          syncStream.run();
-        } catch (Throwable syncErr) {
-          try {
-            t.close();
-          } catch (Throwable closeErr) {
-            syncErr.addSuppressed(closeErr);
-          }
-          throw syncErr;
-        }
-        return t;
-      } catch (Throwable t) {
-        primary = t;
-        throw t;
-      } finally {
-        if (submitted && !syncAttempted) {
-          // Drain the deferred H2D copy before closing deviceMemBuf or returning so
-          // the caller can safely close or reuse hostBuf; never mask the primary throw.
-          try {
-            syncStream.run();
-          } catch (Throwable syncErr) {
-            if (primary != null && syncErr != primary) {
-              primary.addSuppressed(syncErr);
-            }
-          }
-        }
+    long bytes = hostBuf.getLength();
+    DeviceMemoryBuffer deviceMemBuf = DeviceMemoryBuffer.allocate(bytes);
+    Table table = null;
+    try {
+      if (bytes > 0) {
+        deviceMemBuf.copyFromHostBufferAsync(hostBuf, Cuda.DEFAULT_STREAM);
       }
+      try (TableBuilder builder = new TableBuilder(columnInfoList, deviceMemBuf)) {
+        table = Visitors.visitSchema(schema, builder);
+      } catch (Exception e) {
+        throw new RuntimeException(e);
+      }
+    } catch (Throwable failure) {
+      if (bytes > 0) {
+        // Even a failed submission may need draining before device release or host buffer reuse.
+        Arms.runAndSuppress(syncStream, failure);
+      }
+      Arms.closeAndCollect(table, failure);
+      Arms.closeAndCollect(deviceMemBuf, failure);
+      throw failure;
     }
+
+    try {
+      syncStream.run();
+    } catch (Throwable failure) {
+      Arms.closeAndCollect(table, failure);
+      Arms.closeAndCollect(deviceMemBuf, failure);
+      throw failure;
+    }
+
+    try {
+      deviceMemBuf.close();
+    } catch (Throwable failure) {
+      Arms.closeAndCollect(table, failure);
+      throw failure;
+    }
+    return table;
   }
 
   @Override

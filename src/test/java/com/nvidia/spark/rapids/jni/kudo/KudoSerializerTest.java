@@ -286,6 +286,42 @@ public class KudoSerializerTest extends CudfTestBase {
   }
 
   @Test
+  public void testToTableStaticClosesTableWhenBufferCloseThrowsAfterSync() {
+    Schema schema = Schema.builder().column(DType.INT32, "a").build();
+    RuntimeException closeFailure = new RuntimeException("simulated buffer close failure");
+    AtomicInteger syncCalls = new AtomicInteger();
+    DeviceMemoryBuffer[] capturedBuf = new DeviceMemoryBuffer[1];
+    ColumnViewInfo colInfo = new ColumnViewInfo(DType.INT32,
+        new ColumnOffsetInfo(ColumnOffsetInfo.INVALID_OFFSET, 0,
+            ColumnOffsetInfo.INVALID_OFFSET, 0, 0, Integer.BYTES), 0, 1) {
+      @Override
+      ColumnView buildColumnView(DeviceMemoryBuffer buffer, ColumnView[] childrenView) {
+        capturedBuf[0] = buffer;
+        buffer.setEventHandler(refCount -> {
+          if (refCount > 0 && syncCalls.get() > 0) {
+            buffer.setEventHandler(null);
+            throw closeFailure;
+          }
+        });
+        return super.buildColumnView(buffer, childrenView);
+      }
+    };
+    try (HostMemoryBuffer hostBuf = HostMemoryBuffer.allocate(Integer.BYTES)) {
+      hostBuf.setInt(0, 42);
+      Runnable sync = () -> {
+        Cuda.DEFAULT_STREAM.sync();
+        syncCalls.incrementAndGet();
+      };
+      RuntimeException thrown = assertThrows(RuntimeException.class, () ->
+          KudoHostMergeResult.toTableStatic(hostBuf, schema, new ColumnViewInfo[]{colInfo}, sync));
+      assertSame(closeFailure, thrown);
+      assertEquals(1, syncCalls.get());
+      assertEquals(0, capturedBuf[0].getRefCount());
+      assertEquals(0, thrown.getSuppressed().length);
+    }
+  }
+
+  @Test
   public void testToTableStaticAttachesFinallySyncFailureAsSuppressed() {
     Schema.Builder schemaBuilder = Schema.builder();
     schemaBuilder.addColumn(DType.INT32, "a");

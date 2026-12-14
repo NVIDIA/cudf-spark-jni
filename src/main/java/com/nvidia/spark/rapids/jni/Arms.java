@@ -19,6 +19,7 @@ package com.nvidia.spark.rapids.jni;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Iterator;
+import java.util.Objects;
 import java.util.function.Function;
 
 /**
@@ -78,7 +79,13 @@ public class Arms {
         return primary;
     }
 
-    private static Throwable closeAndCollect(AutoCloseable resource, Throwable primary) {
+    /**
+     * Closes the resource if present, keeping the first failure.
+     * @param resource resource to close, or null for no action
+     * @param primary existing failure, or null; a distinct close failure is suppressed on it
+     * @return the existing failure, the first close failure, or null if neither occurred
+     */
+    public static Throwable closeAndCollect(AutoCloseable resource, Throwable primary) {
         if (resource != null) {
             try {
                 resource.close();
@@ -89,7 +96,21 @@ public class Arms {
         return primary;
     }
 
-    private static Throwable collectFailure(Throwable primary, Throwable failure) {
+    /**
+     * Runs a cleanup action and suppresses a distinct failure directly on {@code primary}.
+     * @param action cleanup to attempt once
+     * @param primary non-null failure that the caller will propagate
+     */
+    public static void runAndSuppress(Runnable action, Throwable primary) {
+        Objects.requireNonNull(primary, "primary");
+        try {
+            action.run();
+        } catch (Throwable e) {
+            collectFailure(primary, e);
+        }
+    }
+
+    static Throwable collectFailure(Throwable primary, Throwable failure) {
         if (primary == null) {
             return failure;
         }
@@ -99,7 +120,7 @@ public class Arms {
         return primary;
     }
 
-    private static void rethrowUnchecked(Throwable failure) {
+    static void rethrowUnchecked(Throwable failure) {
         if (failure instanceof Error) {
             throw (Error) failure;
         }

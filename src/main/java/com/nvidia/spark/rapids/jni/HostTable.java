@@ -130,7 +130,6 @@ public class HostTable implements AutoCloseable {
     DeviceMemoryBuffer devBuffer = null;
     long[] columnViewHandles = null;
     ColumnVector[] columns = null;
-    boolean done = false;
     Throwable primary = null;
     try {
       devBuffer = allocator.allocate(size, stream);
@@ -147,108 +146,48 @@ public class HostTable implements AutoCloseable {
       }
       long hostToDevPtrOffset = devBuffer.getAddress() - hostBuffer.getAddress();
       columnViewHandles = toDeviceColumnViews(nativeTableView, hostToDevPtrOffset);
-      // The handles are owned by this cleanup from here on; each slot is zeroed
-      // right before the constructor adopts it, so the frees below only see
-      // handles no column took over. Never free a slot unconditionally on
-      // failure - the constructor may have already consumed it.
       columns = new ColumnVector[columnViewHandles.length];
       for (int i = 0; i < columnViewHandles.length; i++) {
         long viewHandle = columnViewHandles[i];
-        // setting address to zero, so we don't clean it in case of an exception as it
-        // will be cleaned up by the ColumnView constructor
+        // The factory may free the view before throwing; never free a handed-off handle here.
         columnViewHandles[i] = 0;
         columns[i] = ColumnVector.fromViewWithContiguousAllocation(viewHandle, devBuffer);
       }
       table = new Table(columns);
-      done = true;
     } catch (Throwable t) {
       primary = t;
-      throw t;
-    } finally {
-      Throwable cleanupErr = null;
-      if (!done) {
-        // Allocation, H2D submission, event ordering, or table construction threw; drain
-        // any pending work on stream before freeing devBuffer or unwinding. Never mask
-        // the primary throw.
-        try {
-          syncStream.run();
-        } catch (Throwable t2) {
-          cleanupErr = recordCleanupError(primary, cleanupErr, t2);
-        }
+      // Even allocation failure can leave an earlier device-to-host copy pending on this stream.
+      Arms.runAndSuppress(syncStream, primary);
+    }
+
+    // A completed table holds its own column references.
+    if (columns != null) {
+      for (ColumnVector column : columns) {
+        primary = Arms.closeAndCollect(column, primary);
       }
-      // always close columns because Table incremented refcounts
-      if (columns != null) {
-        for (ColumnVector c : columns) {
-          if (c != null) {
-            try {
-              c.close();
-            } catch (Throwable t2) {
-              cleanupErr = recordCleanupError(primary, cleanupErr, t2);
-            }
-          }
-        }
-      }
-      if (!done && columnViewHandles != null) {
-        for (long viewHandle : columnViewHandles) {
-          if (viewHandle != 0) {
-            try {
-              freeDeviceColumnView(viewHandle);
-            } catch (Throwable t2) {
-              cleanupErr = recordCleanupError(primary, cleanupErr, t2);
-            }
-          }
-        }
-      }
-      if (devBuffer != null) {
-        try {
-          devBuffer.close();
-        } catch (Throwable t2) {
-          cleanupErr = recordCleanupError(primary, cleanupErr, t2);
-        }
-      }
-      if (primary == null && cleanupErr != null) {
-        // done == true succeeded, so the H2D copy may still be in flight; drain stream
-        // before table.close() drops the final refcount on devBuffer.
-        try {
-          syncStream.run();
-        } catch (Throwable t2) {
-          cleanupErr = recordCleanupError(primary, cleanupErr, t2);
-        }
-        if (table != null) {
+    }
+    if (table == null && columnViewHandles != null) {
+      for (long viewHandle : columnViewHandles) {
+        if (viewHandle != 0) {
           try {
-            table.close();
-          } catch (Throwable t2) {
-            cleanupErr = recordCleanupError(primary, cleanupErr, t2);
+            freeDeviceColumnView(viewHandle);
+          } catch (Throwable t) {
+            primary = Arms.collectFailure(primary, t);
           }
         }
-        if (cleanupErr instanceof Error) {
-          throw (Error) cleanupErr;
-        }
-        throw (RuntimeException) cleanupErr;
       }
+    }
+    primary = Arms.closeAndCollect(devBuffer, primary);
+    if (primary != null) {
+      if (table != null) {
+        // A temporary close failed; drain the copy before table.close() drops the final buffer
+        // reference.
+        Arms.runAndSuppress(syncStream, primary);
+        Arms.closeAndCollect(table, primary);
+      }
+      Arms.rethrowUnchecked(primary);
     }
     return table;
-  }
-
-  /**
-   * Attaches a cleanup failure to {@code primary} when one is already propagating, or otherwise
-   * records it as (or suppresses it onto) {@code cleanupErr}. Ignores self-suppression.
-   */
-  private static Throwable recordCleanupError(
-      Throwable primary, Throwable cleanupErr, Throwable err) {
-    if (primary != null) {
-      if (err != primary) {
-        primary.addSuppressed(err);
-      }
-      return cleanupErr;
-    }
-    if (cleanupErr == null) {
-      return err;
-    }
-    if (err != cleanupErr) {
-      cleanupErr.addSuppressed(err);
-    }
-    return cleanupErr;
   }
 
   /**
@@ -266,11 +205,7 @@ public class HostTable implements AutoCloseable {
       syncStream.run();
       return table;
     } catch (Throwable t) {
-      try {
-        table.close();
-      } catch (Throwable t2) {
-        t.addSuppressed(t2);
-      }
+      Arms.closeAndCollect(table, t);
       throw t;
     }
   }

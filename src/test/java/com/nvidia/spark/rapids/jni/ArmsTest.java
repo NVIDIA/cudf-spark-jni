@@ -236,4 +236,64 @@ class ArmsTest {
     assertEquals("success", Arms.withResource(Collections.<AutoCloseable>emptyList(),
         resources -> "success"));
   }
+
+  @Test
+  void closeAndCollectHandlesNullAndSuccess() {
+    Error primary = new AssertionError("primary");
+    assertNull(Arms.closeAndCollect(null, null));
+    assertSame(primary, Arms.closeAndCollect(null, primary));
+    assertEquals(0, primary.getSuppressed().length);
+
+    RecordingResource okWithoutPrimary = new RecordingResource(null);
+    assertNull(Arms.closeAndCollect(okWithoutPrimary, null));
+    assertEquals(1, okWithoutPrimary.closeCount);
+
+    RecordingResource okWithPrimary = new RecordingResource(null);
+    assertSame(primary, Arms.closeAndCollect(okWithPrimary, primary));
+    assertEquals(1, okWithPrimary.closeCount);
+    assertEquals(0, primary.getSuppressed().length);
+  }
+
+  @Test
+  void closeAndCollectCollectsAndSuppressesFailures() {
+    IOException closeFailure = new IOException("close");
+    RecordingResource withoutPrimary = new RecordingResource(closeFailure);
+    assertSame(closeFailure, Arms.closeAndCollect(withoutPrimary, null));
+    assertEquals(1, withoutPrimary.closeCount);
+    assertEquals(0, closeFailure.getSuppressed().length);
+
+    Error primary = new AssertionError("primary");
+    RecordingResource withDistinctPrimary = new RecordingResource(closeFailure);
+    assertSame(primary, Arms.closeAndCollect(withDistinctPrimary, primary));
+    assertEquals(1, withDistinctPrimary.closeCount);
+    assertArrayEquals(new Throwable[]{closeFailure}, primary.getSuppressed());
+
+    Error shared = new AssertionError("shared");
+    RecordingResource withSamePrimary = new RecordingResource(shared);
+    assertSame(shared, Arms.closeAndCollect(withSamePrimary, shared));
+    assertEquals(1, withSamePrimary.closeCount);
+    assertEquals(0, shared.getSuppressed().length);
+  }
+
+  @Test
+  void runAndSuppressHandlesSuccessSuppressionAndNullPrimary() {
+    Error primary = new AssertionError("primary");
+    int[] runs = new int[1];
+    Arms.runAndSuppress(() -> runs[0]++, primary);
+    assertEquals(1, runs[0]);
+    assertEquals(0, primary.getSuppressed().length);
+
+    RuntimeException actionFailure = new IllegalStateException("cleanup");
+    Arms.runAndSuppress(() -> { throw actionFailure; }, primary);
+    assertArrayEquals(new Throwable[]{actionFailure}, primary.getSuppressed());
+
+    Error shared = new AssertionError("shared");
+    Arms.runAndSuppress(() -> { throw shared; }, shared);
+    assertEquals(0, shared.getSuppressed().length);
+
+    int[] nullPrimaryRuns = new int[1];
+    assertThrows(NullPointerException.class,
+        () -> Arms.runAndSuppress(() -> nullPrimaryRuns[0]++, null));
+    assertEquals(0, nullPrimaryRuns[0]);
+  }
 }
