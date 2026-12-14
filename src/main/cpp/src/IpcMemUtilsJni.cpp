@@ -370,7 +370,7 @@ JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_sendFd(
   {
     int const fd = static_cast<int>(j_fd);
     if (!send_payload_and_fds(env, j_path, j_payload, &fd, 1)) { return; }
-    // The receiver now holds its own copy of the open file description.
+    // The fd is queued to the receiver, which gets its own copy when it calls acceptFd.
     ::close(fd);
   }
   JNI_CATCH(env, );
