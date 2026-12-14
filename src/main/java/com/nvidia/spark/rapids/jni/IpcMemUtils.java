@@ -119,14 +119,15 @@ public final class IpcMemUtils {
   public static native ReceivedFd acceptFd(int listenFd, int timeoutMs);
 
   /**
-   * Connect to the socket listening at {@code path}, send {@code payload} and {@code fd} in one
-   * message, then close {@code fd}. Once this returns, the fd is queued to the receiver and this
-   * process's copy is closed. Delivery happens when the receiver calls {@link #acceptFd}. If the
-   * send fails, {@code fd} is left open.
+   * Connect to the socket listening at {@code path} and send {@code payload} and {@code fd} in one
+   * message. Does not close {@code fd}: the caller owns it whether or not this throws, and closes
+   * it, for example with {@link #closeFd} in a {@code finally} block. Once this returns, the fd is
+   * queued to the receiver, which gets its own copy when it calls {@link #acceptFd}, so closing
+   * {@code fd} does not affect the receiver.
    *
    * @param path the path the receiver listens at
    * @param payload 1 to {@link #MAX_PAYLOAD} bytes
-   * @param fd the fd to send
+   * @param fd the fd to send. It stays open.
    * @throws java.io.IOException if the connect or send fails
    */
   public static native void sendFd(String path, byte[] payload, int fd);
@@ -138,8 +139,8 @@ public final class IpcMemUtils {
   static native void sendFdsForTest(String path, byte[] payload, int[] fds);
 
   /**
-   * Close {@code fd}: an fd from {@link #acceptFd} that the caller does not use, or an fd that
-   * {@link #sendFd} left open after a failed send. The fd is released even if this throws.
+   * Close {@code fd}, for example an fd from {@link #acceptFd} that the caller does not use, or an
+   * fd the caller passed to {@link #sendFd}. The fd is released even if this throws.
    *
    * @param fd the fd to close
    * @throws java.io.IOException if close fails, for example because {@code fd} is not open

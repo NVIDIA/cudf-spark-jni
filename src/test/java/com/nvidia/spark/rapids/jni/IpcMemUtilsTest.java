@@ -85,8 +85,10 @@ public class IpcMemUtilsTest {
       byte[] payload = "app-1/exec-7/nonce".getBytes(StandardCharsets.UTF_8);
 
       IpcMemUtils.sendFd(path, payload, toSend);
-      assertFalse(isOpen(toSend), "sendFd closes the sent fd");
+      assertTrue(isOpen(toSend), "sendFd leaves the sent fd open");
+      IpcMemUtils.closeFd(toSend);
 
+      // The receiver gets its own copy, so closing the sender's fd does not affect it.
       IpcMemUtils.ReceivedFd got = IpcMemUtils.acceptFd(listener, 10_000);
       assertEquals(toSendTarget, target(got.fd));
       assertArrayEquals(payload, got.payload);
@@ -110,7 +112,11 @@ public class IpcMemUtilsTest {
       for (int i = 0; i < 3; i++) {
         String otherPath = dir.resolve("other" + i + ".sock").toString();
         int toSend = IpcMemUtils.listenFdReceiver(otherPath, 1);
-        IpcMemUtils.sendFd(path, new byte[] {(byte) i}, toSend);
+        try {
+          IpcMemUtils.sendFd(path, new byte[] {(byte) i}, toSend);
+        } finally {
+          IpcMemUtils.closeFd(toSend);
+        }
         IpcMemUtils.ReceivedFd got = IpcMemUtils.acceptFd(listener, 10_000);
         assertArrayEquals(new byte[] {(byte) i}, got.payload);
         IpcMemUtils.closeFd(got.fd);
@@ -183,7 +189,11 @@ public class IpcMemUtilsTest {
     try {
       String otherPath = dir.resolve("other.sock").toString();
       int toSend = IpcMemUtils.listenFdReceiver(otherPath, 1);
-      IpcMemUtils.sendFd(path, new byte[] {1}, toSend);
+      try {
+        IpcMemUtils.sendFd(path, new byte[] {1}, toSend);
+      } finally {
+        IpcMemUtils.closeFd(toSend);
+      }
       IpcMemUtils.ReceivedFd got = IpcMemUtils.acceptFd(second, 10_000);
       IpcMemUtils.closeFd(got.fd);
     } finally {

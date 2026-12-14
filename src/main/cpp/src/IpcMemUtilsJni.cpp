@@ -369,10 +369,9 @@ JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_sendFd(
   JNI_NULL_CHECK(env, j_payload, "payload is null", );
   JNI_TRY
   {
+    // fd is not closed: the caller owns it whether or not the send succeeds.
     int const fd = static_cast<int>(j_fd);
-    if (!send_payload_and_fds(env, j_path, j_payload, &fd, 1)) { return; }
-    // The fd is queued to the receiver, which gets its own copy when it calls acceptFd.
-    ::close(fd);
+    send_payload_and_fds(env, j_path, j_payload, &fd, 1);
   }
   JNI_CATCH(env, );
 }
