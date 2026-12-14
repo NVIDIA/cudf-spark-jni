@@ -243,8 +243,8 @@ public class KudoSerializerTest extends CudfTestBase {
       @Override
       ColumnView buildColumnView(DeviceMemoryBuffer buffer, ColumnView[] childrenView) {
         buffer.setEventHandler(refCount -> {
-          // Table.close() decrements refCount while the outer try-with-resources still holds a
-          // reference, so throwing on refCount > 0 exercises the Table.close() catch path.
+          // Table.close() decrements refCount while toTableStatic still holds deviceMemBuf,
+          // so throwing on refCount > 0 exercises the Table.close() failure path.
           if (refCount > 0 && tableCloseFired.compareAndSet(false, true)) {
             throw closeFailure;
           }

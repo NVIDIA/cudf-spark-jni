@@ -78,7 +78,8 @@ public class KudoHostMergeResult implements AutoCloseable {
   }
 
   /**
-   * Convert the host buffer into a cudf table. This method does not close the host buffer.
+   * Convert the host buffer into a cudf table synchronously on {@link Cuda#DEFAULT_STREAM}.
+   * Does not close {@code hostBuf}; on failure, drains the stream before releasing device memory.
    * @param hostBuf the host buffer to convert
    * @param schema the schema of the table
    * @param columnInfoList the column info list
@@ -105,7 +106,8 @@ public class KudoHostMergeResult implements AutoCloseable {
       }
     } catch (Throwable failure) {
       if (bytes > 0) {
-        // Even a failed submission may need draining before device release or host buffer reuse.
+        // Even a failed copy submission may leave work pending; drain before freeing device memory
+        // or reusing hostBuf.
         Arms.runAndSuppress(syncStream, failure);
       }
       Arms.closeAndCollect(table, failure);

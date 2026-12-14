@@ -380,11 +380,9 @@ TEST_F(CudaMemcpyTests, SingleBufferZeroCountIsNoOp)
 
 TEST_F(CudaMemcpyTests, BatchErrorPropagatesAsRawErrorCode)
 {
-  // The batch path filters null entries (and an unmapped pointer wedges the
-  // CUDA 13 driver in every API), so the raw-error contract is exercised on the
-  // documented default-stream fallback path: the per-copy cudaMemcpyAsync loop
-  // surfaces a null source as a raw cudaError_t, not a C++ exception; callers
-  // wrap this function in CUDF_CUDA_TRY themselves.
+  // The CUDA 13 batch path filters null entries (and an unmapped pointer wedges the CUDA 13
+  // driver), so exercise the raw cudaError_t contract on the legacy default-stream fallback loop;
+  // callers wrap memcpy_batch_async in CUDF_CUDA_TRY themselves.
   auto const stream = cuda::stream_ref{cudaStreamLegacy};
   rmm::device_buffer dst(kBlock, stream);
   std::vector<void*> dsts{dst.data()};
@@ -393,24 +391,21 @@ TEST_F(CudaMemcpyTests, BatchErrorPropagatesAsRawErrorCode)
   auto const status = memcpy_batch_async(dsts.data(), srcs.data(), sizes.data(), 1, stream);
   EXPECT_EQ(status, cudaErrorInvalidValue);
 
-  // The fallback path fails atomically — nothing is enqueued — so the stream is idle;
-  // the batch-path failure drain (Fix C) is separate and exercised by inspection only in
-  // this suite.
+  // The sole copy failed before enqueue, leaving the stream idle; the CUDA 13 batch-path failure
+  // drain is verified by inspection because triggering a batch-path failure without wedging the
+  // driver is not portable here.
   EXPECT_EQ(cudaStreamQuery(stream.get()), cudaSuccess);
 
-  // A failed async copy leaves the error state sticky; clear it so later tests are unaffected.
+  // Clear any sticky error in the test binary's CUDA runtime state before later tests run.
   static_cast<void>(cudaGetLastError());
 }
 
 TEST_F(CudaMemcpyTests, FallbackErrorDrainsEarlierPendingCopy)
 {
-  // The fallback loop's drain matters only when an earlier copy was enqueued before the
-  // failing one: a valid device-to-device entry followed by a null-source entry. The drain
-  // must complete the first copy before returning the error, or the caller freeing the
-  // destination while unwinding would race the pending write. Device-resident source + a
-  // large copy keep the first copy pending at error time (a pageable legacy-stream copy
-  // completes synchronously and would mask a missing drain), and the cudaStreamQuery right
-  // after the error is the direct assertion that the drain ran.
+  // Queue a large D2D copy before a failing null-source entry so the first copy is still in flight
+  // when the fallback loop fails (a pageable legacy-stream copy completes synchronously and would
+  // mask a missing drain). The drain must finish the first copy before returning so unwinding
+  // frees cannot race it; cudaStreamQuery immediately afterward asserts that the drain ran.
 #if CUDART_VERSION >= 13000
   // On CUDA 13+ the batch path filters the null source out and succeeds, so the fallback
   // loop is only reachable on a legacy default stream.
@@ -423,8 +418,8 @@ TEST_F(CudaMemcpyTests, FallbackErrorDrainsEarlierPendingCopy)
   rmm::device_buffer dst(2 * kLarge, stream);
   rmm::device_buffer src(kLarge, stream);
   CUDF_CUDA_TRY(cudaMemsetAsync(dst.data(), 0, dst.size(), stream.get()));
-  // Prepare host staging, readback, and descriptor buffers before enqueue so no throwing
-  // allocation sits between async submission and stream drain.
+  // Allocate host buffers and copy descriptors up front so nothing can throw between enqueue and
+  // drain.
   std::vector<char> src_host(kLarge, 'b');
   std::vector<char> dst_host(2 * kLarge, '\0');
   std::vector<void*> dsts{dst.data(), dst.data()};
@@ -443,27 +438,24 @@ TEST_F(CudaMemcpyTests, FallbackErrorDrainsEarlierPendingCopy)
   auto const status = memcpy_batch_async(dsts.data(), srcs.data(), sizes.data(), 2, stream);
   EXPECT_EQ(status, cudaErrorInvalidValue);
 
-  // Direct drain assertion: the fallback loop synchronized the stream before returning the
-  // error, so the first copy's pending write has completed.
+  // Verify the fallback loop synchronized the stream before returning the error.
   EXPECT_EQ(cudaStreamQuery(stream.get()), cudaSuccess);
 
-  // The first copy's bytes are observable without any further synchronization.
+  // Verify the first copy's bytes landed and the second slice stayed zeroed.
   ASSERT_EQ(cudaMemcpy(dst_host.data(), dst.data(), dst_host.size(), cudaMemcpyDefault),
             cudaSuccess);
   EXPECT_EQ(dst_host[0], 'b');
   EXPECT_EQ(dst_host[kLarge], '\0');
 
-  // A failed async copy leaves the error state sticky; clear it so later tests are unaffected.
+  // Clear any sticky error in the test binary's CUDA runtime state before later tests run.
   static_cast<void>(cudaGetLastError());
 }
 
 TEST_F(CudaMemcpyTests, SingleBufferHostDestinationIsNotDeferred)
 {
-  // memcpy_async into a plain pageable host destination: the copy must complete and leave
-  // the stream idle, so syncing before freeing the destination is sufficient for safe
-  // destruction. The success path routes through cudaMemcpyBatchAsync, which may still
-  // defer the write under the hood — the sync (not enqueue-time semantics) is what makes
-  // freeing safe here; memcheck under compute-sanitizer guards this contract.
+  // memcpy_async routes through cudaMemcpyBatchAsync, which may defer writes to a pageable host
+  // destination; syncing before destroying dst_host (not enqueue-time semantics) is what makes
+  // freeing safe, guarded by compute-sanitizer memcheck.
   auto const stream = cudf::get_default_stream();
 
   std::vector<char> src_host(kBlock + 123, 'q');
@@ -472,11 +464,10 @@ TEST_F(CudaMemcpyTests, SingleBufferHostDestinationIsNotDeferred)
   {
     std::vector<char> dst_host(src_host.size(), '\0');
     ASSERT_EQ(memcpy_async(dst_host.data(), src.data(), src_host.size(), stream), cudaSuccess);
-    // The sync is what makes the free below safe regardless of any internal deferral.
     stream.sync();
     EXPECT_EQ(dst_host, src_host);
   }
-  // The stream is idle; nothing may write into the freed destination after this point.
+  // Confirm the stream stays idle after dst_host is destroyed.
   EXPECT_EQ(cudaStreamQuery(stream.get()), cudaSuccess);
 }
 

@@ -32,7 +32,7 @@ public class Arms {
     }
 
     /**
-     * This method close the resource if an exception is thrown while executing the function.
+     * Closes the resource if executing the function throws.
      */
     public static <R extends AutoCloseable, T> T closeIfException(R resource, Function<R, T> function) {
         try {
@@ -44,7 +44,7 @@ public class Arms {
     }
 
     /**
-     * Like closeIfException, but preserves checked exceptions thrown by the function.
+     * Like {@link #closeIfException}, but preserves checked exceptions thrown by the function.
      */
     public static <R extends AutoCloseable, T, E extends Exception> T closeIfExceptionChecked(
         R resource, ThrowingFunction<R, T, E> function) throws E {
@@ -118,7 +118,7 @@ public class Arms {
             try {
                 primary.addSuppressed(failure);
             } catch (Throwable ignored) {
-                // Best-effort suppression must not abort remaining resource closes or stream drains on heap exhaustion.
+                // Best-effort suppression: do not abort remaining closes or stream drains on OOM.
             }
         }
         return primary;

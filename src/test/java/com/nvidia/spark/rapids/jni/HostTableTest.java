@@ -253,8 +253,7 @@ public class HostTableTest {
       } finally {
         ht.close();
       }
-      // The cleanup and the caller's close must not leave stream work referencing freed
-      // memory; a failed sync here would surface the residual-use hazard the fixes close.
+      // Confirm no pending stream work references the closed HostTable or freed device buffer.
       Cuda.DEFAULT_STREAM.sync();
     }
   }
@@ -370,7 +369,7 @@ public class HostTableTest {
         ht.close();
       }
       assertTrue(restored, "failed to restore nativeTableView");
-      // A residual pending write after close would surface here.
+      // Confirm no pending stream work references the closed HostTable or freed device buffer.
       Cuda.DEFAULT_STREAM.sync();
     }
   }
@@ -642,11 +641,10 @@ public class HostTableTest {
   }
 
   /**
-   * Finds the first 4-byte-aligned position in the buffer whose int sequence matches
-   * {@code pattern}, used to locate the plain STRING column's offsets region without
-   * duplicating the native serialized layout accounting. Columns before it hold no offsets
-   * buffers, so the first match is that column's; later list-of-strings columns repeat the
-   * same sequence and must be skipped, so later matches are ignored rather than an error.
+   * Finds the first 4-byte-aligned offset matching {@code pattern} to locate the plain STRING
+   * column's offsets without duplicating native layout math. Earlier columns have no offsets
+   * buffers, and later list-of-strings columns repeat the same sequence, so later matches are
+   * intentionally ignored.
    */
   private long findFirstIntPattern(HostMemoryBuffer buffer, int[] pattern) {
     long length = buffer.getLength();

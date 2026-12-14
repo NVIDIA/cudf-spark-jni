@@ -113,14 +113,13 @@ public class HostTable implements AutoCloseable {
 
   /**
    * Copies the host table to a device table asynchronously on the given stream.
-   * NOTE: The caller must keep both this {@link HostTable} (and its host buffer) and the
-   * returned {@link Table} (along with the producer {@code stream}) alive until {@code stream}
-   * is synchronized — on the producer thread when using per-thread default streams — before
-   * closing or reusing this {@link HostTable}, reading the returned {@link Table} on another
-   * stream, or closing the returned {@link Table} from another thread. On failure, this method
-   * attempts a best-effort {@code stream.sync()} (and a {@code Cuda.DEFAULT_STREAM.sync()} when
+   * NOTE: Keep this {@link HostTable} (and its host buffer), the returned {@link Table}, and
+   * {@code stream} alive until {@code stream} is synchronized (on the producer thread under
+   * per-thread default streams) before closing or reusing this {@link HostTable}, reading the
+   * returned {@link Table} on another stream, or closing it from another thread. On failure,
+   * makes a best-effort {@code stream.sync()} (plus {@code Cuda.DEFAULT_STREAM.sync()} when
    * assertions ordered validation work onto the default stream) before releasing the device
-   * buffer and unwinding.
+   * buffer.
    * @param stream stream to use for the copy
    * @return device table
    */

@@ -51,10 +51,12 @@ void drain_stream_on_error(cuda::stream_ref stream) noexcept
   // calls inside this library.
   static_cast<void>(cudaGetLastError());
   if (sync_status != cudaSuccess) {
+    // Guard against first-use logger initialization throwing inside noexcept cleanup.
     try {
       CUDF_LOG_ERROR("Failed to wait for copies after a copy error: %s",
                      cudaGetErrorString(sync_status));
     } catch (...) {
+      // Best-effort logging after a copy error; preserve the original copy status.
     }
   }
 }
@@ -149,7 +151,7 @@ cudaError_t memcpy_batch_async(void* const* dsts,
       cudaMemcpyAsync(dsts[i], srcs[i], sizes[i], cudaMemcpyDefault, stream.get());
     if (status != cudaSuccess) {
       // Earlier copies of this loop are still pending; drain so they cannot
-      // write into buffers the caller frees while unwinding.
+      // access buffers the caller frees while unwinding.
       drain_stream_on_error(stream);
       return status;
     }

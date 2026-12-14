@@ -97,8 +97,8 @@ uint8_t* enqueue_copy_to_host(
   T const* src, uint8_t* dest, std::size_t size, uint8_t const* dest_end, batched_copies& copies)
 {
   CUDF_EXPECTS(size <= static_cast<std::size_t>(dest_end - dest), "buffer overflow");
-  // Skip zero-size copies so the CUDA <13 / default-stream fallback path never
-  // receives an empty entry.
+  // Skip zero-size copies so the CUDA <13 and legacy default-stream fallback never sees empty
+  // entries.
   if (size > 0) {
     copies.dsts.push_back(dest);
     copies.srcs.push_back(src);
@@ -121,10 +121,9 @@ uint8_t* layout_host_column(cudf::column_view const& dev_col,
     auto const data_size   = get_data_size(dev_col, stream);
     auto const padded_size = pad_size(data_size);
     CUDF_EXPECTS(padded_size <= static_cast<std::size_t>(bp_end - bp), "buffer overflow");
-    // Zero all padding tails on the CPU during this walk, before any async D2H
-    // copy is submitted, so CPU zeroing cannot race a deferred GPU write on the
-    // same cache line (either within a column or across adjacent columns when
-    // the host buffer is not 64-byte aligned).
+    // Zero padding tails on the CPU before submitting any async D2H copy so CPU zeroing cannot
+    // race a deferred GPU write on the same cache line (within a column, or across adjacent
+    // columns when the host buffer is not 64-byte aligned).
     if (padded_size > data_size) { std::fill(bp + data_size, bp + padded_size, uint8_t{0}); }
     enqueue_copy_to_host(dev_data, bp, data_size, bp_end, copies);
     bp += padded_size;
@@ -158,20 +157,18 @@ std::unique_ptr<host_table_view> to_host_table_async(cudf::table_view const& dev
   for (auto const& dev_col : dev_table) {
     bp = layout_host_column(dev_col, bp, buffer_end, stream, cols, copies);
   }
-  // Construct the host_table_view before submitting the batch so any host-side
-  // allocation failure unwinds with zero D2H copies queued.
+  // Build host_table_view before submitting the batch so allocation failure unwinds with no copies
+  // queued.
   auto host_table = std::make_unique<host_table_view>(cols);
   if (!copies.dsts.empty()) {
-    auto const stream_ref = cuda::stream_ref{stream};
     // All CPU padding fills and bounds checks have completed above; submit all D2H copies in one
-    // batch and drain on failure before unwinding returns to Java, which closes the host buffer.
-    cudf_spark_jni::sync_on_throw(stream_ref, [&] {
-      CUDF_CUDA_TRY(cudf_spark_jni::memcpy_batch_async(copies.dsts.data(),
-                                                       copies.srcs.data(),
-                                                       copies.sizes.data(),
-                                                       copies.dsts.size(),
-                                                       stream_ref));
-    });
+    // batch. memcpy_batch_async drains the stream on failure before returning, so unwinding to
+    // Java (which closes the host buffer) is safe.
+    CUDF_CUDA_TRY(cudf_spark_jni::memcpy_batch_async(copies.dsts.data(),
+                                                     copies.srcs.data(),
+                                                     copies.sizes.data(),
+                                                     copies.dsts.size(),
+                                                     cuda::stream_ref{stream}));
   }
   return host_table;
 }

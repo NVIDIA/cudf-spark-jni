@@ -96,7 +96,6 @@ std::vector<std::unique_ptr<rmm::device_buffer>> copy_packed_async(
     packs.push_back(std::make_unique<rmm::device_buffer>(size, stream, mr));
   }
 
-  // Allocate the copies
   batched_copies copies;
   copies.dsts.reserve(buffers.size());
   copies.srcs.reserve(buffers.size());
@@ -112,12 +111,11 @@ std::vector<std::unique_ptr<rmm::device_buffer>> copy_packed_async(
     first += plan.pack_counts[p];
   }
 
-  // Queue the copies in one call; drain on failure so the caller can safely free host buffers.
+  // Queue the copies in one call; memcpy_batch_async drains `stream` on failure before returning,
+  // so the caller can safely free host buffers.
   if (!copies.dsts.empty()) {
-    sync_on_throw(stream, [&] {
-      CUDF_CUDA_TRY(memcpy_batch_async(
-        copies.dsts.data(), copies.srcs.data(), copies.sizes.data(), copies.dsts.size(), stream));
-    });
+    CUDF_CUDA_TRY(memcpy_batch_async(
+      copies.dsts.data(), copies.srcs.data(), copies.sizes.data(), copies.dsts.size(), stream));
   }
   return packs;
 }
