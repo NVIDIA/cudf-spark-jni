@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,6 +20,9 @@
 
 #include <cudf_test/base_fixture.hpp>
 #include <cudf_test/column_wrapper.hpp>
+
+#include <cudf/copying.hpp>
+#include <cudf/scalar/scalar_factories.hpp>
 
 struct ErrorAtRowTests : public cudf::test::BaseFixture {};
 
@@ -75,4 +78,62 @@ TEST_F(ErrorAtRowTests, ternary)
   // This should not throw an exception since inputs and result has the same nulls
   cudf_spark_jni::throw_row_error_if_any(
     input1, input1, input1, input1, cudf::get_default_stream());
+}
+
+TEST_F(ErrorAtRowTests, sliced_views_with_nonzero_offset)
+{
+  // Row 0 is NULL in input (not an error); row 1 is valid in input but NULL in result (error at
+  // slice row 0); row 2 is valid in both.
+  cudf::test::fixed_width_column_wrapper<int32_t> full_in1{{10, 20, 30}, {0, 1, 1}};
+  cudf::test::fixed_width_column_wrapper<int32_t> full_in2{{1, 2, 3}, {1, 1, 1}};
+  cudf::test::fixed_width_column_wrapper<int32_t> full_in3{{4, 5, 6}, {1, 1, 1}};
+  cudf::test::fixed_width_column_wrapper<int32_t> full_res{{0, 0, 30}, {0, 0, 1}};
+
+  auto const in1_slice = cudf::slice(full_in1, {1, 3}).front();
+  auto const in2_slice = cudf::slice(full_in2, {1, 3}).front();
+  auto const in3_slice = cudf::slice(full_in3, {1, 3}).front();
+  auto const res_slice = cudf::slice(full_res, {1, 3}).front();
+
+  // Unary slice [1, 3): row 0 of the slice overflowed
+  try {
+    cudf_spark_jni::throw_row_error_if_any(in1_slice, res_slice);
+    FAIL() << "Expected exception_with_row_index for unary slice";
+  } catch (cudf_spark_jni::exception_with_row_index const& e) {
+    EXPECT_EQ(e.get_row_index(), 0);
+  }
+
+  // Binary slice [1, 3): row 0 of the slice overflowed
+  try {
+    cudf_spark_jni::throw_row_error_if_any(in1_slice, in2_slice, res_slice);
+    FAIL() << "Expected exception_with_row_index for binary slice";
+  } catch (cudf_spark_jni::exception_with_row_index const& e) {
+    EXPECT_EQ(e.get_row_index(), 0);
+  }
+
+  // Ternary slice [1, 3): row 0 of the slice overflowed
+  try {
+    cudf_spark_jni::throw_row_error_if_any(in1_slice, in2_slice, in3_slice, res_slice);
+    FAIL() << "Expected exception_with_row_index for ternary slice";
+  } catch (cudf_spark_jni::exception_with_row_index const& e) {
+    EXPECT_EQ(e.get_row_index(), 0);
+  }
+
+  // Scalar + sliced column [1, 3)
+  auto valid_scalar = cudf::make_numeric_scalar(cudf::data_type{cudf::type_id::INT32});
+  static_cast<cudf::numeric_scalar<int32_t>*>(valid_scalar.get())->set_value(2);
+  try {
+    cudf_spark_jni::throw_row_error_if_any(in1_slice, *valid_scalar, res_slice);
+    FAIL() << "Expected exception_with_row_index for scalar-column slice";
+  } catch (cudf_spark_jni::exception_with_row_index const& e) {
+    EXPECT_EQ(e.get_row_index(), 0);
+  }
+
+  // Slice [2, 3) has only valid row 2 -> must not spuriously read bit 0/1 and throw
+  auto const in1_tail = cudf::slice(full_in1, {2, 3}).front();
+  auto const in2_tail = cudf::slice(full_in2, {2, 3}).front();
+  auto const in3_tail = cudf::slice(full_in3, {2, 3}).front();
+  auto const res_tail = cudf::slice(full_res, {2, 3}).front();
+  EXPECT_NO_THROW(cudf_spark_jni::throw_row_error_if_any(in1_tail, res_tail));
+  EXPECT_NO_THROW(cudf_spark_jni::throw_row_error_if_any(in1_tail, in2_tail, res_tail));
+  EXPECT_NO_THROW(cudf_spark_jni::throw_row_error_if_any(in1_tail, in2_tail, in3_tail, res_tail));
 }

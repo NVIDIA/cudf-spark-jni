@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -318,17 +318,15 @@ std::unique_ptr<cudf::column> round(cudf::column_view const& input,
 {
   SRJ_FUNC_RANGE();
 
-  if (input.is_empty()) { return cudf::empty_like(input); }
-
   // Check if this is an integral type that needs overflow handling
   bool const is_integral =
     input.type().id() == cudf::type_id::INT8 || input.type().id() == cudf::type_id::INT16 ||
     input.type().id() == cudf::type_id::INT32 || input.type().id() == cudf::type_id::INT64;
 
-  // For non-integral types, positive decimal_places, or non-ANSI mode, use original round function
-  // (integral types with scale >= 0 return themselves, no overflow possible)
-  // (non-ANSI mode allows overflow)
-  if (!is_integral || decimal_places >= 0 || !is_ansi_mode) {
+  // For empty inputs, non-integral types, non-negative decimal_places, or non-ANSI mode, delegate
+  // to the base round() overload so fixed-point output scale (-decimal_places) and type checks stay
+  // consistent with cudf::round_decimal.
+  if (input.is_empty() || !is_integral || decimal_places >= 0 || !is_ansi_mode) {
     return cudf_spark_jni::round(input, decimal_places, method, stream, mr);
   }
 

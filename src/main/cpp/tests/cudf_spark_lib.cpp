@@ -19,6 +19,7 @@
 #include <cudf_test/column_wrapper.hpp>
 #include <cudf_test/memory_resource_utilities.hpp>
 
+#include <cudf/column/column_factories.hpp>
 #include <cudf/copying.hpp>
 #include <cudf/fixed_point/fixed_point.hpp>
 #include <cudf/scalar/scalar_factories.hpp>
@@ -111,6 +112,70 @@ TEST_F(NativeMultiplyTests, ScalarOperands)
   }
 }
 
+TEST_F(NativeMultiplyTests, SlicedColumnViewAnsiCheck)
+{
+  auto const max_i32 = std::numeric_limits<int32_t>::max();
+  // Underlying bit 0 is NULL, bit 1 is valid and overflows; slicing [1, 3) shifts offset to 1.
+  cudf::test::fixed_width_column_wrapper<int32_t> backing_left({0, max_i32, 5}, {0, 1, 1});
+  cudf::test::fixed_width_column_wrapper<int32_t> right({2, 3}, {1, 1});
+  auto const sliced_left = cudf::slice(backing_left, {1, 3}).front();
+
+  try {
+    (void)cudf_spark_jni::multiply(
+      sliced_left, right, /*is_ansi_mode=*/true, /*is_try_mode=*/false);
+    FAIL() << "Expected exception_with_row_index on sliced column view";
+  } catch (cudf_spark_jni::exception_with_row_index const& e) {
+    EXPECT_EQ(e.get_row_index(), 0);
+  }
+
+  // Underlying bit 0 overflows (outside slice), bit 1 is NULL, bit 2 is valid: slice [1, 3) must
+  // not spuriously throw.
+  cudf::test::fixed_width_column_wrapper<int32_t> backing_safe({max_i32, 0, 5}, {1, 0, 1});
+  auto const sliced_safe = cudf::slice(backing_safe, {1, 3}).front();
+  auto res =
+    cudf_spark_jni::multiply(sliced_safe, right, /*is_ansi_mode=*/true, /*is_try_mode=*/false);
+  cudf::test::fixed_width_column_wrapper<int32_t> expected({0, 15}, {0, 1});
+  CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*res, expected);
+}
+
+TEST_F(NativeMultiplyTests, ScalarOperandsNonDefaultStream)
+{
+  cudf::test::fixed_width_column_wrapper<int64_t> col({3L, -4L, 5L});
+  auto stream    = cuda::stream{cuda::device_ref{rmm::get_current_cuda_device().value()}};
+  auto output_mr = rmm::mr::statistics_resource_adaptor{mr()};
+  cudf::get_default_stream().sync();
+
+  auto valid_scalar = cudf::make_numeric_scalar(cudf::data_type{cudf::type_id::INT64}, stream);
+  static_cast<cudf::numeric_scalar<int64_t>*>(valid_scalar.get())->set_value(10L, stream);
+
+  auto null_scalar = cudf::make_numeric_scalar(cudf::data_type{cudf::type_id::INT64}, stream);
+  null_scalar->set_valid_async(false, stream);
+
+  auto res_valid_cs = cudf_spark_jni::multiply(col, *valid_scalar, false, false, stream, output_mr);
+  auto res_valid_sc = cudf_spark_jni::multiply(*valid_scalar, col, false, false, stream, output_mr);
+  auto res_null_cs  = cudf_spark_jni::multiply(col, *null_scalar, false, false, stream, output_mr);
+  auto res_null_sc  = cudf_spark_jni::multiply(*null_scalar, col, false, false, stream, output_mr);
+  stream.sync();
+
+  EXPECT_EQ(output_mr.get_bytes_counter().value,
+            res_valid_cs->alloc_size() + res_valid_sc->alloc_size() + res_null_cs->alloc_size() +
+              res_null_sc->alloc_size());
+
+  cudf::test::fixed_width_column_wrapper<int64_t> expected_valid({30L, -40L, 50L});
+  cudf::test::fixed_width_column_wrapper<int64_t> expected_null({0L, 0L, 0L}, {0, 0, 0});
+  CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*res_valid_cs, expected_valid);
+  CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*res_valid_sc, expected_valid);
+  CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*res_null_cs, expected_null);
+  CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*res_null_sc, expected_null);
+
+  res_valid_cs.reset();
+  res_valid_sc.reset();
+  res_null_cs.reset();
+  res_null_sc.reset();
+  stream.sync();
+  EXPECT_EQ(output_mr.get_bytes_counter().value, 0);
+}
+
 TEST_F(NativeMultiplyTests, Decimal128InterimCastAndOverflow)
 {
   auto lhs = make_dec128_from_strings(
@@ -161,7 +226,7 @@ TEST_F(NativeMultiplyTests, NonDefaultStreamAndMemoryResource)
     tbl         = cudf::jni::multiply_decimal128(*lhs, *rhs, -4, true, stream, output_mr);
     stream.sync();
   }
-  EXPECT_GT(output_mr.get_bytes_counter().value, 0);
+  EXPECT_EQ(output_mr.get_bytes_counter().value, tbl->alloc_size());
   EXPECT_EQ(temporary_mr.get_bytes_counter().value, 0);
 
   auto expected_overflow = cudf::test::fixed_width_column_wrapper<bool>({false, false}, {1, 0});
@@ -169,6 +234,80 @@ TEST_F(NativeMultiplyTests, NonDefaultStreamAndMemoryResource)
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(tbl->get_column(0), expected_overflow);
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(tbl->get_column(1), *expected_product);
   tbl.reset();
+  stream.sync();
+  EXPECT_EQ(output_mr.get_bytes_counter().value, 0);
+}
+
+TEST_F(NativeMultiplyTests, Decimal128AllOpsAndFloatCastMemoryResource)
+{
+  auto lhs = make_dec128_from_strings({"7.50", "2.50"}, {true, false}, 2);
+  auto rhs = make_dec128_from_strings({"2.00", "2.00"}, {true, true}, 2);
+
+  auto stream       = cuda::stream{cuda::device_ref{rmm::get_current_cuda_device().value()}};
+  auto output_mr    = rmm::mr::statistics_resource_adaptor{mr()};
+  auto temporary_mr = rmm::mr::statistics_resource_adaptor{mr()};
+  cudf::get_default_stream().sync();
+
+  auto check_table_op = [&](auto op_fn, cudf::column_view const& expected_col) {
+    std::unique_ptr<cudf::table> tbl;
+    {
+      auto scoped = cudf::test::scoped_current_device_resource{temporary_mr};
+      tbl         = op_fn(stream, output_mr);
+      stream.sync();
+    }
+    EXPECT_EQ(output_mr.get_bytes_counter().value, tbl->alloc_size());
+    EXPECT_EQ(temporary_mr.get_bytes_counter().value, 0);
+    auto expected_overflow = cudf::test::fixed_width_column_wrapper<bool>({false, false}, {1, 0});
+    CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(tbl->get_column(0), expected_overflow);
+    CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(tbl->get_column(1), expected_col);
+    tbl.reset();
+    stream.sync();
+    EXPECT_EQ(output_mr.get_bytes_counter().value, 0);
+  };
+
+  auto exp_div = make_dec128_from_strings({"3.7500", "0.0000"}, {true, false}, 4);
+  check_table_op(
+    [&](cuda::stream_ref s, auto& m) { return cudf::jni::divide_decimal128(*lhs, *rhs, -4, s, m); },
+    *exp_div);
+
+  cudf::test::fixed_width_column_wrapper<int64_t> exp_idiv({3L, 0L}, {1, 0});
+  check_table_op([&](cuda::stream_ref s,
+                     auto& m) { return cudf::jni::integer_divide_decimal128(*lhs, *rhs, 0, s, m); },
+                 exp_idiv);
+
+  auto exp_rem = make_dec128_from_strings({"1.50", "0.00"}, {true, false}, 2);
+  check_table_op([&](cuda::stream_ref s,
+                     auto& m) { return cudf::jni::remainder_decimal128(*lhs, *rhs, -2, s, m); },
+                 *exp_rem);
+
+  auto exp_add = make_dec128_from_strings({"9.50", "0.00"}, {true, false}, 2);
+  check_table_op(
+    [&](cuda::stream_ref s, auto& m) { return cudf::jni::add_decimal128(*lhs, *rhs, -2, s, m); },
+    *exp_add);
+
+  auto exp_sub = make_dec128_from_strings({"5.50", "0.00"}, {true, false}, 2);
+  check_table_op(
+    [&](cuda::stream_ref s, auto& m) { return cudf::jni::sub_decimal128(*lhs, *rhs, -2, s, m); },
+    *exp_sub);
+
+  // Verify floating_point_to_decimal mr allocation and row-index return contract (-1 vs >= 0)
+  cudf::test::fixed_width_column_wrapper<double> fp_ok({1.25, -3.5}, {1, 0});
+  auto [dec_ok, fail_ok] = cudf::jni::floating_point_to_decimal(
+    fp_ok, cudf::data_type{cudf::type_id::DECIMAL64, -2}, /*precision=*/5, stream, output_mr);
+  stream.sync();
+  EXPECT_EQ(fail_ok, -1);
+  EXPECT_EQ(output_mr.get_bytes_counter().value, dec_ok->alloc_size());
+  dec_ok.reset();
+  stream.sync();
+  EXPECT_EQ(output_mr.get_bytes_counter().value, 0);
+
+  cudf::test::fixed_width_column_wrapper<double> fp_overflow({999.99, 1.0});
+  auto [dec_ovf, fail_ovf] = cudf::jni::floating_point_to_decimal(
+    fp_overflow, cudf::data_type{cudf::type_id::DECIMAL32, -2}, /*precision=*/4, stream, output_mr);
+  stream.sync();
+  EXPECT_EQ(fail_ovf, 0);
+  EXPECT_EQ(output_mr.get_bytes_counter().value, dec_ovf->alloc_size());
+  dec_ovf.reset();
   stream.sync();
   EXPECT_EQ(output_mr.get_bytes_counter().value, 0);
 }
@@ -208,4 +347,34 @@ TEST_F(NativeRoundTests, FloatDoubleAndFixedPointRounding)
   auto dec_even = cudf_spark_jni::round(dec, 1, cudf::rounding_method::HALF_EVEN, false);
   cudf::test::fixed_point_column_wrapper<int32_t> expected_dec({12, 14}, numeric::scale_type{-1});
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*dec_even, expected_dec);
+  EXPECT_EQ(dec_even->type(), (cudf::data_type{cudf::type_id::DECIMAL32, numeric::scale_type{-1}}));
+}
+
+TEST_F(NativeRoundTests, EmptyInputsPreserveExpectedOutputTypeAndScale)
+{
+  auto empty_dec128 =
+    cudf::make_empty_column(cudf::data_type{cudf::type_id::DECIMAL128, numeric::scale_type{-4}});
+  auto res_ansi =
+    cudf_spark_jni::round(*empty_dec128, 1, cudf::rounding_method::HALF_UP, /*is_ansi_mode=*/true);
+  auto res_non_ansi = cudf_spark_jni::round(
+    *empty_dec128, -2, cudf::rounding_method::HALF_EVEN, /*is_ansi_mode=*/false);
+
+  EXPECT_EQ(res_ansi->size(), 0);
+  EXPECT_EQ(res_ansi->type(),
+            (cudf::data_type{cudf::type_id::DECIMAL128, numeric::scale_type{-1}}));
+  EXPECT_EQ(res_non_ansi->size(), 0);
+  EXPECT_EQ(res_non_ansi->type(),
+            (cudf::data_type{cudf::type_id::DECIMAL128, numeric::scale_type{2}}));
+
+  auto empty_i32 = cudf::make_empty_column(cudf::data_type{cudf::type_id::INT32});
+  auto res_i32 =
+    cudf_spark_jni::round(*empty_i32, -1, cudf::rounding_method::HALF_UP, /*is_ansi_mode=*/true);
+  EXPECT_EQ(res_i32->size(), 0);
+  EXPECT_EQ(res_i32->type(), cudf::data_type{cudf::type_id::INT32});
+
+  auto empty_f64 = cudf::make_empty_column(cudf::data_type{cudf::type_id::FLOAT64});
+  auto res_f64 =
+    cudf_spark_jni::round(*empty_f64, 2, cudf::rounding_method::HALF_EVEN, /*is_ansi_mode=*/true);
+  EXPECT_EQ(res_f64->size(), 0);
+  EXPECT_EQ(res_f64->type(), cudf::data_type{cudf::type_id::FLOAT64});
 }

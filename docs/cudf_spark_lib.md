@@ -9,6 +9,13 @@
   - When `BUILD_NATIVE_LIB=ON` (default), `cudf_spark_lib` packages those same object files, stages/installs the public headers under `<cudf_spark_jni/...>`, and exports the `cudf_spark_lib` CMake package (`cudf_spark::cudf_spark_lib`).
 - **Direct native kernel reuse**: No eager multi-pass `libcudf` host wrappers or duplicate kernels are introduced. Callers include `<cudf_spark_jni/...>` headers and invoke the existing single-pass CUDA implementations directly.
 
+## API Stability (Experimental)
+
+The standalone C++ API surface in this initial slice is **experimental / provisional**:
+
+- Existing headers are staged in-place under `<cudf_spark_jni/...>` without source tree reorganization, so public symbols currently span both `cudf_spark_jni::*` and `cudf::jni::*` (`decimal_utils.hpp`), while the CMake target is `cudf_spark::cudf_spark_lib`.
+- Follow-up module separation tracked in [#5596](https://github.com/NVIDIA/cudf-spark-jni/issues/5596) plans to decouple the standalone library directory layout and unify public headers and namespaces under `include/cudf_spark/`. Early native consumers should expect header-path and namespace adjustments when [#5596](https://github.com/NVIDIA/cudf-spark-jni/issues/5596) lands.
+
 ## Building and Installing Standalone (`-DBUILD_JNI=OFF`)
 
 ### Prerequisites
@@ -40,7 +47,8 @@ cmake --install target/native-lib-build
 |---|---|---|
 | `BUILD_JNI` | `ON` | Build JNI shared libraries (`cudf_spark_jni`, `nvmljni`, `profilerjni`, etc.). Set to `OFF` for pure C++ builds without JNI/`libcudfjni`/`libarrow`. |
 | `BUILD_NATIVE_LIB` | `ON` | Build and export the standalone `cudf_spark_lib` C++ library and headers. |
-| `CUDF_SPARK_LIB_BUILD_SHARED` | `AUTO` | Library type for `cudf_spark_lib`: `AUTO` (matches `BUILD_SHARED_LIBS` if set, otherwise matches whether `cudf::cudf` is shared or static), `ON` (`SHARED`), or `OFF` (`STATIC`). |
+| `CUDF_SPARK_LIB_BUILD_SHARED` | `AUTO` | Library type for `cudf_spark_lib`: `AUTO` (matches `BUILD_SHARED_LIBS` if set, otherwise matches whether `cudf::cudf` is shared or static), `ON`/`TRUE`/`YES`/`1` (`SHARED`, requires shared `cudf::cudf`), or `OFF`/`FALSE`/`NO`/`0` (`STATIC`). |
+| `CUDF_USE_PER_THREAD_DEFAULT_STREAM` | Inherited from `cudf::cudf` | Per-thread default stream (PTDS) mode (`CUDA_API_PER_THREAD_DEFAULT_STREAM` and `CUDF_USE_PER_THREAD_DEFAULT_STREAM`) is inherited directly from `cudf::cudf`. Explicitly passing a value that disagrees with the installed `cudf::cudf` target fails CMake configuration. |
 | `BUILD_TESTS` | `OFF` | Build GoogleTest suites (`CUDF_SPARK_LIB`, `CUDA_MEMCPY`, `EXCEPTION_WITH_ROW_INDEX`, `MULTIPLY`, and `UTILITIES` when `BUILD_JNI=OFF` and `BUILD_NATIVE_LIB=ON`; full suite when `BUILD_JNI=ON`). |
 
 ### Known Limitations When Building with `BUILD_JNI=OFF`
@@ -155,6 +163,8 @@ auto rounded = cudf_spark_jni::round(
 auto brounded = cudf_spark_jni::round(
   input_view, decimal_places, cudf::rounding_method::HALF_EVEN, is_ansi_mode, stream, mr);
 ```
+
+> **Note (Kernel Primitive Scope)**: `cudf_spark_jni::round` is a low-level kernel primitive and does not include every Spark-specific host edge case currently handled in `cudf-spark`'s Scala expression layer (`GpuRoundBase`)—for example, non-ANSI `INT64` `scale = -19` overflow wrapping (`6000000000000000000` rounds to `0` in `libcudf` vs. `-8446744073709551616` in Spark), floating-point `-0.0` normalization and extreme `decimal_places` handling, or Catalyst Decimal output precision/scale adjustments.
 
 ## Extending to Other Expression Modules
 
