@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "hash.cuh"
 #include "hash.hpp"
 
@@ -362,7 +363,7 @@ class device_row_hasher {
       __device__ hash_value_type operator()(cudf::column_device_view const&,
                                             cudf::size_type) const noexcept
       {
-        CUDF_UNREACHABLE("Unsupported type for xxhash64");
+        JNI_UNREACHABLE("Unsupported type for xxhash64");
       }
     };
 

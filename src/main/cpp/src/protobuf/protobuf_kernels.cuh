@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include "definitions.hpp"
 #include "protobuf/protobuf_device_helpers.cuh"
 #include "protobuf/protobuf_host_helpers.hpp"
 
@@ -310,7 +311,7 @@ inline void dispatch_scalar_decoder(scalar_decode_kind decode, F&& f)
       }
       break;
   }
-  CUDF_UNREACHABLE("Invalid protobuf scalar decode kind/type combination");
+  JNI_UNREACHABLE("Invalid protobuf scalar decode kind/type combination");
 }
 
 template <typename OutputType, auto DecodeFn, typename LocationProvider>

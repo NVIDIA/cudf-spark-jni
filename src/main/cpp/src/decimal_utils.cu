@@ -15,6 +15,7 @@
  */
 
 #include "decimal_utils.hpp"
+#include "definitions.hpp"
 #include "jni_utils.hpp"
 
 #include <cudf/column/column_device_view.cuh>
@@ -427,7 +428,7 @@ inline __device__ chunked256 pow_ten(int exp)
 {
   if (exp < 0 || exp > max_pow_ten_exp) {
     // This is not a supported value...
-    CUDF_UNREACHABLE("exponent exceeds supported value");
+    JNI_UNREACHABLE("exponent exceeds supported value");
   }
   auto const& chunks = pow_ten_table[exp];
   return chunked256(chunks[0], chunks[1], chunks[2], chunks[3]);

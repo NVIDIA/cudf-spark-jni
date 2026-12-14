@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "hash.cuh"
 #include "hash.hpp"
 
@@ -65,7 +66,7 @@ struct hive_hash_function {
 
   [[nodiscard]] hive_hash_value_t __device__ inline operator()(Key const& key) const
   {
-    CUDF_UNREACHABLE("Unsupported type for hive hash");
+    JNI_UNREACHABLE("Unsupported type for hive hash");
   }
 };  // struct hive_hash_function
 

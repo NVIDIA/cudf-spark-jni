@@ -15,6 +15,7 @@
  */
 
 #include "datetime_utils.hpp"
+#include "definitions.hpp"
 #include "nvtx_ranges.hpp"
 
 #include <cudf/column/column_device_view.cuh>
@@ -257,7 +258,7 @@ struct truncate_timestamp_fn {
         return {Timestamp{sys_days{ymd} + floor<seconds>(time_since_midnight)}, true};
       case truncation_format::MILLISECOND:
         return {Timestamp{sys_days{ymd} + floor<milliseconds>(time_since_midnight)}, true};
-      default: CUDF_UNREACHABLE("Unhandled truncation format.");
+      default: JNI_UNREACHABLE("Unhandled truncation format.");
     }
   }
 };
