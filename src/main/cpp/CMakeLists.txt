@@ -340,6 +340,7 @@ add_library(
   src/MapUtilsJni.cpp
   src/MapZipWithUtilsJNI.cpp
   src/MemoryUtilsJni.cpp
+  src/JoinChainJni.cpp
   src/JoinPrimitivesJni.cpp
   src/NativeFileSourceJni.cpp
   src/NativeParquetJni.cpp

@@ -125,6 +125,9 @@ ConfigureTest(BLOOM_FILTER
 ConfigureTest(TIMEZONES
     timezones.cpp)
 
+ConfigureTest(JOIN_CHAIN_JNI_SURFACE
+    join_chain_jni_surface.cpp)
+
 ConfigureTest(PARSE_URI
     parse_uri.cpp)
 
