@@ -409,8 +409,8 @@ JNIEXPORT jobject JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_acceptFd(
 {
   JNI_TRY
   {
-    int const listen_fd = static_cast<int>(j_listen_fd);
-    int const timeout   = static_cast<int>(j_timeout_ms);
+    auto const listen_fd = static_cast<int>(j_listen_fd);
+    auto const timeout   = static_cast<int>(j_timeout_ms);
     // One deadline for the whole call: the wait for a connection and the wait for its message.
     auto const deadline =
       std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(timeout, 0));
@@ -472,7 +472,7 @@ JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_sendFd(
   JNI_TRY
   {
     // fd is not closed: the caller owns it whether or not the send succeeds.
-    int const fd = static_cast<int>(j_fd);
+    auto const fd = static_cast<int>(j_fd);
     send_payload_and_fds(env, j_path, j_payload, &fd, 1);
   }
   JNI_CATCH(env, );
