@@ -131,42 +131,61 @@ public class IpcMemUtilsTest {
   }
 
   /**
-   * Send a message carrying {@code numFds} fds and check that acceptFd rejects it and leaves none
-   * of the received fds open. The sender's copies are closed before counting.
+   * Send {@code ROUNDS} messages each carrying {@code numFds} fds, check that acceptFd rejects
+   * every one and that the process gained fewer than {@code ROUNDS} open fds, then check that the
+   * listener still accepts a valid message. Other JVM threads open and close files while this
+   * runs, so the count is compared against a bound: one fd left open per rejected message would
+   * exceed it.
    */
-  private void rejectedMessageLeavesNoReceivedFdOpen(int numFds) throws Exception {
+  private void rejectedMessagesLeaveNoReceivedFdOpen(int numFds) throws Exception {
+    final int rounds = 32;
     String path = dir.resolve("recv.sock").toString();
     IpcMemUtils.FdReceiver listener = IpcMemUtils.listenFdReceiver(path, 1);
+    IpcMemUtils.FdReceiver[] toSend = new IpcMemUtils.FdReceiver[numFds + 1];
     try {
+      for (int i = 0; i < toSend.length; i++) {
+        toSend[i] = IpcMemUtils.listenFdReceiver(dir.resolve("other" + i + ".sock").toString(), 1);
+      }
       int[] fds = new int[numFds];
       for (int i = 0; i < numFds; i++) {
-        fds[i] = IpcMemUtils.listenFdReceiver(dir.resolve("other" + i + ".sock").toString(), 1).fd;
-      }
-      IpcMemUtils.sendFdsForTest(path, new byte[] {1}, fds);
-      for (int fd : fds) {
-        IpcMemUtils.closeFd(fd);
+        fds[i] = toSend[i].fd;
       }
       long before = openFdCount();
-      assertThrows(IOException.class, () -> IpcMemUtils.acceptFd(listener.fd, 10_000));
-      assertEquals(before, openFdCount(), "acceptFd left a received fd open");
+      for (int r = 0; r < rounds; r++) {
+        IpcMemUtils.sendFdsForTest(path, new byte[] {1}, fds);
+        assertThrows(IOException.class, () -> IpcMemUtils.acceptFd(listener.fd, 10_000));
+      }
+      long gained = openFdCount() - before;
+      assertTrue(gained < rounds,
+          "acceptFd left received fds open: " + gained + " more after " + rounds + " messages");
+
+      IpcMemUtils.sendFd(path, new byte[] {2}, toSend[numFds].fd);
+      IpcMemUtils.ReceivedFd got = IpcMemUtils.acceptFd(listener.fd, 10_000);
+      IpcMemUtils.closeFd(got.fd);
+      assertArrayEquals(new byte[] {2}, got.payload);
     } finally {
+      for (IpcMemUtils.FdReceiver r : toSend) {
+        if (r != null) {
+          IpcMemUtils.closeFdReceiver(r);
+        }
+      }
       IpcMemUtils.closeFdReceiver(listener);
     }
   }
 
   @Test
   void messageWithTwoFdsIsRejectedAndClosesBoth() throws Exception {
-    rejectedMessageLeavesNoReceivedFdOpen(2);
+    rejectedMessagesLeaveNoReceivedFdOpen(2);
   }
 
   @Test
   void messageWithThreeFdsIsRejectedAndClosesAll() throws Exception {
-    rejectedMessageLeavesNoReceivedFdOpen(3);
+    rejectedMessagesLeaveNoReceivedFdOpen(3);
   }
 
   @Test
   void messageWithNoFdIsRejected() throws Exception {
-    rejectedMessageLeavesNoReceivedFdOpen(0);
+    rejectedMessagesLeaveNoReceivedFdOpen(0);
   }
 
   @Test
