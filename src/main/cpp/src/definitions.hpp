@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, NVIDIA CORPORATION.
+ * Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -16,8 +16,10 @@
 
 #pragma once
 
+#include <cudf/utilities/error.hpp>
+
 #include <cassert>
-#include <stdexcept>
+#include <exception>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -29,6 +31,9 @@
  * Copied from libcudf (cudf/utilities/error.hpp, cudf/types.hpp and
  * cudf/detail/utilities/assert.cuh) and renamed from CUDF_* to JNI_*, so that this
  * repository does not depend on the libcudf macros.
+ *
+ * The error macros still throw `cudf::logic_error` by default, since the JNI exception
+ * handling only catches cudf exception types.
  */
 
 #ifdef __CUDACC__
@@ -51,38 +56,7 @@
 #define JNI_KERNEL static
 #endif
 
-namespace cudf_spark_jni {
-
-/**
- * @brief Exception thrown when logical precondition is violated.
- *
- * This exception should not be thrown directly and is instead thrown by the
- * JNI_EXPECTS and JNI_FAIL macros.
- */
-struct logic_error : std::logic_error {
-  /**
-   * @brief Constructs a logic_error with the error message.
-   *
-   * @param message Message to be associated with the exception
-   */
-  explicit logic_error(char const* const message) : std::logic_error(message) {}
-
-  /**
-   * @brief Construct a new logic error object with error message
-   *
-   * @param message Message to be associated with the exception
-   */
-  explicit logic_error(std::string const& message) : std::logic_error(message) {}
-
-  /// @brief Destroy the logic error object
-  ~logic_error() override
-  {
-    // Needed so that the first instance of the implicit destructor for any TU isn't 'constructed'
-    // from a host+device function marking the implicit version also as host+device
-  }
-};
-
-namespace detail {
+namespace cudf_spark_jni::detail {
 
 template <typename Exception, typename MsgFunc>
 [[noreturn]] void jni_fail(MsgFunc&& msg_func, int line_number, char const* filename)
@@ -92,19 +66,18 @@ template <typename Exception, typename MsgFunc>
                   ": " + (msg.empty() ? "(no message)" : msg)};
 }
 
-}  // namespace detail
-}  // namespace cudf_spark_jni
+}  // namespace cudf_spark_jni::detail
 
 /**
  * @brief Macro for checking (pre-)conditions that throws an exception when
  * a condition is violated.
  *
- * Defaults to throwing `cudf_spark_jni::logic_error`, but a custom exception may also be
+ * Defaults to throwing `cudf::logic_error`, but a custom exception may also be
  * specified.
  *
  * Example usage:
  * ```
- * // throws cudf_spark_jni::logic_error
+ * // throws cudf::logic_error
  * JNI_EXPECTS(p != nullptr, "Unexpected null pointer");
  *
  * // throws std::runtime_error
@@ -118,7 +91,7 @@ template <typename Exception, typename MsgFunc>
  *     `std::to_string(x) + " is invalid"`). The expression is only evaluated when the condition
  *     fails.
  *   - When given, the third argument is the exception to be thrown. When not
- *     specified, defaults to `cudf_spark_jni::logic_error`.
+ *     specified, defaults to `cudf::logic_error`.
  * @throw `_exception_type` if the condition evaluates to 0 (false).
  */
 #define JNI_EXPECTS(...)                                           \
@@ -139,7 +112,7 @@ template <typename Exception, typename MsgFunc>
   } while (0)
 
 #define JNI_EXPECTS_2(_condition, _reason) \
-  JNI_EXPECTS_3(_condition, _reason, cudf_spark_jni::logic_error)
+  JNI_EXPECTS_3(_condition, _reason, cudf::logic_error)
 
 /// @endcond
 
@@ -148,7 +121,7 @@ template <typename Exception, typename MsgFunc>
  *
  * Example usage:
  * ```c++
- * // Throws `cudf_spark_jni::logic_error`
+ * // Throws `cudf::logic_error`
  * JNI_FAIL("Unsupported code path");
  *
  * // Throws `std::runtime_error`
@@ -160,7 +133,7 @@ template <typename Exception, typename MsgFunc>
  *     `what` of the exception. This can be a string literal or a dynamic expression (e.g.,
  *     `std::to_string(x) + " is invalid"`).
  *   - When given, the second argument is the exception to be thrown. When not
- *     specified, defaults to `cudf_spark_jni::logic_error`.
+ *     specified, defaults to `cudf::logic_error`.
  */
 #define JNI_FAIL(...)                                     \
   GET_JNI_FAIL_MACRO(__VA_ARGS__, JNI_FAIL_2, JNI_FAIL_1) \
@@ -174,7 +147,7 @@ template <typename Exception, typename MsgFunc>
   cudf_spark_jni::detail::jni_fail<_exception_type>( \
     [&]() -> std::string { return _what; }, __LINE__, __FILE__)
 
-#define JNI_FAIL_1(_what) JNI_FAIL_2(_what, cudf_spark_jni::logic_error)
+#define JNI_FAIL_1(_what) JNI_FAIL_2(_what, cudf::logic_error)
 
 /// @endcond
 
