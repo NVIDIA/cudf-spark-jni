@@ -111,8 +111,7 @@ template <typename Exception, typename MsgFunc>
     }                                                                  \
   } while (0)
 
-#define JNI_EXPECTS_2(_condition, _reason) \
-  JNI_EXPECTS_3(_condition, _reason, cudf::logic_error)
+#define JNI_EXPECTS_2(_condition, _reason) JNI_EXPECTS_3(_condition, _reason, cudf::logic_error)
 
 /// @endcond
 

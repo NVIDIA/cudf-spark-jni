@@ -109,11 +109,11 @@ TEST_F(DefinitionsTest, KernelAndHostDeviceMacros)
   rmm::device_buffer data(bytes, stream);
   auto* const d_data = static_cast<int*>(data.data());
 
-  ASSERT_EQ(cudaMemcpyAsync(d_data, host.data(), bytes, cudaMemcpyHostToDevice, stream.value()),
+  ASSERT_EQ(cudaMemcpyAsync(d_data, host.data(), bytes, cudaMemcpyDefault, stream.value()),
             cudaSuccess);
   add_one_kernel<<<1, static_cast<unsigned int>(host.size()), 0, stream.value()>>>(d_data);
   ASSERT_EQ(cudaGetLastError(), cudaSuccess);
-  ASSERT_EQ(cudaMemcpyAsync(host.data(), d_data, bytes, cudaMemcpyDeviceToHost, stream.value()),
+  ASSERT_EQ(cudaMemcpyAsync(host.data(), d_data, bytes, cudaMemcpyDefault, stream.value()),
             cudaSuccess);
   stream.synchronize();
 
