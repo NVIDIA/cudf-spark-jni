@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024-2025, NVIDIA CORPORATION.
+ * Copyright (c) 2024-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -17,6 +17,7 @@
 package com.nvidia.spark.rapids.jni.kudo;
 
 import ai.rapids.cudf.*;
+import com.nvidia.spark.rapids.jni.Arms;
 import com.nvidia.spark.rapids.jni.schema.Visitors;
 
 
@@ -77,7 +78,8 @@ public class KudoHostMergeResult implements AutoCloseable {
   }
 
   /**
-   * Convert the host buffer into a cudf table. This method does not close the host buffer.
+   * Convert the host buffer into a cudf table synchronously on {@link Cuda#DEFAULT_STREAM}.
+   * Does not close {@code hostBuf}; on failure, drains the stream before releasing device memory.
    * @param hostBuf the host buffer to convert
    * @param schema the schema of the table
    * @param columnInfoList the column info list
@@ -85,20 +87,49 @@ public class KudoHostMergeResult implements AutoCloseable {
    */
   public static Table toTableStatic(HostMemoryBuffer hostBuf,
       Schema schema, ColumnViewInfo[] columnInfoList) {
-    try (DeviceMemoryBuffer deviceMemBuf = DeviceMemoryBuffer.allocate(hostBuf.getLength())) {
-      if (hostBuf.getLength() > 0) {
+    return toTableStatic(hostBuf, schema, columnInfoList, Cuda.DEFAULT_STREAM::sync);
+  }
+
+  static Table toTableStatic(HostMemoryBuffer hostBuf,
+      Schema schema, ColumnViewInfo[] columnInfoList, Runnable syncStream) {
+    long bytes = hostBuf.getLength();
+    DeviceMemoryBuffer deviceMemBuf = DeviceMemoryBuffer.allocate(bytes);
+    Table table = null;
+    try {
+      if (bytes > 0) {
         deviceMemBuf.copyFromHostBufferAsync(hostBuf, Cuda.DEFAULT_STREAM);
       }
-
       try (TableBuilder builder = new TableBuilder(columnInfoList, deviceMemBuf)) {
-        Table t = Visitors.visitSchema(schema, builder);
-
-        Cuda.DEFAULT_STREAM.sync();
-        return t;
+        table = Visitors.visitSchema(schema, builder);
       } catch (Exception e) {
         throw new RuntimeException(e);
       }
+    } catch (Throwable failure) {
+      if (bytes > 0) {
+        // Even a failed copy submission may leave work pending; drain before freeing device memory
+        // or reusing hostBuf.
+        Arms.runAndSuppress(syncStream, failure);
+      }
+      Arms.closeAndCollect(table, failure);
+      Arms.closeAndCollect(deviceMemBuf, failure);
+      throw failure;
     }
+
+    try {
+      syncStream.run();
+    } catch (Throwable failure) {
+      Arms.closeAndCollect(table, failure);
+      Arms.closeAndCollect(deviceMemBuf, failure);
+      throw failure;
+    }
+
+    try {
+      deviceMemBuf.close();
+    } catch (Throwable failure) {
+      Arms.closeAndCollect(table, failure);
+      throw failure;
+    }
+    return table;
   }
 
   @Override
