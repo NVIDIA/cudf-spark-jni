@@ -231,12 +231,13 @@ bool send_payload_and_fds(
   msghdr msg{};
   msg.msg_iov    = &iov;
   msg.msg_iovlen = 1;
-  // Built before the socket is opened, so an allocation failure cannot leave the socket open.
-  // operator new aligns the buffer for any fundamental type, so for cmsghdr.
-  std::vector<char> ctrl(num_fds > 0 ? CMSG_SPACE(num_fds * sizeof(int)) : 0);
+  // One fd, what sendFd sends, fits a buffer on the stack; only sendFdsForTest sends more.
+  // operator new aligns the vector's buffer for any fundamental type, so for cmsghdr.
+  alignas(cmsghdr) std::array<char, CMSG_SPACE(sizeof(int))> one_fd_ctrl{};
+  std::vector<char> many_fds_ctrl(num_fds > 1 ? CMSG_SPACE(num_fds * sizeof(int)) : 0);
   if (num_fds > 0) {
-    msg.msg_control    = ctrl.data();
-    msg.msg_controllen = ctrl.size();
+    msg.msg_control    = num_fds == 1 ? one_fd_ctrl.data() : many_fds_ctrl.data();
+    msg.msg_controllen = num_fds == 1 ? one_fd_ctrl.size() : many_fds_ctrl.size();
     cmsghdr* c         = CMSG_FIRSTHDR(&msg);
     c->cmsg_level      = SOL_SOCKET;
     c->cmsg_type       = SCM_RIGHTS;
