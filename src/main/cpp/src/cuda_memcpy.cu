@@ -59,7 +59,30 @@ void drain_stream_on_error(cuda::stream_ref stream) noexcept
   }
 }
 
-};  // namespace
+}  // namespace
+
+namespace detail {
+
+void drain_stream_on_unwind(cuda::stream_ref stream) noexcept
+{
+  auto const sync_status = cudaStreamSynchronize(stream.get());
+  if (sync_status != cudaSuccess) {
+    // Clear only when synchronizing fails: unlike drain_stream_on_error (which follows a failed
+    // copy inside the library), a successful sync here produced no CUDA error, and calling
+    // cudaGetLastError() unconditionally could silently discard an unrelated unchecked error in
+    // the caller's thread-local CUDA error slot.
+    static_cast<void>(cudaGetLastError());
+    // Guard against first-use logger initialization throwing inside noexcept cleanup.
+    try {
+      CUDF_LOG_ERROR("Failed to synchronize stream during exception unwind: %s",
+                     cudaGetErrorString(sync_status));
+    } catch (...) {
+      // Best-effort logging during unwind; never mask the original exception.
+    }
+  }
+}
+
+}  // namespace detail
 
 cudaError_t memcpy_batch_async(void* const* dsts,
                                void const* const* srcs,

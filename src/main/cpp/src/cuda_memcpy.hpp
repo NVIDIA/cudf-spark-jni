@@ -19,19 +19,11 @@
 #include <cuda/stream>
 #include <cuda_runtime_api.h>
 
+#include <concepts>
 #include <cstddef>
-#include <vector>
+#include <utility>
 
 namespace cudf_spark_jni {
-
-/**
- * @brief Parallel pointer and size arrays for a `memcpy_batch_async` call.
- */
-struct batched_copies {
-  std::vector<void*> dsts;
-  std::vector<void const*> srcs;
-  std::vector<std::size_t> sizes;
-};
 
 /**
  * @brief Wrapper around cudaMemcpyBatchAsync
@@ -96,5 +88,45 @@ struct batched_copies {
                                        void const* src,
                                        size_t count,
                                        cuda::stream_ref stream);
+
+namespace detail {
+
+/**
+ * @brief Synchronizes `stream` during exception unwind, logging any failure without throwing.
+ *
+ * Kept out of line so callers including `cuda_memcpy.hpp` do not pull in `<cudf/logger.hpp>`.
+ */
+void drain_stream_on_unwind(cuda::stream_ref stream) noexcept;
+
+}  // namespace detail
+
+/**
+ * @brief Runs `work()` and synchronizes `stream` if it exits via an exception.
+ *
+ * On normal return this performs no synchronization and forwards `work()`'s return value (if any).
+ * If `work()` throws, `stream` is synchronized before the exception propagates so deferred
+ * asynchronous copies reading or writing host buffers finish before stack unwinding destroys those
+ * buffers. On a failed synchronization, the sticky CUDA error is cleared and logged via
+ * `CUDF_LOG_ERROR` without masking the original exception.
+ *
+ * All host buffers accessed asynchronously on `stream` must be declared before calling
+ * `sync_on_throw`, because objects declared inside `work` are destroyed before the catch block
+ * drains `stream`.
+ *
+ * @tparam Work Invocable type executed inside the guarded region
+ * @param stream CUDA stream to synchronize if `work` throws
+ * @param work Callable performing asynchronous stream work
+ * @return The result of invoking `work()`, if non-void
+ */
+template <std::invocable Work>
+decltype(auto) sync_on_throw(cuda::stream_ref stream, Work&& work)
+{
+  try {
+    return std::forward<Work>(work)();
+  } catch (...) {
+    detail::drain_stream_on_unwind(stream);
+    throw;
+  }
+}
 
 }  // namespace cudf_spark_jni

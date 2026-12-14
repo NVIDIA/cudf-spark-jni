@@ -14,11 +14,12 @@
  * limitations under the License.
  */
 
-// Tests for `cudf_spark_jni::memcpy_batch_async` and `memcpy_async`:
-// batched D2D copies, sizes spanning the 128 KiB prefer-overlap threshold,
-// zero-count no-ops, invalid-entry filtering, raw cudaError_t error
-// propagation and failure-path draining on the default-stream fallback path,
-// and host-destination synchronization.
+// Tests for `cudf_spark_jni::memcpy_batch_async`, `memcpy_async`, and
+// `sync_on_throw`: batched D2D copies, sizes spanning the 128 KiB
+// prefer-overlap threshold, zero-count no-ops, invalid-entry filtering, raw
+// cudaError_t error propagation and failure-path draining on the
+// default-stream fallback path, host-destination synchronization, and
+// exception-only stream draining.
 
 #include "cuda_memcpy.hpp"
 
@@ -27,23 +28,94 @@
 #include <cudf/utilities/default_stream.hpp>
 #include <cudf/utilities/error.hpp>
 
+#include <rmm/cuda_stream.hpp>
 #include <rmm/device_buffer.hpp>
 
+#include <cuda/stream>
 #include <cuda_runtime_api.h>
 
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <numeric>
+#include <stdexcept>
+#include <thread>
 #include <vector>
 
 using cudf_spark_jni::memcpy_async;
 using cudf_spark_jni::memcpy_batch_async;
+using cudf_spark_jni::sync_on_throw;
 
 namespace {
 
 // Aligned 4 KiB blocks make it easy to confirm each copy landed in the right
 // destination slice.
 constexpr std::size_t kBlock = 4096;
+
+struct callback_gate {
+  std::mutex mu;
+  std::condition_variable cv;
+  bool release{false};
+  bool work_exited{false};
+  std::atomic<bool> timed_out{false};
+  std::atomic<bool> done{false};
+};
+
+struct watchdog_cleanup {
+  callback_gate& gate;
+  rmm::cuda_stream& stream;
+  std::thread watchdog;
+
+  ~watchdog_cleanup()
+  {
+    {
+      std::lock_guard<std::mutex> lock{gate.mu};
+      gate.work_exited = true;
+      gate.release     = true;
+    }
+    gate.cv.notify_all();
+    if (watchdog.joinable()) { watchdog.join(); }
+    try {
+      stream.synchronize();
+    } catch (...) {
+    }
+  }
+};
+
+void launch_gated_host_callback(cuda::stream_ref stream_ref, callback_gate& gate)
+{
+  ASSERT_EQ(cudaLaunchHostFunc(
+              stream_ref.get(),
+              [](void* arg) {
+                auto* gate_ptr = static_cast<callback_gate*>(arg);
+                {
+                  std::unique_lock<std::mutex> lock{gate_ptr->mu};
+                  gate_ptr->cv.wait(lock, [gate_ptr] { return gate_ptr->release; });
+                }
+                gate_ptr->done.store(true, std::memory_order_release);
+              },
+              &gate),
+            cudaSuccess);
+}
+
+std::thread start_gate_watchdog(callback_gate& gate)
+{
+  return std::thread{[&gate] {
+    std::unique_lock<std::mutex> lock{gate.mu};
+    gate.cv.wait_for(
+      lock, std::chrono::seconds(5), [&gate] { return gate.work_exited || gate.release; });
+    if (!gate.work_exited) {
+      gate.timed_out.store(true, std::memory_order_release);
+      gate.release = true;
+      lock.unlock();
+      gate.cv.notify_all();
+    }
+  }};
+}
 
 struct CudaMemcpyTests : public cudf::test::BaseFixture {};
 
@@ -403,4 +475,83 @@ TEST_F(CudaMemcpyTests, SingleBufferHostDestinationIsNotDeferred)
   }
   // The stream is idle; nothing may write into the freed destination after this point.
   EXPECT_EQ(cudaStreamQuery(stream.get()), cudaSuccess);
+}
+
+TEST_F(CudaMemcpyTests, SyncOnThrowDrainsOnException)
+{
+  rmm::cuda_stream stream;
+  auto const stream_ref = cuda::stream_ref{stream.value()};
+  std::atomic<bool> done{false};
+  ASSERT_EQ(cudaLaunchHostFunc(
+              stream_ref.get(),
+              [](void* arg) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                static_cast<std::atomic<bool>*>(arg)->store(true, std::memory_order_release);
+              },
+              &done),
+            cudaSuccess);
+
+  bool caught = false;
+  try {
+    sync_on_throw(stream_ref, [] { throw std::runtime_error("test unwind"); });
+  } catch (std::runtime_error const&) {
+    caught = true;
+    EXPECT_TRUE(done.load(std::memory_order_acquire));
+  }
+  EXPECT_TRUE(caught);
+  EXPECT_EQ(cudaStreamQuery(stream_ref.get()), cudaSuccess);
+  // Ensure `done` outlives the host callback even if a regression skips the drain.
+  stream.synchronize();
+}
+
+TEST_F(CudaMemcpyTests, SyncOnThrowIsNoOpOnNormalExit)
+{
+  rmm::cuda_stream stream;
+  auto const stream_ref = cuda::stream_ref{stream.value()};
+  callback_gate gate;
+  launch_gated_host_callback(stream_ref, gate);
+
+  // Break a deadlock if sync_on_throw erroneously synchronizes on normal exit,
+  // without letting a scheduling pause before the assertion expire the callback.
+  watchdog_cleanup cleanup{gate, stream, start_gate_watchdog(gate)};
+
+  bool ran = false;
+  sync_on_throw(stream_ref, [&] { ran = true; });
+  {
+    std::lock_guard<std::mutex> lock{gate.mu};
+    gate.work_exited = true;
+  }
+  gate.cv.notify_all();
+
+  EXPECT_TRUE(ran);
+  EXPECT_FALSE(gate.timed_out.load(std::memory_order_acquire));
+  EXPECT_FALSE(gate.done.load(std::memory_order_acquire));
+
+  {
+    std::lock_guard<std::mutex> lock{gate.mu};
+    gate.release = true;
+  }
+  gate.cv.notify_all();
+  cleanup.watchdog.join();
+  stream.synchronize();
+  EXPECT_TRUE(gate.done.load(std::memory_order_acquire));
+}
+
+TEST_F(CudaMemcpyTests, SyncOnThrowForwardsReturnValue)
+{
+  rmm::cuda_stream stream;
+  auto const stream_ref = cuda::stream_ref{stream.value()};
+
+  auto const value = sync_on_throw(stream_ref, [] { return 42; });
+  EXPECT_EQ(value, 42);
+
+  auto ptr = sync_on_throw(stream_ref, [] { return std::make_unique<int>(7); });
+  ASSERT_NE(ptr, nullptr);
+  EXPECT_EQ(*ptr, 7);
+
+  int target = 11;
+  int& ref   = sync_on_throw(stream_ref, [ptr = &target]() -> int& { return *ptr; });
+  EXPECT_EQ(&ref, &target);
+  ref = 99;
+  EXPECT_EQ(target, 99);
 }

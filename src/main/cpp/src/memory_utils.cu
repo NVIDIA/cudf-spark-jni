@@ -17,7 +17,6 @@
 #include "cuda_memcpy.hpp"
 #include "memory_utils.hpp"
 
-#include <cudf/logger.hpp>
 #include <cudf/utilities/error.hpp>
 #include <cudf/utilities/span.hpp>
 
@@ -29,6 +28,12 @@ namespace {
 
 // Each pack's size is rounded up to a multiple of this. Matches libcudf's BUFFER_PADDING_MULTIPLE.
 constexpr std::size_t padding_multiple = 8;
+
+struct batched_copies {
+  std::vector<void*> dsts;
+  std::vector<void const*> srcs;
+  std::vector<std::size_t> sizes;
+};
 
 // Add copies of `buffers` packed back to back into `destination`. Buffers adjacent in host memory
 // move as one copy, but runs never extend across destinations.
@@ -107,25 +112,12 @@ std::vector<std::unique_ptr<rmm::device_buffer>> copy_packed_async(
     first += plan.pack_counts[p];
   }
 
-  // Queue the copies in one call.
+  // Queue the copies in one call; drain on failure so the caller can safely free host buffers.
   if (!copies.dsts.empty()) {
-    try {
+    sync_on_throw(stream, [&] {
       CUDF_CUDA_TRY(memcpy_batch_async(
         copies.dsts.data(), copies.srcs.data(), copies.sizes.data(), copies.dsts.size(), stream));
-    } catch (...) {
-      // On error, block until any copies already queued finish, since the caller may then free
-      // their buffers.
-      if (auto const status = cudaStreamSynchronize(stream.get()); status != cudaSuccess) {
-        // Clear it, so a later unrelated check doesn't report it.
-        static_cast<void>(cudaGetLastError());
-        try {
-          CUDF_LOG_ERROR("Failed to wait for copies after a copy error: %s",
-                         cudaGetErrorString(status));
-        } catch (...) {
-        }
-      }
-      throw;
-    }
+    });
   }
   return packs;
 }

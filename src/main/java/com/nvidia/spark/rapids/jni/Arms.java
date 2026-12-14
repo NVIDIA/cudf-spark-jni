@@ -115,7 +115,11 @@ public class Arms {
             return failure;
         }
         if (primary != failure) {
-            primary.addSuppressed(failure);
+            try {
+                primary.addSuppressed(failure);
+            } catch (Throwable ignored) {
+                // Best-effort suppression must not abort remaining resource closes or stream drains on heap exhaustion.
+            }
         }
         return primary;
     }

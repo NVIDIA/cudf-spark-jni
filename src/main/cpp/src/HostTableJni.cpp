@@ -19,7 +19,6 @@
 #include "host_table_view.hpp"
 #include "jni_utils.hpp"
 
-#include <cudf/logger.hpp>
 #include <cudf/strings/strings_column_view.hpp>
 #include <cudf/types.hpp>
 #include <cudf/utilities/error.hpp>
@@ -40,9 +39,14 @@
 
 namespace {
 
-using cudf_spark_jni::batched_copies;
 using cudf_spark_jni::host_column_view;
 using cudf_spark_jni::host_table_view;
+
+struct batched_copies {
+  std::vector<void*> dsts;
+  std::vector<void const*> srcs;
+  std::vector<std::size_t> sizes;
+};
 
 // Padding sizes to 64-byte for compatibility with Arrow
 std::size_t pad_size(std::size_t size) { return rmm::align_up(size, 64); }
@@ -158,28 +162,16 @@ std::unique_ptr<host_table_view> to_host_table_async(cudf::table_view const& dev
   // allocation failure unwinds with zero D2H copies queued.
   auto host_table = std::make_unique<host_table_view>(cols);
   if (!copies.dsts.empty()) {
-    try {
-      // All CPU padding fills and bounds checks have completed above; submit all D2H copies in one
-      // batch. Java synchronizes before reading or freeing the host buffer.
+    auto const stream_ref = cuda::stream_ref{stream};
+    // All CPU padding fills and bounds checks have completed above; submit all D2H copies in one
+    // batch and drain on failure before unwinding returns to Java, which closes the host buffer.
+    cudf_spark_jni::sync_on_throw(stream_ref, [&] {
       CUDF_CUDA_TRY(cudf_spark_jni::memcpy_batch_async(copies.dsts.data(),
                                                        copies.srcs.data(),
                                                        copies.sizes.data(),
                                                        copies.dsts.size(),
-                                                       cuda::stream_ref{stream}));
-    } catch (...) {
-      // Drain any queued D2H copies before unwinding returns to Java, which closes the host buffer
-      // on failure.
-      if (auto const status = cudaStreamSynchronize(stream); status != cudaSuccess) {
-        static_cast<void>(cudaGetLastError());
-        try {
-          CUDF_LOG_ERROR("Failed to wait for copies after a copy error: %s",
-                         cudaGetErrorString(status));
-        } catch (...) {
-          // Best-effort logging during unwind; never mask the original copy error.
-        }
-      }
-      throw;
-    }
+                                                       stream_ref));
+    });
   }
   return host_table;
 }
