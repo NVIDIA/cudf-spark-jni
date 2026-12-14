@@ -52,6 +52,29 @@ import ai.rapids.cudf.NativeDepsLoader;
  *       not affect the receiver.</li>
  *   <li>{@link #closeFd} releases the fd even when it throws, so the caller does not retry it.</li>
  * </ul>
+ *
+ * <p><b>Security.</b> This class passes fds between processes. Which fds to trust is the
+ * caller's decision.
+ * <ul>
+ *   <li>Directory. Create the socket in a directory that only the receiver's user can write.
+ *       To connect, a sender needs search permission on every directory in the path and write
+ *       permission on the socket file ({@code unix(7)}). A new socket file has mode 0777 minus the
+ *       umask; the receiver sets its mode or group to let senders of other users connect.</li>
+ *   <li>{@link #listenFdReceiver} checks the path, removes a stale socket of this user and
+ *       binds. These steps are not atomic, and {@link #closeFdReceiver} also checks the socket
+ *       file before removing it. Only a process that can write the directory can race them, and
+ *       under the rule above that is a process of the receiver's own user.</li>
+ *   <li>Sender. {@link #sendFd} does not check which process listens at the path: whoever
+ *       listens there receives the fd. The sender takes the path from a source it trusts, for
+ *       example a reply on an authenticated channel, and the directory rule keeps other users
+ *       from listening at it.</li>
+ *   <li>Receiver. {@link #acceptFd} reports the sender's pid, uid and gid as the kernel recorded
+ *       them at connect ({@code SO_PEERCRED}). Comparing the uid or gid with an expected value
+ *       tells senders apart only when they run as a different user than other local processes.
+ *       The pid does not identify a sender, because pids are reused. To tie a received fd to one
+ *       request, the receiver can require a payload that only that request's sender knows, such
+ *       as a nonce it sent the sender over an authenticated channel.</li>
+ * </ul>
  */
 public final class IpcMemUtils {
   static {
@@ -123,7 +146,7 @@ public final class IpcMemUtils {
    * at {@code path} owned by this process's user is removed first, without checking whether a
    * process is still listening on it: the caller chooses a path no other live listener uses. Any
    * other file at {@code path} is left in place and the call fails. Permissions on the socket file
-   * are the caller's to set.
+   * are the caller's to set. See the Security section of the class documentation.
    *
    * @param path the socket path, shorter than {@code sun_path} (108 bytes on Linux)
    * @param backlog the {@code listen(2)} backlog: the number of connections that can wait between
@@ -149,7 +172,7 @@ public final class IpcMemUtils {
    * device and inode recorded when it was created, compared again just before it is removed. No
    * system call removes a file only if it is a given inode, so a file replaced between that
    * comparison and the removal is still removed. To rule this out, run at most one listener per
-   * path at a time.
+   * path at a time. See the Security section of the class documentation.
    *
    * @param receiver the listener to close
    * @throws java.io.IOException if the socket file cannot be checked or removed. The listening
@@ -165,7 +188,8 @@ public final class IpcMemUtils {
    * Accept one connection on {@code listenFd} and receive one message carrying a payload and
    * exactly one fd. The connection is closed before this returns. A connection that fails, for
    * example one closed without a message, throws and leaves {@code listenFd} listening, so a
-   * caller serving many senders logs the failure and calls this again.
+   * caller serving many senders logs the failure and calls this again. See the Security section
+   * of the class documentation.
    *
    * @param listenFd the {@link FdReceiver#fd} of a listener from {@link #listenFdReceiver}
    * @param timeoutMs the most this call waits in total, for a connection and then for its
@@ -182,7 +206,7 @@ public final class IpcMemUtils {
    * message. Does not close {@code fd}: the caller owns it whether or not this throws, and closes
    * it, for example with {@link #closeFd} in a {@code finally} block. Once this returns, the fd is
    * queued to the receiver, which gets its own copy when it calls {@link #acceptFd}, so closing
-   * {@code fd} does not affect the receiver.
+   * {@code fd} does not affect the receiver. See the Security section of the class documentation.
    *
    * @param path the path the receiver listens at
    * @param payload 1 to {@link #MAX_PAYLOAD} bytes
