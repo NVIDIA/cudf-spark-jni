@@ -32,18 +32,33 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_ZstdMemoryEstimator_est
     length >= 0 && length <= ZSTD_FRAMEHEADERSIZE_MAX && length <= env->GetArrayLength(bytes),
     "Invalid header length",
     0);
-  unsigned char header[ZSTD_FRAMEHEADERSIZE_MAX]{};
-  env->GetByteArrayRegion(bytes, 0, length, reinterpret_cast<jbyte*>(header));
-  if (env->ExceptionCheck()) { return 0; }
+    jbyte header[ZSTD_FRAMEHEADERSIZE_MAX]{};
+  env->GetByteArrayRegion(bytes, 0, length, header);
   ZSTD_frameHeader parsed{};
-  auto result = ZSTD_getFrameHeader(&parsed, header, length);
-  if (!ZSTD_isError(result) && result != 0) { return -static_cast<jlong>(result); }
-  if (!ZSTD_isError(result)) { result = ZSTD_estimateDStreamSize_fromFrame(header, length); }
-  if (ZSTD_isError(result)) {
-    env->ThrowNew(env->FindClass("java/io/IOException"), ZSTD_getErrorName(result));
-    return 0;
+  size_t const headerStatus = ZSTD_getFrameHeader(&parsed, header, length);
+  if (ZSTD_isError(headerStatus)) {
+    JNI_THROW_NEW(env, "java/io/IOException", ZSTD_getErrorName(headerStatus), 0);
   }
-  return static_cast<jlong>(result);
+  if (headerStatus != 0) {
+    // Incomplete header: zstd returns the prefix length it needs (zstd.h:1525-1529).
+    return -static_cast<jlong>(headerStatus);
+  }
+  if (parsed.frameType == ZSTD_skippableFrame) {
+    // A skippable frame allocates no decoder workspace; estimating it would report only
+    // the bare DCtx (~96 KB) and mislead persistent-memory accounting.
+    JNI_THROW_NEW(env, "java/io/IOException",
+                  "skippable frame: no streaming workspace to estimate", 0);
+  }
+
+  // Re-parse via _fromFrame instead of estimating from parsed.windowSize: single-segment
+  // frames set windowSize = frameContentSize (zstd_decompress.c:541) and bypass the
+  // window-log check inside getFrameHeader (zstd_decompress.c:517), so _fromFrame's own
+  // windowSize > (1 << ZSTD_WINDOWLOG_MAX) guard (zstd_decompress.c:2008) is still needed.
+  size_t const estimate = ZSTD_estimateDStreamSize_fromFrame(header, length);
+  if (ZSTD_isError(estimate)) {
+    JNI_THROW_NEW(env, "java/io/IOException", ZSTD_getErrorName(estimate), 0);
+  }
+  return static_cast<jlong>(estimate);
 }
 
 JNIEXPORT jint JNICALL Java_com_nvidia_spark_rapids_jni_ZstdMemoryEstimator_versionNumber(JNIEnv*,
