@@ -77,6 +77,9 @@ ConfigureTest(CAST_DECIMAL_TO_STRING
 ConfigureTest(EXCEPTION_WITH_ROW_INDEX
     exception_with_row_index.cpp)
 
+ConfigureTest(JNI_ERROR
+    jni_error.cpp)
+
 ConfigureTest(FORMAT_FLOAT
     format_float.cpp)
 
