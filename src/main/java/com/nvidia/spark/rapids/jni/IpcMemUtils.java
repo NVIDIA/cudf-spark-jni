@@ -150,7 +150,8 @@ public final class IpcMemUtils {
    * other file at {@code path} is left in place and the call fails. Permissions on the socket file
    * are the caller's to set. See the Security section of the class documentation.
    *
-   * @param path the socket path, shorter than {@code sun_path} (108 bytes on Linux)
+   * @param path the socket path: not empty, without NUL, and shorter than {@code sun_path} (108
+   *     bytes on Linux)
    * @param backlog the {@code listen(2)} backlog, at least 1: the number of connections that can
    *     wait between a sender's {@code connect} and {@link #acceptFd} taking them. When the queue
    *     is full, {@link #sendFd} blocks in {@code connect} until a connection is accepted. The
@@ -212,7 +213,8 @@ public final class IpcMemUtils {
    * queued to the receiver, which gets its own copy when it calls {@link #acceptFd}, so closing
    * {@code fd} does not affect the receiver. See the Security section of the class documentation.
    *
-   * @param path the path the receiver listens at
+   * @param path the path the receiver listens at, with the same limits as in
+   *     {@link #listenFdReceiver}
    * @param payload 1 to {@link #MAX_PAYLOAD} bytes
    * @param fd the fd to send. It stays open.
    * @throws java.io.IOException if the connect or send fails
