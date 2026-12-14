@@ -378,6 +378,22 @@ int receive_one_fd(JNIEnv* env,
   return fd;
 }
 
+/**
+ * Whether cudaMemPoolGetAttribute writes {@code attr} as a 64-bit value. The other attributes are
+ * written as an int, which would fill only half of the cuuint64_t result.
+ */
+bool is_64_bit_pool_attr(jint attr)
+{
+  switch (attr) {
+    case cudaMemPoolAttrReleaseThreshold:
+    case cudaMemPoolAttrReservedMemCurrent:
+    case cudaMemPoolAttrReservedMemHigh:
+    case cudaMemPoolAttrUsedMemCurrent:
+    case cudaMemPoolAttrUsedMemHigh: return true;
+    default: return false;
+  }
+}
+
 }  // namespace
 
 extern "C" {
@@ -635,6 +651,11 @@ Java_com_nvidia_spark_rapids_jni_IpcMemUtils_currentCudaContextForTest(JNIEnv* e
 JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_getMemPoolAttribute(
   JNIEnv* env, jclass, jlong j_pool, jint j_attr)
 {
+  JNI_ARG_CHECK(env, j_pool != 0, "memPoolHandle is 0", 0);
+  if (!is_64_bit_pool_attr(j_attr)) {
+    auto const msg = std::format("not a 64-bit mem pool attribute: {}", j_attr);
+    JNI_THROW_NEW(env, cudf::jni::ILLEGAL_ARG_EXCEPTION_CLASS, msg.c_str(), 0);
+  }
   JNI_TRY
   {
     cudf::jni::auto_set_device(env);

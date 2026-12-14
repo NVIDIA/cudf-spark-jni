@@ -423,6 +423,23 @@ public class IpcMemUtilsTest {
   }
 
   @Test
+  void memPoolAttributeRejectsANullPoolAndAttributesThatAreNot64Bit() {
+    long size = 64L << 20;
+    try (RmmCudaAsyncMemoryResource mr = new RmmCudaAsyncMemoryResource(size, size,
+        RmmCudaAsyncMemoryResource.HandleType.NONE)) {
+      long pool = mr.getPoolHandle();
+      assertThrows(IllegalArgumentException.class,
+          () -> IpcMemUtils.getMemPoolAttribute(0L, IpcMemUtils.MEM_POOL_ATTR_USED_MEM_HIGH));
+      // cudaMemPoolReuseFollowEventDependencies, cudaMemPoolReuseAllowInternalDependencies and
+      // cudaMemPoolAttrLocationId are int attributes.
+      for (int attr : new int[] {1, 3, 11}) {
+        assertThrows(IllegalArgumentException.class,
+            () -> IpcMemUtils.getMemPoolAttribute(pool, attr));
+      }
+    }
+  }
+
+  @Test
   void memPoolAttributes() {
     long size = 64L << 20;
     try (RmmCudaAsyncMemoryResource mr = new RmmCudaAsyncMemoryResource(size, size,
