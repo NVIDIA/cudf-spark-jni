@@ -23,7 +23,7 @@
 
 #include <cuda_runtime_api.h>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 
@@ -130,4 +130,4 @@ std::vector<std::unique_ptr<rmm::device_buffer>> copy_packed_async(
   return packs;
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

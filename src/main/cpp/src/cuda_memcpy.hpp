@@ -22,7 +22,7 @@
 #include <cstddef>
 #include <vector>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 /**
  * @brief Parallel pointer and size arrays for a `memcpy_batch_async` call.
@@ -97,4 +97,4 @@ struct batched_copies {
                                        size_t count,
                                        cuda::stream_ref stream);
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

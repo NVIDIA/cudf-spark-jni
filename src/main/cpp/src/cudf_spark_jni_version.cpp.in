@@ -14,10 +14,10 @@
  * limitations under the License.
  */
 
-#include "spark_rapids_jni_version.h"
+#include "cudf_spark_jni_version.h"
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
-char const Version[] = "@CMAKE_PROJECT_VERSION@ @SPARK_RAPIDS_JNI_COMMIT_DETAILS@";
+char const Version[] = "@CMAKE_PROJECT_VERSION@ @CUDF_SPARK_JNI_COMMIT_DETAILS@";
 
 }

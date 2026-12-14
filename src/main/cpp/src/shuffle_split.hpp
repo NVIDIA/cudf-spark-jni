@@ -23,7 +23,7 @@
 
 #include <vector>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 // TODO: this is duplicated from cudf because the cudf function is not marked as constexpr, so it
 // cannot be called on the gpu. there is an issue filed against cudf to make
@@ -62,7 +62,7 @@ struct shuffle_split_col_data {
 
   __host__ __device__ constexpr cudf::size_type num_children() const
   {
-    return spark_rapids_jni::is_fixed_point(cudf::data_type{type}) ? 0 : param.num_children;
+    return cudf_spark_jni::is_fixed_point(cudf::data_type{type}) ? 0 : param.num_children;
   }
   cudf::size_type scale() const
   {
@@ -192,4 +192,4 @@ shuffle_assemble_result shuffle_assemble(shuffle_split_metadata const& metadata,
                                          cuda::stream_ref stream,
                                          rmm::device_async_resource_ref mr);
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

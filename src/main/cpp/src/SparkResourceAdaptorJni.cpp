@@ -361,7 +361,7 @@ static auto make_logger(std::string const& filename)
 class thread_priority {
  public:
   thread_priority(long const tsk_id, long const t_id)
-    : task_priority(spark_rapids_jni::get_task_priority(tsk_id)), thread_id(t_id)
+    : task_priority(cudf_spark_jni::get_task_priority(tsk_id)), thread_id(t_id)
   {
   }
 

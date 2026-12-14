@@ -145,7 +145,7 @@ cudf::test::strings_column_wrapper get_test_data(test_types t)
 TEST_F(ParseURIProtocolTests, Simple)
 {
   auto const col    = get_test_data(test_types::SIMPLE);
-  auto const result = spark_rapids_jni::parse_uri_to_protocol(cudf::strings_column_view{col});
+  auto const result = cudf_spark_jni::parse_uri_to_protocol(cudf::strings_column_view{col});
 
   cudf::test::strings_column_wrapper const expected(
     {"https", "http", "file", "smb", "http", "file", "", "", ""}, {1, 1, 1, 1, 1, 1, 0, 0, 0});
@@ -156,7 +156,7 @@ TEST_F(ParseURIProtocolTests, Simple)
 TEST_F(ParseURIProtocolTests, SparkEdges)
 {
   auto const col    = get_test_data(test_types::SPARK_EDGES);
-  auto const result = spark_rapids_jni::parse_uri_to_protocol(cudf::strings_column_view{col});
+  auto const result = cudf_spark_jni::parse_uri_to_protocol(cudf::strings_column_view{col});
 
   cudf::test::strings_column_wrapper const expected(
     {"https",
@@ -205,7 +205,7 @@ TEST_F(ParseURIProtocolTests, SparkEdges)
 TEST_F(ParseURIProtocolTests, IP6)
 {
   auto const col    = get_test_data(test_types::IPv6);
-  auto const result = spark_rapids_jni::parse_uri_to_protocol(cudf::strings_column_view{col});
+  auto const result = cudf_spark_jni::parse_uri_to_protocol(cudf::strings_column_view{col});
 
   cudf::test::strings_column_wrapper const expected(
     {"https", "https", "https", "https", "http", "https", "https", "https", "", ""},
@@ -217,7 +217,7 @@ TEST_F(ParseURIProtocolTests, IP6)
 TEST_F(ParseURIProtocolTests, IP4)
 {
   auto const col    = get_test_data(test_types::IPv4);
-  auto const result = spark_rapids_jni::parse_uri_to_protocol(cudf::strings_column_view{col});
+  auto const result = cudf_spark_jni::parse_uri_to_protocol(cudf::strings_column_view{col});
 
   cudf::test::strings_column_wrapper const expected(
     {"https", "https", "https", "https", "https", "https"});
@@ -228,7 +228,7 @@ TEST_F(ParseURIProtocolTests, IP4)
 TEST_F(ParseURIProtocolTests, UTF8)
 {
   auto const col    = get_test_data(test_types::UTF8);
-  auto const result = spark_rapids_jni::parse_uri_to_protocol(cudf::strings_column_view{col});
+  auto const result = cudf_spark_jni::parse_uri_to_protocol(cudf::strings_column_view{col});
 
   cudf::test::strings_column_wrapper const expected({"https", "http", "http", ""}, {1, 1, 1, 0});
 
@@ -238,7 +238,7 @@ TEST_F(ParseURIProtocolTests, UTF8)
 TEST_F(ParseURIHostTests, Simple)
 {
   auto const col    = get_test_data(test_types::SIMPLE);
-  auto const result = spark_rapids_jni::parse_uri_to_host(cudf::strings_column_view{col});
+  auto const result = cudf_spark_jni::parse_uri_to_host(cudf::strings_column_view{col});
 
   cudf::test::strings_column_wrapper const expected(
     {"www.nvidia.com", "www.nvidia.com", "path", "network", "", "", "", "", ""},
@@ -250,7 +250,7 @@ TEST_F(ParseURIHostTests, Simple)
 TEST_F(ParseURIHostTests, SparkEdges)
 {
   auto const col    = get_test_data(test_types::SPARK_EDGES);
-  auto const result = spark_rapids_jni::parse_uri_to_host(cudf::strings_column_view{col});
+  auto const result = cudf_spark_jni::parse_uri_to_host(cudf::strings_column_view{col});
 
   cudf::test::strings_column_wrapper const expected(
     {"nvidia.com",
@@ -299,7 +299,7 @@ TEST_F(ParseURIHostTests, SparkEdges)
 TEST_F(ParseURIHostTests, IP6)
 {
   auto const col    = get_test_data(test_types::IPv6);
-  auto const result = spark_rapids_jni::parse_uri_to_host(cudf::strings_column_view{col});
+  auto const result = cudf_spark_jni::parse_uri_to_host(cudf::strings_column_view{col});
 
   cudf::test::strings_column_wrapper const expected({"[fe80::]",
                                                      "[2001:0db8:85a3:0000:0000:8a2e:0370:7334]",
@@ -319,7 +319,7 @@ TEST_F(ParseURIHostTests, IP6)
 TEST_F(ParseURIHostTests, IP4)
 {
   auto const col    = get_test_data(test_types::IPv4);
-  auto const result = spark_rapids_jni::parse_uri_to_host(cudf::strings_column_view{col});
+  auto const result = cudf_spark_jni::parse_uri_to_host(cudf::strings_column_view{col});
 
   cudf::test::strings_column_wrapper const expected(
     {"192.168.1.100", "192.168.1.100", "", "", "", ""}, {1, 1, 0, 0, 0, 0});
@@ -330,7 +330,7 @@ TEST_F(ParseURIHostTests, IP4)
 TEST_F(ParseURIHostTests, UTF8)
 {
   auto const col    = get_test_data(test_types::UTF8);
-  auto const result = spark_rapids_jni::parse_uri_to_host(cudf::strings_column_view{col});
+  auto const result = cudf_spark_jni::parse_uri_to_host(cudf::strings_column_view{col});
 
   cudf::test::strings_column_wrapper const expected({"nvidia.com", "", "", ""}, {1, 0, 0, 0});
 
@@ -340,7 +340,7 @@ TEST_F(ParseURIHostTests, UTF8)
 TEST_F(ParseURIQueryTests, Simple)
 {
   auto const col    = get_test_data(test_types::SIMPLE);
-  auto const result = spark_rapids_jni::parse_uri_to_query(cudf::strings_column_view{col});
+  auto const result = cudf_spark_jni::parse_uri_to_query(cudf::strings_column_view{col});
 
   cudf::test::strings_column_wrapper const expected({"param1=2", "", "", "", "", "", "", "", ""},
                                                     {1, 0, 0, 0, 0, 0, 0, 0, 0});
@@ -351,7 +351,7 @@ TEST_F(ParseURIQueryTests, Simple)
 TEST_F(ParseURIQueryTests, SparkEdges)
 {
   auto const col    = get_test_data(test_types::SPARK_EDGES);
-  auto const result = spark_rapids_jni::parse_uri_to_query(cudf::strings_column_view{col});
+  auto const result = cudf_spark_jni::parse_uri_to_query(cudf::strings_column_view{col});
 
   cudf::test::strings_column_wrapper const expected(
     {"",  "",   "", "",         "", "", "", "", "", "", "", "", "", "", "",
@@ -367,7 +367,7 @@ TEST_F(ParseURIQueryTests, Queries)
   auto const col = get_test_data(test_types::QUERY);
 
   {
-    auto const result = spark_rapids_jni::parse_uri_to_query(cudf::strings_column_view{col});
+    auto const result = cudf_spark_jni::parse_uri_to_query(cudf::strings_column_view{col});
 
     cudf::test::strings_column_wrapper const expected({"param0=1&param2=3&param4=5",
                                                        "",
@@ -383,7 +383,7 @@ TEST_F(ParseURIQueryTests, Queries)
   }
   {
     auto const result =
-      spark_rapids_jni::parse_uri_to_query(cudf::strings_column_view{col}, std::string("param0"));
+      cudf_spark_jni::parse_uri_to_query(cudf::strings_column_view{col}, std::string("param0"));
     cudf::test::strings_column_wrapper const expected({"1", "", "true", "3", "", "5", "true", ""},
                                                       {1, 0, 1, 1, 0, 1, 1, 0});
 
@@ -391,7 +391,7 @@ TEST_F(ParseURIQueryTests, Queries)
   }
   {
     auto const result =
-      spark_rapids_jni::parse_uri_to_query(cudf::strings_column_view{col}, std::string("C"));
+      cudf_spark_jni::parse_uri_to_query(cudf::strings_column_view{col}, std::string("C"));
     cudf::test::strings_column_wrapper const expected({"", "", "", "", "", "", "", "C"},
                                                       {0, 0, 0, 0, 0, 0, 0, 1});
 
@@ -403,8 +403,8 @@ TEST_F(ParseURIQueryTests, Queries)
     cudf::test::strings_column_wrapper const expected({"1", "", "b", "param", "", "1", "5", "C"},
                                                       {1, 0, 1, 1, 0, 1, 1, 1});
 
-    auto const result = spark_rapids_jni::parse_uri_to_query(cudf::strings_column_view{col},
-                                                             cudf::strings_column_view{query});
+    auto const result = cudf_spark_jni::parse_uri_to_query(cudf::strings_column_view{col},
+                                                           cudf::strings_column_view{query});
 
     CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(expected, result->view());
   }
@@ -413,7 +413,7 @@ TEST_F(ParseURIQueryTests, Queries)
 TEST_F(ParseURIPathTests, Simple)
 {
   auto const col    = get_test_data(test_types::SIMPLE);
-  auto const result = spark_rapids_jni::parse_uri_to_path(cudf::strings_column_view{col});
+  auto const result = cudf_spark_jni::parse_uri_to_path(cudf::strings_column_view{col});
 
   cudf::test::strings_column_wrapper const expected({"/s/uri",
                                                      "",
@@ -433,7 +433,7 @@ TEST_F(ParseURIPathTests, Simple)
 TEST_F(ParseURIPathTests, SparkEdges)
 {
   auto const col    = get_test_data(test_types::SPARK_EDGES);
-  auto const result = spark_rapids_jni::parse_uri_to_path(cudf::strings_column_view{col});
+  auto const result = cudf_spark_jni::parse_uri_to_path(cudf::strings_column_view{col});
 
   cudf::test::strings_column_wrapper const expected(
     {"/https&",
@@ -484,7 +484,7 @@ TEST_F(ParseURIPathTests, SparkEdges)
 TEST_F(ParseURIPathTests, IP6)
 {
   auto const col    = get_test_data(test_types::IPv6);
-  auto const result = spark_rapids_jni::parse_uri_to_path(cudf::strings_column_view{col});
+  auto const result = cudf_spark_jni::parse_uri_to_path(cudf::strings_column_view{col});
 
   cudf::test::strings_column_wrapper const expected(
     {"", "", "", "", "", "", "", "/path/to/file", "", ""}, {1, 1, 1, 1, 1, 1, 1, 1, 0, 0});
@@ -496,7 +496,7 @@ TEST_F(ParseURIPathTests, IP6)
 TEST_F(ParseURIPathTests, IP4)
 {
   auto const col    = get_test_data(test_types::IPv4);
-  auto const result = spark_rapids_jni::parse_uri_to_path(cudf::strings_column_view{col});
+  auto const result = cudf_spark_jni::parse_uri_to_path(cudf::strings_column_view{col});
 
   cudf::test::strings_column_wrapper const expected({"/", "/", "/", "/", "/", "/path/to/file"});
 
@@ -507,7 +507,7 @@ TEST_F(ParseURIPathTests, IP4)
 TEST_F(ParseURIPathTests, UTF8)
 {
   auto const col    = get_test_data(test_types::UTF8);
-  auto const result = spark_rapids_jni::parse_uri_to_path(cudf::strings_column_view{col});
+  auto const result = cudf_spark_jni::parse_uri_to_path(cudf::strings_column_view{col});
 
   cudf::test::strings_column_wrapper const expected({"/%4EV%49%44%49%41", "", "/123", ""},
                                                     {1, 1, 1, 0});
@@ -527,13 +527,13 @@ TEST_F(ParseURIAnsiTests, BasicAnsiMode)
 
   // ANSI mode with valid URLs should work normally
   auto const result_valid =
-    spark_rapids_jni::parse_uri_to_protocol(cudf::strings_column_view{valid_col}, true);
+    cudf_spark_jni::parse_uri_to_protocol(cudf::strings_column_view{valid_col}, true);
   cudf::test::strings_column_wrapper const expected_valid({"https", "ftp"});
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(expected_valid, result_valid->view());
 
   // Non-ANSI mode should also work
   auto const result_non_ansi =
-    spark_rapids_jni::parse_uri_to_protocol(cudf::strings_column_view{valid_col}, false);
+    cudf_spark_jni::parse_uri_to_protocol(cudf::strings_column_view{valid_col}, false);
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(expected_valid, result_non_ansi->view());
 
   // Test invalid URLs
@@ -541,13 +541,12 @@ TEST_F(ParseURIAnsiTests, BasicAnsiMode)
     {"https://www.nvidia.com/path", "://completely-malformed"});
 
   // ANSI mode with invalid URLs should throw exception
-  EXPECT_THROW(
-    spark_rapids_jni::parse_uri_to_protocol(cudf::strings_column_view{invalid_col}, true),
-    spark_rapids_jni::exception_with_row_index);
+  EXPECT_THROW(cudf_spark_jni::parse_uri_to_protocol(cudf::strings_column_view{invalid_col}, true),
+               cudf_spark_jni::exception_with_row_index);
 
   // Non-ANSI mode should work without exception
   auto const result_invalid_non_ansi =
-    spark_rapids_jni::parse_uri_to_protocol(cudf::strings_column_view{invalid_col}, false);
+    cudf_spark_jni::parse_uri_to_protocol(cudf::strings_column_view{invalid_col}, false);
   cudf::test::strings_column_wrapper const expected_invalid({"https", ""}, {1, 0});
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(expected_invalid, result_invalid_non_ansi->view());
 }
@@ -563,29 +562,29 @@ TEST_F(ParseURIAnsiTests, MissingQueryParameterAnsiMode)
   // Non-ANSI mode should return NULLs for missing parameters
   {
     auto results =
-      spark_rapids_jni::parse_uri_to_query(cudf::strings_column_view(input), std::string("amount"));
+      cudf_spark_jni::parse_uri_to_query(cudf::strings_column_view(input), std::string("amount"));
     cudf::test::strings_column_wrapper expected({"100", "", ""}, {1, 0, 0});
     CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(expected, *results);
   }
 
   // ANSI mode should ALSO return NULLs for missing parameters, not throw exceptions
   {
-    auto results = spark_rapids_jni::parse_uri_to_query(
+    auto results = cudf_spark_jni::parse_uri_to_query(
       cudf::strings_column_view(input), std::string("amount"), true);
     cudf::test::strings_column_wrapper expected({"100", "", ""}, {1, 0, 0});
     CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(expected, *results);
   }
 
   {
-    auto results = spark_rapids_jni::parse_uri_to_query(cudf::strings_column_view(input),
-                                                        std::string("nonexistent"));
+    auto results = cudf_spark_jni::parse_uri_to_query(cudf::strings_column_view(input),
+                                                      std::string("nonexistent"));
     cudf::test::strings_column_wrapper expected({"", "", ""}, {0, 0, 0});
     CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(expected, *results);
   }
 
   // ANSI mode should still throw exception for invalid URLs
   cudf::test::strings_column_wrapper invalid_input{"://completely-malformed"};
-  EXPECT_THROW(spark_rapids_jni::parse_uri_to_query(
+  EXPECT_THROW(cudf_spark_jni::parse_uri_to_query(
                  cudf::strings_column_view(invalid_input), std::string("param"), true),
-               spark_rapids_jni::exception_with_row_index);
+               cudf_spark_jni::exception_with_row_index);
 }

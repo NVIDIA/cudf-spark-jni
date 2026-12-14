@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-// Tests for `spark_rapids_jni::memcpy_batch_async` and `memcpy_async`:
+// Tests for `cudf_spark_jni::memcpy_batch_async` and `memcpy_async`:
 // batched D2D copies, sizes spanning the 128 KiB prefer-overlap threshold,
 // zero-count no-ops, invalid-entry filtering, raw cudaError_t error
 // propagation and failure-path draining on the default-stream fallback path,
@@ -36,8 +36,8 @@
 #include <numeric>
 #include <vector>
 
-using spark_rapids_jni::memcpy_async;
-using spark_rapids_jni::memcpy_batch_async;
+using cudf_spark_jni::memcpy_async;
+using cudf_spark_jni::memcpy_batch_async;
 
 namespace {
 

@@ -50,7 +50,7 @@ std::unique_ptr<cudf::column> sha_impl(HashFunction hash_function,
 }
 }  // namespace
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 std::unique_ptr<cudf::column> sha224_nulls_preserved(cudf::column_view const& input,
                                                      cuda::stream_ref stream,
@@ -79,4 +79,4 @@ std::unique_ptr<cudf::column> sha512_nulls_preserved(cudf::column_view const& in
 {
   return sha_impl(cudf::hashing::sha512, input, stream, mr);
 }
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

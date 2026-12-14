@@ -40,9 +40,9 @@
 
 namespace {
 
-using spark_rapids_jni::batched_copies;
-using spark_rapids_jni::host_column_view;
-using spark_rapids_jni::host_table_view;
+using cudf_spark_jni::batched_copies;
+using cudf_spark_jni::host_column_view;
+using cudf_spark_jni::host_table_view;
 
 // Padding sizes to 64-byte for compatibility with Arrow
 std::size_t pad_size(std::size_t size) { return rmm::align_up(size, 64); }
@@ -164,11 +164,11 @@ std::unique_ptr<host_table_view> to_host_table_async(cudf::table_view const& dev
     try {
       // All CPU padding fills and bounds checks have completed above; submit all D2H copies in one
       // batch. Java synchronizes before reading or freeing the host buffer.
-      CUDF_CUDA_TRY(spark_rapids_jni::memcpy_batch_async(copies.dsts.data(),
-                                                         copies.srcs.data(),
-                                                         copies.sizes.data(),
-                                                         copies.dsts.size(),
-                                                         cuda::stream_ref{stream}));
+      CUDF_CUDA_TRY(cudf_spark_jni::memcpy_batch_async(copies.dsts.data(),
+                                                       copies.srcs.data(),
+                                                       copies.sizes.data(),
+                                                       copies.dsts.size(),
+                                                       cuda::stream_ref{stream}));
     } catch (...) {
       // Drain any queued D2H copies before unwinding returns to Java, which closes the host buffer
       // on failure.
@@ -264,7 +264,7 @@ JNIEXPORT jlongArray JNICALL Java_com_nvidia_spark_rapids_jni_HostTable_toDevice
   JNI_TRY
   {
     cudf::jni::auto_set_device(env);
-    auto host_table       = std::bit_cast<spark_rapids_jni::host_table_view const*>(table_handle);
+    auto host_table       = std::bit_cast<cudf_spark_jni::host_table_view const*>(table_handle);
     auto column_view_ptrs = to_device_column_views(*host_table, host_to_dev_offset);
     cudf::jni::native_jlongArray handles(env, static_cast<int>(column_view_ptrs.size()));
     std::transform(
