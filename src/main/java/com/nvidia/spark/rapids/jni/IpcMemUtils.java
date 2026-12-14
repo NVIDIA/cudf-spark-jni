@@ -39,8 +39,9 @@ import ai.rapids.cudf.NativeDepsLoader;
  * owns it and closes it exactly once. After an fd is closed, the process can reuse its number for
  * any file it opens next, so closing the same number again can close an unrelated file.
  * <ul>
- *   <li>{@link #listenFdReceiver} returns a listening socket and creates a socket file at the
- *       path. The caller owns both and releases them with {@link #closeFdReceiver}.</li>
+ *   <li>{@link #listenFdReceiver} returns an {@link FdReceiver}: a listening socket and the socket
+ *       file it created at the path. The caller owns both and releases them with
+ *       {@link #closeFdReceiver}.</li>
  *   <li>{@link #acceptFd} returns a {@link ReceivedFd} whose fd the caller owns. The caller
  *       either closes it with {@link #closeFd} or passes it to a call that takes ownership, such
  *       as {@code Cuda.memPoolImportFromPosixFd}, which closes it. When {@link #acceptFd}
@@ -96,6 +97,28 @@ public final class IpcMemUtils {
   }
 
   /**
+   * A listening socket from {@link #listenFdReceiver} and the socket file it created. Pass
+   * {@link #fd} to {@link #acceptFd}, and release both with {@link #closeFdReceiver}.
+   */
+  public static final class FdReceiver {
+    /** The listening socket's fd. */
+    public final int fd;
+    /** The path of the socket file. */
+    public final String path;
+    // The device and inode of the socket file this listener created, so closeFdReceiver
+    // removes only that file.
+    final long dev;
+    final long ino;
+
+    FdReceiver(int fd, String path, long dev, long ino) {
+      this.fd = fd;
+      this.path = path;
+      this.dev = dev;
+      this.ino = ino;
+    }
+  }
+
+  /**
    * Create an {@code AF_UNIX} {@code SOCK_SEQPACKET} socket listening at {@code path}. A socket
    * at {@code path} owned by this process's user is removed first, without checking whether a
    * process is still listening on it: the caller chooses a path no other live listener uses. Any
@@ -107,17 +130,36 @@ public final class IpcMemUtils {
    *     a sender's {@code connect} and {@link #acceptFd} taking them. When the queue is full,
    *     {@link #sendFd} blocks in {@code connect} until a connection is accepted. The kernel caps
    *     it at {@code net.core.somaxconn}.
-   * @return the listening socket's fd, for {@link #acceptFd} and {@link #closeFdReceiver}
+   * @return the listening socket and the socket file it created, for {@link #acceptFd} and
+   *     {@link #closeFdReceiver}
    * @throws java.io.IOException if a file other than this user's socket is at {@code path}, or
    *     the socket cannot be created, bound or put in listening state
    */
-  public static native int listenFdReceiver(String path, int backlog);
+  public static FdReceiver listenFdReceiver(String path, int backlog) {
+    long[] r = listenFdReceiver0(path, backlog);
+    return new FdReceiver((int) r[0], path, r[1], r[2]);
+  }
+
+  private static native long[] listenFdReceiver0(String path, int backlog);
 
   /**
-   * Close a socket from {@link #listenFdReceiver} and remove {@code path} if it is a socket owned
-   * by this process's user.
+   * Remove the socket file of {@code receiver} if the file at {@code receiver.path} is still the
+   * one {@link #listenFdReceiver} created, then close the listening socket. A socket another
+   * listener created at the same path since then is left in place. The file is identified by the
+   * device and inode recorded when it was created, compared again just before it is removed. No
+   * system call removes a file only if it is a given inode, so a file replaced between that
+   * comparison and the removal is still removed. To rule this out, run at most one listener per
+   * path at a time.
+   *
+   * @param receiver the listener to close
+   * @throws java.io.IOException if the socket file cannot be checked or removed. The listening
+   *     socket is closed regardless.
    */
-  public static native void closeFdReceiver(int listenFd, String path);
+  public static void closeFdReceiver(FdReceiver receiver) {
+    closeFdReceiver0(receiver.fd, receiver.path, receiver.dev, receiver.ino);
+  }
+
+  private static native void closeFdReceiver0(int listenFd, String path, long dev, long ino);
 
   /**
    * Accept one connection on {@code listenFd} and receive one message carrying a payload and
@@ -125,7 +167,7 @@ public final class IpcMemUtils {
    * example one closed without a message, throws and leaves {@code listenFd} listening, so a
    * caller serving many senders logs the failure and calls this again.
    *
-   * @param listenFd the fd returned by {@link #listenFdReceiver}
+   * @param listenFd the {@link FdReceiver#fd} of a listener from {@link #listenFdReceiver}
    * @param timeoutMs the most to wait for a connection, and then for its message. Negative
    *     waits without a limit.
    * @return the fd, the payload and the sender's credentials

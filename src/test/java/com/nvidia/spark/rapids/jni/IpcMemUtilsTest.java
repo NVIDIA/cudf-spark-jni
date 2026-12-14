@@ -75,12 +75,12 @@ public class IpcMemUtilsTest {
   @Test
   void sentFdArrivesWithItsPayloadAndTheSendersCredentials() throws Exception {
     String path = dir.resolve("recv.sock").toString();
-    int listener = IpcMemUtils.listenFdReceiver(path, 16);
+    IpcMemUtils.FdReceiver listener = IpcMemUtils.listenFdReceiver(path, 16);
     try {
 
       // Any open fd will do as the fd to send: another listening socket.
       String otherPath = dir.resolve("other.sock").toString();
-      int toSend = IpcMemUtils.listenFdReceiver(otherPath, 1);
+      int toSend = IpcMemUtils.listenFdReceiver(otherPath, 1).fd;
       String toSendTarget = target(toSend);
       byte[] payload = "app-1/exec-7/nonce".getBytes(StandardCharsets.UTF_8);
 
@@ -89,7 +89,7 @@ public class IpcMemUtilsTest {
       IpcMemUtils.closeFd(toSend);
 
       // The receiver gets its own copy, so closing the sender's fd does not affect it.
-      IpcMemUtils.ReceivedFd got = IpcMemUtils.acceptFd(listener, 10_000);
+      IpcMemUtils.ReceivedFd got = IpcMemUtils.acceptFd(listener.fd, 10_000);
       assertEquals(toSendTarget, target(got.fd));
       assertArrayEquals(payload, got.payload);
       int[] ids = uidGid();
@@ -99,7 +99,7 @@ public class IpcMemUtilsTest {
       assertEquals(ids[1], got.gid);
       IpcMemUtils.closeFd(got.fd);
     } finally {
-      IpcMemUtils.closeFdReceiver(listener, path);
+      IpcMemUtils.closeFdReceiver(listener);
     }
     assertFalse(Files.exists(Paths.get(path)), "closeFdReceiver removes the socket");
   }
@@ -107,22 +107,22 @@ public class IpcMemUtilsTest {
   @Test
   void oneListenerAcceptsSeveralSenders() throws Exception {
     String path = dir.resolve("recv.sock").toString();
-    int listener = IpcMemUtils.listenFdReceiver(path, 16);
+    IpcMemUtils.FdReceiver listener = IpcMemUtils.listenFdReceiver(path, 16);
     try {
       for (int i = 0; i < 3; i++) {
         String otherPath = dir.resolve("other" + i + ".sock").toString();
-        int toSend = IpcMemUtils.listenFdReceiver(otherPath, 1);
+        int toSend = IpcMemUtils.listenFdReceiver(otherPath, 1).fd;
         try {
           IpcMemUtils.sendFd(path, new byte[] {(byte) i}, toSend);
         } finally {
           IpcMemUtils.closeFd(toSend);
         }
-        IpcMemUtils.ReceivedFd got = IpcMemUtils.acceptFd(listener, 10_000);
+        IpcMemUtils.ReceivedFd got = IpcMemUtils.acceptFd(listener.fd, 10_000);
         assertArrayEquals(new byte[] {(byte) i}, got.payload);
         IpcMemUtils.closeFd(got.fd);
       }
     } finally {
-      IpcMemUtils.closeFdReceiver(listener, path);
+      IpcMemUtils.closeFdReceiver(listener);
     }
   }
 
@@ -132,21 +132,21 @@ public class IpcMemUtilsTest {
    */
   private void rejectedMessageLeavesNoReceivedFdOpen(int numFds) throws Exception {
     String path = dir.resolve("recv.sock").toString();
-    int listener = IpcMemUtils.listenFdReceiver(path, 1);
+    IpcMemUtils.FdReceiver listener = IpcMemUtils.listenFdReceiver(path, 1);
     try {
       int[] fds = new int[numFds];
       for (int i = 0; i < numFds; i++) {
-        fds[i] = IpcMemUtils.listenFdReceiver(dir.resolve("other" + i + ".sock").toString(), 1);
+        fds[i] = IpcMemUtils.listenFdReceiver(dir.resolve("other" + i + ".sock").toString(), 1).fd;
       }
       IpcMemUtils.sendFdsForTest(path, new byte[] {1}, fds);
       for (int fd : fds) {
         IpcMemUtils.closeFd(fd);
       }
       long before = openFdCount();
-      assertThrows(IOException.class, () -> IpcMemUtils.acceptFd(listener, 10_000));
+      assertThrows(IOException.class, () -> IpcMemUtils.acceptFd(listener.fd, 10_000));
       assertEquals(before, openFdCount(), "acceptFd left a received fd open");
     } finally {
-      IpcMemUtils.closeFdReceiver(listener, path);
+      IpcMemUtils.closeFdReceiver(listener);
     }
   }
 
@@ -168,11 +168,11 @@ public class IpcMemUtilsTest {
   @Test
   void acceptTimesOutWhenNoSenderConnects() throws Exception {
     String path = dir.resolve("recv.sock").toString();
-    int listener = IpcMemUtils.listenFdReceiver(path, 1);
+    IpcMemUtils.FdReceiver listener = IpcMemUtils.listenFdReceiver(path, 1);
     try {
-      assertThrows(SocketTimeoutException.class, () -> IpcMemUtils.acceptFd(listener, 100));
+      assertThrows(SocketTimeoutException.class, () -> IpcMemUtils.acceptFd(listener.fd, 100));
     } finally {
-      IpcMemUtils.closeFdReceiver(listener, path);
+      IpcMemUtils.closeFdReceiver(listener);
     }
   }
 
@@ -181,24 +181,49 @@ public class IpcMemUtilsTest {
     String path = dir.resolve("recv.sock").toString();
 
     // Closing the listener without closeFdReceiver leaves its socket file behind, as a crash would.
-    int first = IpcMemUtils.listenFdReceiver(path, 1);
-    IpcMemUtils.closeFd(first);
+    IpcMemUtils.FdReceiver first = IpcMemUtils.listenFdReceiver(path, 1);
+    IpcMemUtils.closeFd(first.fd);
     assertTrue(Files.exists(Paths.get(path)));
 
-    int second = IpcMemUtils.listenFdReceiver(path, 1);
+    IpcMemUtils.FdReceiver second = IpcMemUtils.listenFdReceiver(path, 1);
     try {
       String otherPath = dir.resolve("other.sock").toString();
-      int toSend = IpcMemUtils.listenFdReceiver(otherPath, 1);
+      int toSend = IpcMemUtils.listenFdReceiver(otherPath, 1).fd;
       try {
         IpcMemUtils.sendFd(path, new byte[] {1}, toSend);
       } finally {
         IpcMemUtils.closeFd(toSend);
       }
-      IpcMemUtils.ReceivedFd got = IpcMemUtils.acceptFd(second, 10_000);
+      IpcMemUtils.ReceivedFd got = IpcMemUtils.acceptFd(second.fd, 10_000);
       IpcMemUtils.closeFd(got.fd);
     } finally {
-      IpcMemUtils.closeFdReceiver(second, path);
+      IpcMemUtils.closeFdReceiver(second);
     }
+  }
+
+  @Test
+  void closingAReplacedListenerLeavesTheNewSocketInPlace() throws Exception {
+    String path = dir.resolve("recv.sock").toString();
+    IpcMemUtils.FdReceiver first = IpcMemUtils.listenFdReceiver(path, 1);
+    // A second listener at the same path replaces the first one's socket file.
+    IpcMemUtils.FdReceiver second = IpcMemUtils.listenFdReceiver(path, 1);
+    try {
+      IpcMemUtils.closeFdReceiver(first);
+      assertTrue(Files.exists(Paths.get(path)),
+          "closing the first listener removed the second's socket");
+
+      int toSend = IpcMemUtils.listenFdReceiver(dir.resolve("other.sock").toString(), 1).fd;
+      try {
+        IpcMemUtils.sendFd(path, new byte[] {1}, toSend);
+      } finally {
+        IpcMemUtils.closeFd(toSend);
+      }
+      IpcMemUtils.ReceivedFd got = IpcMemUtils.acceptFd(second.fd, 10_000);
+      IpcMemUtils.closeFd(got.fd);
+    } finally {
+      IpcMemUtils.closeFdReceiver(second);
+    }
+    assertFalse(Files.exists(Paths.get(path)), "closing the second listener removes its socket");
   }
 
   @Test
@@ -212,7 +237,7 @@ public class IpcMemUtilsTest {
   @Test
   void sendWithNoListenerThrowsAndLeavesTheFdOpen() throws Exception {
     String otherPath = dir.resolve("other.sock").toString();
-    int toSend = IpcMemUtils.listenFdReceiver(otherPath, 1);
+    int toSend = IpcMemUtils.listenFdReceiver(otherPath, 1).fd;
     String before = target(toSend);
     assertThrows(IOException.class,
         () -> IpcMemUtils.sendFd(dir.resolve("nobody.sock").toString(), new byte[] {1}, toSend));
@@ -222,7 +247,7 @@ public class IpcMemUtilsTest {
 
   @Test
   void closeFdClosesTheFdAndRejectsOneThatIsNotOpen() throws Exception {
-    int fd = IpcMemUtils.listenFdReceiver(dir.resolve("other.sock").toString(), 1);
+    int fd = IpcMemUtils.listenFdReceiver(dir.resolve("other.sock").toString(), 1).fd;
     assertTrue(isOpen(fd));
     IpcMemUtils.closeFd(fd);
     assertFalse(isOpen(fd));

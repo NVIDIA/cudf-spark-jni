@@ -199,56 +199,91 @@ extern "C" {
 
 // ---- File descriptor passing: AF_UNIX SOCK_SEQPACKET, sendmsg/recvmsg with SCM_RIGHTS ----
 
-JNIEXPORT jint JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_listenFdReceiver(JNIEnv* env,
-                                                                                     jclass,
-                                                                                     jstring j_path,
-                                                                                     jint j_backlog)
+JNIEXPORT jlongArray JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_listenFdReceiver0(
+  JNIEnv* env, jclass, jstring j_path, jint j_backlog)
 {
-  JNI_NULL_CHECK(env, j_path, "path is null", -1);
+  JNI_NULL_CHECK(env, j_path, "path is null", nullptr);
   JNI_TRY
   {
     std::string path;
-    if (!to_string(env, j_path, path)) { return -1; }
+    if (!to_string(env, j_path, path)) { return nullptr; }
     sockaddr_un addr;
     if (!to_sockaddr(path, addr)) {
       cudf::jni::throw_java_exception(
         env, "java/lang/IllegalArgumentException", ("socket path too long: " + path).c_str());
-      return -1;
+      return nullptr;
     }
-    if (!remove_own_socket(env, path)) { return -1; }
+    if (!remove_own_socket(env, path)) { return nullptr; }
     int sock = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
     if (sock < 0) {
       throw_io(env, "socket(AF_UNIX, SOCK_SEQPACKET)", errno);
-      return -1;
+      return nullptr;
     }
     if (::bind(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
       int err = errno;
       ::close(sock);
       throw_io(env, "bind(" + path + ")", err);
-      return -1;
+      return nullptr;
+    }
+    // The socket file this listener created, so closeFdReceiver removes only this file and not
+    // one a later listener created at the same path.
+    struct stat st;
+    if (::lstat(path.c_str(), &st) < 0) {
+      int err = errno;
+      ::close(sock);
+      throw_io(env, "lstat(" + path + ")", err);
+      return nullptr;
     }
     if (::listen(sock, static_cast<int>(j_backlog)) < 0) {
       int err = errno;
       ::close(sock);
       ::unlink(path.c_str());
       throw_io(env, "listen(" + path + ")", err);
-      return -1;
+      return nullptr;
     }
-    return static_cast<jint>(sock);
+    jlong vals[3] = {
+      static_cast<jlong>(sock), static_cast<jlong>(st.st_dev), static_cast<jlong>(st.st_ino)};
+    jlongArray out = env->NewLongArray(3);
+    if (out == nullptr) {
+      ::close(sock);
+      ::unlink(path.c_str());
+      return nullptr;
+    }
+    env->SetLongArrayRegion(out, 0, 3, vals);
+    return out;
   }
-  JNI_CATCH(env, -1);
+  JNI_CATCH(env, nullptr);
 }
 
-JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_closeFdReceiver(
-  JNIEnv* env, jclass, jint j_listen_fd, jstring j_path)
+JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_closeFdReceiver0(
+  JNIEnv* env, jclass, jint j_listen_fd, jstring j_path, jlong j_dev, jlong j_ino)
 {
+  // The listening socket is closed on every return, after the socket file is handled.
+  struct fd_closer {
+    int fd;
+    ~fd_closer() { ::close(fd); }
+  } closer{static_cast<int>(j_listen_fd)};
   JNI_NULL_CHECK(env, j_path, "path is null", );
   JNI_TRY
   {
-    ::close(static_cast<int>(j_listen_fd));
     std::string path;
     if (!to_string(env, j_path, path)) { return; }
-    remove_own_socket(env, path);
+    // Remove the socket file only if it is still the one this listener created; another listener
+    // may have replaced it since. This runs before the socket is closed: the bound socket keeps
+    // its file's inode allocated, so no other file at the path can have the recorded inode
+    // number. A file replaced between this lstat and the unlink is still removed.
+    struct stat st;
+    if (::lstat(path.c_str(), &st) < 0) {
+      if (errno != ENOENT) { throw_io(env, "lstat(" + path + ")", errno); }
+      return;
+    }
+    if (!S_ISSOCK(st.st_mode) || static_cast<jlong>(st.st_dev) != j_dev ||
+        static_cast<jlong>(st.st_ino) != j_ino) {
+      return;
+    }
+    if (::unlink(path.c_str()) < 0 && errno != ENOENT) {
+      throw_io(env, "unlink(" + path + ")", errno);
+    }
   }
   JNI_CATCH(env, );
 }
