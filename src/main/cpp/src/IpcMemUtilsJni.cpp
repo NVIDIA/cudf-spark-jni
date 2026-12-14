@@ -30,6 +30,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <format>
 #include <string>
 #include <vector>
 
@@ -59,8 +60,7 @@ bool to_sockaddr(std::string const& path, sockaddr_un& addr)
 
 void throw_io(JNIEnv* env, std::string const& what, int err)
 {
-  std::string msg =
-    what + " failed: " + std::strerror(err) + " (errno=" + std::to_string(err) + ")";
+  std::string const msg = std::format("{} failed: {} (errno={})", what, std::strerror(err), err);
   cudf::jni::throw_java_exception(env, IO_EXCEPTION_CLASS, msg.c_str());
 }
 
