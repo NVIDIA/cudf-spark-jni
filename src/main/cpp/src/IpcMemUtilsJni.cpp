@@ -178,9 +178,9 @@ JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_closeFdRecei
 }
 
 JNIEXPORT jobject JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_acceptFd(JNIEnv* env,
-                                                                             jclass,
-                                                                             jint j_listen_fd,
-                                                                             jint j_timeout_ms)
+                                                                                jclass,
+                                                                                jint j_listen_fd,
+                                                                                jint j_timeout_ms)
 {
   JNI_TRY
   {
@@ -352,8 +352,8 @@ JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_sendFd(
 }
 
 JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_closeFd(JNIEnv* env,
-                                                                         jclass,
-                                                                         jint j_fd)
+                                                                            jclass,
+                                                                            jint j_fd)
 {
   JNI_TRY
   {
