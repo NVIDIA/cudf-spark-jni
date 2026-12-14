@@ -265,8 +265,9 @@ public final class IpcMemUtils {
   /**
    * {@code cudaPointerGetAttributes(ptr)} as {@code {rc, type, device}}. {@code rc} is the
    * {@code cudaError_t} (0 is success), {@code type} the {@code cudaMemoryType} (0 unregistered,
-   * 1 host, 2 device, 3 managed) and {@code device} the owning device, -2 when there is none.
-   * A failed lookup is returned in {@code rc}, not thrown.
+   * 1 host, 2 device, 3 managed) and {@code device} the device CUDA reports, -1 for unregistered
+   * memory. A failed lookup is returned in {@code rc}, not thrown, with {@code type} 0 and
+   * {@code device} -2.
    */
   public static native long[] pointerAttributes(long ptr);
 }

@@ -419,6 +419,7 @@ public class IpcMemUtilsTest {
       long[] h = IpcMemUtils.pointerAttributes(host.getAddress());
       assertEquals(0L, h[0]);
       assertEquals(0L, h[1]);
+      assertEquals(-1L, h[2], "CUDA reports device -1 for unregistered host memory");
     }
   }
 

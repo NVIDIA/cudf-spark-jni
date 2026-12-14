@@ -672,9 +672,15 @@ Java_com_nvidia_spark_rapids_jni_IpcMemUtils_pointerAttributes(JNIEnv* env, jcla
 {
   JNI_TRY
   {
+    cudf::jni::auto_set_device(env);
     cudaPointerAttributes attr{};
     cudaError_t rc = cudaPointerGetAttributes(&attr, std::bit_cast<void const*>(j_ptr));
-    if (rc != cudaSuccess) { cudaGetLastError(); }
+    if (rc != cudaSuccess) {
+      cudaGetLastError();
+      // Not the zeroed fields, which would read as unregistered memory on device 0.
+      attr.type   = cudaMemoryTypeUnregistered;
+      attr.device = cudaInvalidDeviceId;
+    }
     jlong vals[3] = {
       static_cast<jlong>(rc), static_cast<jlong>(attr.type), static_cast<jlong>(attr.device)};
     jlongArray out = env->NewLongArray(3);
