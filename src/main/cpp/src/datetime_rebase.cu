@@ -339,7 +339,7 @@ std::unique_ptr<cudf::column> julian_to_gregorian_micros(cudf::column_view const
 
 }  // namespace
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 std::unique_ptr<cudf::column> rebase_gregorian_to_julian(cudf::column_view const& input,
                                                          cuda::stream_ref stream,
@@ -373,4 +373,4 @@ std::unique_ptr<cudf::column> rebase_julian_to_gregorian(cudf::column_view const
                                                : julian_to_gregorian_micros(input, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

@@ -54,7 +54,7 @@
 #include <utility>
 #include <vector>
 
-namespace spark_rapids_jni::protobuf::detail {
+namespace cudf_spark_jni::protobuf::detail {
 
 // ============================================================================
 // Pass 2: Extract data kernels
@@ -887,4 +887,4 @@ void launch_copy_enum_string_chars(enum_value_device_view input,
                                    char* out_chars,
                                    cuda::stream_ref stream);
 
-}  // namespace spark_rapids_jni::protobuf::detail
+}  // namespace cudf_spark_jni::protobuf::detail

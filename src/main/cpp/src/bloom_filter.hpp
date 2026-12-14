@@ -25,7 +25,7 @@
 
 #include <cuda/stream>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 constexpr int bloom_filter_version_1 = 1;
 constexpr int bloom_filter_version_2 = 2;
@@ -160,4 +160,4 @@ std::unique_ptr<cudf::list_scalar> bloom_filter_merge(
   cuda::stream_ref stream           = cudf::get_default_stream(),
   rmm::device_async_resource_ref mr = rmm::mr::get_current_device_resource_ref());
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

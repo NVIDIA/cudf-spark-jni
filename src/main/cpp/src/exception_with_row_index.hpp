@@ -20,7 +20,7 @@
 
 #include <stdexcept>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 /**
  * @brief Exception class indicating which row in a column caused an error.
@@ -55,24 +55,24 @@ constexpr char const* JNI_EXCEPTION_WITH_ROW_INDEX_CLASS =
 // catch a exception_with_row_index exception and throw a Java exception.
 // This macro is used in JNI functions to throw an ExceptionWithRowIndex if error occurs
 // ExceptionWithRowIndex contains the row number that caused the exception
-#define CATCH_EXCEPTION_WITH_ROW_INDEX(env, ret_val)                                        \
-  JNI_CATCH_BEGIN(env, ret_val)                                                             \
-  catch (spark_rapids_jni::exception_with_row_index const& e)                               \
-  {                                                                                         \
-    if (env->ExceptionOccurred()) { return ret_val; }                                       \
-    jclass ex_class = env->FindClass(spark_rapids_jni::JNI_EXCEPTION_WITH_ROW_INDEX_CLASS); \
-    if (ex_class != NULL) {                                                                 \
-      jmethodID ctor_id = env->GetMethodID(ex_class, "<init>", "(I)V");                     \
-      if (ctor_id != NULL) {                                                                \
-        jint e_row_index  = static_cast<jint>(e.get_row_index());                           \
-        jobject jni_error = env->NewObject(ex_class, ctor_id, e_row_index);                 \
-        if (jni_error != NULL) { env->Throw((jthrowable)jni_error); }                       \
-      }                                                                                     \
-    }                                                                                       \
-    return ret_val;                                                                         \
-  }                                                                                         \
-  CATCH_SPECIAL_EXCEPTION(env, ret_val)                                                     \
+#define CATCH_EXCEPTION_WITH_ROW_INDEX(env, ret_val)                                      \
+  JNI_CATCH_BEGIN(env, ret_val)                                                           \
+  catch (cudf_spark_jni::exception_with_row_index const& e)                               \
+  {                                                                                       \
+    if (env->ExceptionOccurred()) { return ret_val; }                                     \
+    jclass ex_class = env->FindClass(cudf_spark_jni::JNI_EXCEPTION_WITH_ROW_INDEX_CLASS); \
+    if (ex_class != NULL) {                                                               \
+      jmethodID ctor_id = env->GetMethodID(ex_class, "<init>", "(I)V");                   \
+      if (ctor_id != NULL) {                                                              \
+        jint e_row_index  = static_cast<jint>(e.get_row_index());                         \
+        jobject jni_error = env->NewObject(ex_class, ctor_id, e_row_index);               \
+        if (jni_error != NULL) { env->Throw((jthrowable)jni_error); }                     \
+      }                                                                                   \
+    }                                                                                     \
+    return ret_val;                                                                       \
+  }                                                                                       \
+  CATCH_SPECIAL_EXCEPTION(env, ret_val)                                                   \
   CATCH_STD_EXCEPTION(env, ret_val)
 #endif
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

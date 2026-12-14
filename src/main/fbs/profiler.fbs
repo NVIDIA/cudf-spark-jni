@@ -19,7 +19,7 @@
 // Profiling data is written as a series of size-prefixed flatbuffers.
 // The first flatbuffer is always ProfileHeader followed by zero or more ActivityRecords.
 
-namespace spark_rapids_jni.profiler;
+namespace cudf_spark_jni.profiler;
 
 table ActivityObjectId {
   process_id:uint32;  // present if object kind is Process or Thread

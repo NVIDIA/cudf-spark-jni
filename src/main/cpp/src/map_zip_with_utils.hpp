@@ -20,7 +20,7 @@
 
 #include <cuda/stream>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 /**
  * @brief Zip two lists columns row-wise to create key-value pairs
@@ -65,4 +65,4 @@ namespace spark_rapids_jni {
   cuda::stream_ref stream           = cudf::get_default_stream(),
   rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

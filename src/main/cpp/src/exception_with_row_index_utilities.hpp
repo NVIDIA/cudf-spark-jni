@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -22,7 +22,7 @@
 
 #include <cuda/stream>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 /**
  * @brief Throws exception_with_row_index if has any row is invalid for a unary operation.
@@ -99,4 +99,4 @@ void throw_row_error_if_any(cudf::scalar const& input1,
                             cudf::column_view const& result,
                             cuda::stream_ref stream = cudf::get_default_stream());
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

@@ -30,11 +30,11 @@
 
 #include <cuda/stream>
 
-#include <spark_rapids_jni/decimal_utils.hpp>
-#include <spark_rapids_jni/exception_with_row_index.hpp>
-#include <spark_rapids_jni/exception_with_row_index_utilities.hpp>
-#include <spark_rapids_jni/multiply.hpp>
-#include <spark_rapids_jni/round_float.hpp>
+#include <cudf_spark_jni/decimal_utils.hpp>
+#include <cudf_spark_jni/exception_with_row_index.hpp>
+#include <cudf_spark_jni/exception_with_row_index_utilities.hpp>
+#include <cudf_spark_jni/multiply.hpp>
+#include <cudf_spark_jni/round_float.hpp>
 
 #include <cstdint>
 #include <limits>
@@ -71,19 +71,19 @@ TEST_F(NativeMultiplyTests, IntegralLegacyTryAndAnsiModes)
   cudf::test::fixed_width_column_wrapper<int32_t> right({5, 7, 2, 2}, {1, 1, 1, 1});
 
   auto legacy =
-    spark_rapids_jni::multiply(left, right, /*is_ansi_mode=*/false, /*is_try_mode=*/false);
+    cudf_spark_jni::multiply(left, right, /*is_ansi_mode=*/false, /*is_try_mode=*/false);
   cudf::test::fixed_width_column_wrapper<int32_t> expected_legacy({0, 21, 0, -2}, {1, 1, 0, 1});
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*legacy, expected_legacy);
 
   auto try_res =
-    spark_rapids_jni::multiply(left, right, /*is_ansi_mode=*/false, /*is_try_mode=*/true);
+    cudf_spark_jni::multiply(left, right, /*is_ansi_mode=*/false, /*is_try_mode=*/true);
   cudf::test::fixed_width_column_wrapper<int32_t> expected_try({0, 21, 0, 0}, {1, 1, 0, 0});
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*try_res, expected_try);
 
   try {
-    (void)spark_rapids_jni::multiply(left, right, /*is_ansi_mode=*/true, /*is_try_mode=*/false);
+    (void)cudf_spark_jni::multiply(left, right, /*is_ansi_mode=*/true, /*is_try_mode=*/false);
     FAIL() << "Expected exception_with_row_index";
-  } catch (spark_rapids_jni::exception_with_row_index const& e) {
+  } catch (cudf_spark_jni::exception_with_row_index const& e) {
     EXPECT_EQ(e.get_row_index(), 3);
   }
 }
@@ -96,18 +96,17 @@ TEST_F(NativeMultiplyTests, ScalarOperands)
   static_cast<cudf::numeric_scalar<int64_t>*>(two_scalar.get())->set_value(2L);
 
   auto res_cs =
-    spark_rapids_jni::multiply(col, *two_scalar, /*is_ansi_mode=*/false, /*is_try_mode=*/true);
+    cudf_spark_jni::multiply(col, *two_scalar, /*is_ansi_mode=*/false, /*is_try_mode=*/true);
   auto res_sc =
-    spark_rapids_jni::multiply(*two_scalar, col, /*is_ansi_mode=*/false, /*is_try_mode=*/true);
+    cudf_spark_jni::multiply(*two_scalar, col, /*is_ansi_mode=*/false, /*is_try_mode=*/true);
   cudf::test::fixed_width_column_wrapper<int64_t> expected({0L, 8L, 0L}, {1, 1, 0});
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*res_cs, expected);
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*res_sc, expected);
 
   try {
-    (void)spark_rapids_jni::multiply(
-      *two_scalar, col, /*is_ansi_mode=*/true, /*is_try_mode=*/false);
+    (void)cudf_spark_jni::multiply(*two_scalar, col, /*is_ansi_mode=*/true, /*is_try_mode=*/false);
     FAIL() << "Expected exception_with_row_index";
-  } catch (spark_rapids_jni::exception_with_row_index const& e) {
+  } catch (cudf_spark_jni::exception_with_row_index const& e) {
     EXPECT_EQ(e.get_row_index(), 2);
   }
 }
@@ -133,9 +132,9 @@ TEST_F(NativeMultiplyTests, Decimal128InterimCastAndOverflow)
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*non_ansi_res, *expected);
 
   try {
-    spark_rapids_jni::throw_row_error_if_any(*lhs, *rhs, non_ansi_res->view());
+    cudf_spark_jni::throw_row_error_if_any(*lhs, *rhs, non_ansi_res->view());
     FAIL() << "Expected exception_with_row_index on row 1";
-  } catch (spark_rapids_jni::exception_with_row_index const& e) {
+  } catch (cudf_spark_jni::exception_with_row_index const& e) {
     EXPECT_EQ(e.get_row_index(), 1);
   }
 
@@ -181,14 +180,14 @@ TEST_F(NativeRoundTests, IntegralHalfUpHalfEvenAndAnsiOverflow)
   cudf::test::fixed_width_column_wrapper<int8_t> bytes({10, 125, -50}, {1, 1, 1});
 
   try {
-    (void)spark_rapids_jni::round(bytes, -1, cudf::rounding_method::HALF_UP, /*is_ansi_mode=*/true);
+    (void)cudf_spark_jni::round(bytes, -1, cudf::rounding_method::HALF_UP, /*is_ansi_mode=*/true);
     FAIL() << "Expected exception_with_row_index at row 1";
-  } catch (spark_rapids_jni::exception_with_row_index const& e) {
+  } catch (cudf_spark_jni::exception_with_row_index const& e) {
     EXPECT_EQ(e.get_row_index(), 1);
   }
 
   auto bround_ok =
-    spark_rapids_jni::round(bytes, -1, cudf::rounding_method::HALF_EVEN, /*is_ansi_mode=*/true);
+    cudf_spark_jni::round(bytes, -1, cudf::rounding_method::HALF_EVEN, /*is_ansi_mode=*/true);
   cudf::test::fixed_width_column_wrapper<int8_t> expected({10, 120, -50}, {1, 1, 1});
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*bround_ok, expected);
 }
@@ -197,8 +196,8 @@ TEST_F(NativeRoundTests, FloatDoubleAndFixedPointRounding)
 {
   cudf::test::fixed_width_column_wrapper<double> doubles({1.5, 2.5, 1.35, -1.5}, {1, 1, 0, 1});
 
-  auto r_up   = spark_rapids_jni::round(doubles, 0, cudf::rounding_method::HALF_UP, false);
-  auto r_even = spark_rapids_jni::round(doubles, 0, cudf::rounding_method::HALF_EVEN, false);
+  auto r_up   = cudf_spark_jni::round(doubles, 0, cudf::rounding_method::HALF_UP, false);
+  auto r_even = cudf_spark_jni::round(doubles, 0, cudf::rounding_method::HALF_EVEN, false);
 
   cudf::test::fixed_width_column_wrapper<double> expected_up({2.0, 3.0, 0.0, -2.0}, {1, 1, 0, 1});
   cudf::test::fixed_width_column_wrapper<double> expected_even({2.0, 2.0, 0.0, -2.0}, {1, 1, 0, 1});
@@ -206,7 +205,7 @@ TEST_F(NativeRoundTests, FloatDoubleAndFixedPointRounding)
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*r_even, expected_even);
 
   cudf::test::fixed_point_column_wrapper<int32_t> dec({125, 135}, numeric::scale_type{-2});
-  auto dec_even = spark_rapids_jni::round(dec, 1, cudf::rounding_method::HALF_EVEN, false);
+  auto dec_even = cudf_spark_jni::round(dec, 1, cudf::rounding_method::HALF_EVEN, false);
   cudf::test::fixed_point_column_wrapper<int32_t> expected_dec({12, 14}, numeric::scale_type{-1});
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*dec_even, expected_dec);
 }

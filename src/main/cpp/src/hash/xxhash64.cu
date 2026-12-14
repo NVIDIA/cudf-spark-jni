@@ -31,7 +31,7 @@
 #include <cuda/stream>
 #include <thrust/tabulate.h>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 
@@ -235,13 +235,13 @@ hash_value_type __device__ inline XXHash_64<uint16_t>::operator()(uint16_t const
 template <>
 hash_value_type __device__ inline XXHash_64<float>::operator()(float const& key) const
 {
-  return compute<float>(spark_rapids_jni::normalize_nans_and_zeros(key));
+  return compute<float>(cudf_spark_jni::normalize_nans_and_zeros(key));
 }
 
 template <>
 hash_value_type __device__ inline XXHash_64<double>::operator()(double const& key) const
 {
-  return compute<double>(spark_rapids_jni::normalize_nans_and_zeros(key));
+  return compute<double>(cudf_spark_jni::normalize_nans_and_zeros(key));
 }
 
 template <>
@@ -585,4 +585,4 @@ std::unique_ptr<cudf::column> xxhash64(cudf::table_view const& input,
   return output;
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

@@ -40,7 +40,7 @@
 #include <limits>
 #include <type_traits>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 inline float __device__ generic_round(float f) { return roundf(f); }
 inline double __device__ generic_round(double d) { return ::round(d); }
@@ -132,7 +132,7 @@ struct round_type_dispatcher {
   std::unique_ptr<cudf::column> operator()(Args&&...)
     requires(!std::is_floating_point_v<T>)
   {
-    CUDF_FAIL("Type not supported for spark_rapids_jni::round");
+    CUDF_FAIL("Type not supported for cudf_spark_jni::round");
   }
 
   template <typename T>
@@ -329,7 +329,7 @@ std::unique_ptr<cudf::column> round(cudf::column_view const& input,
   // (integral types with scale >= 0 return themselves, no overflow possible)
   // (non-ANSI mode allows overflow)
   if (!is_integral || decimal_places >= 0 || !is_ansi_mode) {
-    return spark_rapids_jni::round(input, decimal_places, method, stream, mr);
+    return cudf_spark_jni::round(input, decimal_places, method, stream, mr);
   }
 
   // ANSI mode: Check for overflow before throwing exception
@@ -343,7 +343,7 @@ std::unique_ptr<cudf::column> round(cudf::column_view const& input,
   }
 
   // No overflow, perform normal rounding
-  return spark_rapids_jni::round(input, decimal_places, method, stream, mr);
+  return cudf_spark_jni::round(input, decimal_places, method, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

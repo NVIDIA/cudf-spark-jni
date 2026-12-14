@@ -23,7 +23,7 @@
 
 #include <cstddef>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 /**
  * @brief Wrapper around cudaMemcpyBatchAsync
@@ -88,4 +88,4 @@ namespace spark_rapids_jni {
                                        size_t count,
                                        cuda::stream_ref stream);
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

@@ -33,13 +33,13 @@ TEST_F(MultiplyTests, int8)
   cudf::test::fixed_width_column_wrapper<int8_t> input2{{1, 2, -2}};
   cudf::test::fixed_width_column_wrapper<int8_t> expected{{1, 0, 0}, {1, 0, 0}};
 
-  auto result1 = spark_rapids_jni::multiply(input, input2, /*ansi*/ false, /*try*/ true);
+  auto result1 = cudf_spark_jni::multiply(input, input2, /*ansi*/ false, /*try*/ true);
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*result1, expected);
 
   try {
-    spark_rapids_jni::multiply(input, input2, /*ansi*/ true, /*try*/ false);
+    cudf_spark_jni::multiply(input, input2, /*ansi*/ true, /*try*/ false);
     FAIL() << "Expected error_at_row exception to be thrown";
-  } catch (spark_rapids_jni::exception_with_row_index const& e) {
+  } catch (cudf_spark_jni::exception_with_row_index const& e) {
     EXPECT_EQ(e.get_row_index(), 1);
   }
 }
@@ -51,13 +51,13 @@ TEST_F(MultiplyTests, int16)
   cudf::test::fixed_width_column_wrapper<int16_t> input2{{1, 2, 2, 2}};
   cudf::test::fixed_width_column_wrapper<int16_t> expected{{1, 4, 0, 0}, {1, 1, 0, 0}};
 
-  auto result1 = spark_rapids_jni::multiply(input, input2, /*ansi*/ false, /*try*/ true);
+  auto result1 = cudf_spark_jni::multiply(input, input2, /*ansi*/ false, /*try*/ true);
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*result1, expected);
 
   try {
-    spark_rapids_jni::multiply(input, input2, /*ansi*/ true, /*try*/ false);
+    cudf_spark_jni::multiply(input, input2, /*ansi*/ true, /*try*/ false);
     FAIL() << "Expected error_at_row exception to be thrown";
-  } catch (spark_rapids_jni::exception_with_row_index const& e) {
+  } catch (cudf_spark_jni::exception_with_row_index const& e) {
     EXPECT_EQ(e.get_row_index(), 2);
   }
 }
@@ -75,13 +75,13 @@ TEST_F(MultiplyTests, int32)
   // 0, 1, 1, 1, 0, 1, 0, 1
   // 1, 1, 1, 1, 1, 0, 0, 1
   // 0, 1, 1, 0, 0, 0, 0, 0
-  auto result1 = spark_rapids_jni::multiply(input, input2, /*ansi*/ false, /*try*/ true);
+  auto result1 = cudf_spark_jni::multiply(input, input2, /*ansi*/ false, /*try*/ true);
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*result1, expected);
 
   try {
-    spark_rapids_jni::multiply(input, input2, /*ansi*/ true, /*try*/ false);
+    cudf_spark_jni::multiply(input, input2, /*ansi*/ true, /*try*/ false);
     FAIL() << "Expected error_at_row exception to be thrown";
-  } catch (spark_rapids_jni::exception_with_row_index const& e) {
+  } catch (cudf_spark_jni::exception_with_row_index const& e) {
     EXPECT_EQ(e.get_row_index(), 3);
   }
 }
@@ -119,12 +119,12 @@ TEST_F(MultiplyTests, int64)
   cudf::test::fixed_width_column_wrapper<int64_t> expected(
     expected_longs.begin(), expected_longs.end(), is_valid.begin());
 
-  auto result = spark_rapids_jni::multiply(input1, input2, /*ansi*/ false, /*try*/ true);
+  auto result = cudf_spark_jni::multiply(input1, input2, /*ansi*/ false, /*try*/ true);
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*result, expected);
   try {
-    spark_rapids_jni::multiply(input1, input2, /*ansi*/ true, /*try*/ false);
+    cudf_spark_jni::multiply(input1, input2, /*ansi*/ true, /*try*/ false);
     FAIL() << "Expected error_at_row exception to be thrown";
-  } catch (spark_rapids_jni::exception_with_row_index const& e) {
+  } catch (cudf_spark_jni::exception_with_row_index const& e) {
     EXPECT_EQ(e.get_row_index(), 2);
   }
 }
@@ -135,10 +135,10 @@ TEST_F(MultiplyTests, float)
   cudf::test::fixed_width_column_wrapper<float> input2{{1.0, 2.0}};
   cudf::test::fixed_width_column_wrapper<float> expected{{1.0, 4.0}, {1, 1}};
 
-  auto result1 = spark_rapids_jni::multiply(input, input2, /*ansi*/ false, /*try*/ true);
+  auto result1 = cudf_spark_jni::multiply(input, input2, /*ansi*/ false, /*try*/ true);
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*result1, expected);
 
-  auto result2 = spark_rapids_jni::multiply(input, input2, /*ansi*/ true, /*try*/ false);
+  auto result2 = cudf_spark_jni::multiply(input, input2, /*ansi*/ true, /*try*/ false);
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*result2, expected);
 }
 
@@ -148,10 +148,10 @@ TEST_F(MultiplyTests, double)
   cudf::test::fixed_width_column_wrapper<double> input2{{1.0, 2.0}};
   cudf::test::fixed_width_column_wrapper<double> expected{{1.0, 4.0}, {1, 1}};
 
-  auto result1 = spark_rapids_jni::multiply(input, input2, /*ansi*/ false, /*try*/ true);
+  auto result1 = cudf_spark_jni::multiply(input, input2, /*ansi*/ false, /*try*/ true);
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*result1, expected);
 
-  auto result2 = spark_rapids_jni::multiply(input, input2, /*ansi*/ true, /*try*/ false);
+  auto result2 = cudf_spark_jni::multiply(input, input2, /*ansi*/ true, /*try*/ false);
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*result2, expected);
 }
 
@@ -160,7 +160,7 @@ TEST_F(MultiplyTests, checkTypeEquals)
   cudf::test::fixed_width_column_wrapper<int8_t> input{{1, 127}};
   cudf::test::fixed_width_column_wrapper<int16_t> input2{{1, 2}};
 
-  EXPECT_THROW(spark_rapids_jni::multiply(input, input2, /*ansi*/ true, /*try*/ false),
+  EXPECT_THROW(cudf_spark_jni::multiply(input, input2, /*ansi*/ true, /*try*/ false),
                cudf::logic_error);
 }
 
@@ -169,7 +169,7 @@ TEST_F(MultiplyTests, checkRows)
   cudf::test::fixed_width_column_wrapper<int8_t> input{{1, 2, 3}};
   cudf::test::fixed_width_column_wrapper<int8_t> input2{{1, 2}};
 
-  EXPECT_THROW(spark_rapids_jni::multiply(input, input2, /*ansi*/ true, /*try*/ false),
+  EXPECT_THROW(cudf_spark_jni::multiply(input, input2, /*ansi*/ true, /*try*/ false),
                cudf::logic_error);
 }
 
@@ -178,7 +178,7 @@ TEST_F(MultiplyTests, invalidType)
   cudf::test::fixed_width_column_wrapper<bool> input{{1, 0}};
   cudf::test::fixed_width_column_wrapper<int8_t> input2{{1, 2}};
 
-  EXPECT_THROW(spark_rapids_jni::multiply(input, input2, /*ansi*/ true, /*try*/ false),
+  EXPECT_THROW(cudf_spark_jni::multiply(input, input2, /*ansi*/ true, /*try*/ false),
                cudf::logic_error);
 }
 
@@ -187,6 +187,6 @@ TEST_F(MultiplyTests, invalidMode)
   cudf::test::fixed_width_column_wrapper<int8_t> input{{1, 2}};
   cudf::test::fixed_width_column_wrapper<int8_t> input2{{1, 2}};
 
-  EXPECT_THROW(spark_rapids_jni::multiply(input, input2, /*ansi*/ true, /*try*/ true),
+  EXPECT_THROW(cudf_spark_jni::multiply(input, input2, /*ansi*/ true, /*try*/ true),
                cudf::logic_error);
 }

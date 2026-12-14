@@ -31,7 +31,7 @@
 #include <utility>
 #include <vector>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 namespace gjo_scenarios {
 
 using instruction_t = path_instruction_type;
@@ -1057,4 +1057,4 @@ inline std::pair<std::vector<std::string>, std::vector<std::uint8_t>> mostly_nul
 }
 
 }  // namespace gjo_scenarios
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

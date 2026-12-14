@@ -5,9 +5,9 @@
 ## Architecture Overview
 
 - **Zero kernel duplication**: A shared CMake `OBJECT` library (`cudf_spark_lib_objs`) compiles the reusable C++/CUDA sources once.
-  - When `BUILD_JNI=ON` (default), `spark_rapids_jni` (`libcudf.so`) links those object files exactly as before, preserving 100% compatibility with the Maven/JNI build and cuDF-Spark plugin.
-  - When `BUILD_NATIVE_LIB=ON` (default), `cudf_spark_lib` packages those same object files, stages/installs the public headers under `<spark_rapids_jni/...>`, and exports the `cudf_spark_lib` CMake package (`cudf_spark::cudf_spark_lib`).
-- **Direct native kernel reuse**: No eager multi-pass `libcudf` host wrappers or duplicate kernels are introduced. Callers include `<spark_rapids_jni/...>` headers and invoke the existing single-pass CUDA implementations directly.
+  - When `BUILD_JNI=ON` (default), `cudf_spark_jni` (`libcudf.so`) links those object files exactly as before, preserving 100% compatibility with the Maven/JNI build and cuDF-Spark plugin.
+  - When `BUILD_NATIVE_LIB=ON` (default), `cudf_spark_lib` packages those same object files, stages/installs the public headers under `<cudf_spark_jni/...>`, and exports the `cudf_spark_lib` CMake package (`cudf_spark::cudf_spark_lib`).
+- **Direct native kernel reuse**: No eager multi-pass `libcudf` host wrappers or duplicate kernels are introduced. Callers include `<cudf_spark_jni/...>` headers and invoke the existing single-pass CUDA implementations directly.
 
 ## Building and Installing Standalone (`-DBUILD_JNI=OFF`)
 
@@ -38,7 +38,7 @@ cmake --install target/native-lib-build
 
 | Option | Default | Description |
 |---|---|---|
-| `BUILD_JNI` | `ON` | Build JNI shared libraries (`spark_rapids_jni`, `nvmljni`, `profilerjni`, etc.). Set to `OFF` for pure C++ builds without JNI/`libcudfjni`/`libarrow`. |
+| `BUILD_JNI` | `ON` | Build JNI shared libraries (`cudf_spark_jni`, `nvmljni`, `profilerjni`, etc.). Set to `OFF` for pure C++ builds without JNI/`libcudfjni`/`libarrow`. |
 | `BUILD_NATIVE_LIB` | `ON` | Build and export the standalone `cudf_spark_lib` C++ library and headers. |
 | `CUDF_SPARK_LIB_BUILD_SHARED` | `AUTO` | Library type for `cudf_spark_lib`: `AUTO` (matches `BUILD_SHARED_LIBS` if set, otherwise matches whether `cudf::cudf` is shared or static), `ON` (`SHARED`), or `OFF` (`STATIC`). |
 | `BUILD_TESTS` | `OFF` | Build GoogleTest suites (`CUDF_SPARK_LIB`, `CUDA_MEMCPY`, `EXCEPTION_WITH_ROW_INDEX`, `MULTIPLY`, and `UTILITIES` when `BUILD_JNI=OFF` and `BUILD_NATIVE_LIB=ON`; full suite when `BUILD_JNI=ON`). |
@@ -46,7 +46,7 @@ cmake --install target/native-lib-build
 ### Known Limitations When Building with `BUILD_JNI=OFF`
 
 - **Direct CMake build only (not Maven or `build/buildcpp.sh`)**: The top-level Maven build (`mvn ...`, `build/build-in-docker`) and `build/buildcpp.sh` always build JNI artifacts (`libcudfjni.a`, `libcudf.so`) and run the Java JUnit test suite (`src/test/java`), which requires JNI (`BUILD_JNI=ON`). Standalone JNI-free builds must invoke `cmake` directly on `src/main/cpp` as shown above.
-- **Partial C++ test coverage when `BUILD_JNI=OFF`**: Most existing GoogleTest targets in `src/main/cpp/tests/` still link against `spark_rapids_jni`—either because their kernel `.cu` implementations have not yet been moved into `cudf_spark_lib_objs` (tracked in [#5596](https://github.com/NVIDIA/cudf-spark-jni/issues/5596)) or because they exercise JNI-coupled components (such as `PageableMemoryPool`, `HostTable`, or `GpuTimeZoneDB`). When configuring with `-DBUILD_JNI=OFF -DBUILD_TESTS=ON`, CMake builds and registers only the JNI-free native test subset (`CUDF_SPARK_LIB`, `CUDA_MEMCPY`, `EXCEPTION_WITH_ROW_INDEX`, `MULTIPLY`, and `UTILITIES`) and skips `spark_rapids_jni`-dependent tests, NVBench benchmarks, fault injection, and profiler targets.
+- **Partial C++ test coverage when `BUILD_JNI=OFF`**: Most existing GoogleTest targets in `src/main/cpp/tests/` still link against `cudf_spark_jni`—either because their kernel `.cu` implementations have not yet been moved into `cudf_spark_lib_objs` (tracked in [#5596](https://github.com/NVIDIA/cudf-spark-jni/issues/5596)) or because they exercise JNI-coupled components (such as `PageableMemoryPool`, `HostTable`, or `GpuTimeZoneDB`). When configuring with `-DBUILD_JNI=OFF -DBUILD_TESTS=ON`, CMake builds and registers only the JNI-free native test subset (`CUDF_SPARK_LIB`, `CUDA_MEMCPY`, `EXCEPTION_WITH_ROW_INDEX`, `MULTIPLY`, and `UTILITIES`) and skips `cudf_spark_jni`-dependent tests, NVBench benchmarks, fault injection, and profiler targets.
 
 ## Consuming in an External CMake Project
 
@@ -80,31 +80,31 @@ Currently exported validation modules (**Multiply** and **Round**):
 
 | Header | Functions / Types |
 |---|---|
-| `<spark_rapids_jni/multiply.hpp>` | `spark_rapids_jni::multiply` (Column-Column, Column-Scalar, Scalar-Column for `INT8`, `INT16`, `INT32`, `INT64`, `FLOAT32`, `FLOAT64`) |
-| `<spark_rapids_jni/decimal_utils.hpp>` | `cudf::jni::multiply_decimal128` (plus `divide_decimal128`, `integer_divide_decimal128`, `remainder_decimal128`, `add_decimal128`, `sub_decimal128`, `floating_point_to_decimal`) |
-| `<spark_rapids_jni/round_float.hpp>` | `spark_rapids_jni::round` (`HALF_UP` for Spark `round`, `HALF_EVEN` for Spark `bround`, supporting integral, floating-point, and fixed-point columns with optional ANSI overflow checking) |
-| `<spark_rapids_jni/exception_with_row_index.hpp>` | `spark_rapids_jni::exception_with_row_index` thrown in ANSI mode with the first offending row index |
-| `<spark_rapids_jni/exception_with_row_index_utilities.hpp>` | `spark_rapids_jni::throw_row_error_if_any` helper for ANSI overflow checks |
+| `<cudf_spark_jni/multiply.hpp>` | `cudf_spark_jni::multiply` (Column-Column, Column-Scalar, Scalar-Column for `INT8`, `INT16`, `INT32`, `INT64`, `FLOAT32`, `FLOAT64`) |
+| `<cudf_spark_jni/decimal_utils.hpp>` | `cudf::jni::multiply_decimal128` (plus `divide_decimal128`, `integer_divide_decimal128`, `remainder_decimal128`, `add_decimal128`, `sub_decimal128`, `floating_point_to_decimal`) |
+| `<cudf_spark_jni/round_float.hpp>` | `cudf_spark_jni::round` (`HALF_UP` for Spark `round`, `HALF_EVEN` for Spark `bround`, supporting integral, floating-point, and fixed-point columns with optional ANSI overflow checking) |
+| `<cudf_spark_jni/exception_with_row_index.hpp>` | `cudf_spark_jni::exception_with_row_index` thrown in ANSI mode with the first offending row index |
+| `<cudf_spark_jni/exception_with_row_index_utilities.hpp>` | `cudf_spark_jni::throw_row_error_if_any` helper for ANSI overflow checks |
 
 ### 1. Integral and Floating-Point `Multiply`
 
 ```cpp
-#include <spark_rapids_jni/exception_with_row_index.hpp>
-#include <spark_rapids_jni/multiply.hpp>
+#include <cudf_spark_jni/exception_with_row_index.hpp>
+#include <cudf_spark_jni/multiply.hpp>
 
 // Spark legacy mode (spark.sql.ansi.enabled = false): wraps on integer overflow
-auto legacy_col = spark_rapids_jni::multiply(
+auto legacy_col = cudf_spark_jni::multiply(
   left_view, right_view, /*is_ansi_mode=*/false, /*is_try_mode=*/false, stream, mr);
 
 // Spark try_multiply: sets overflowing rows to NULL
-auto try_col = spark_rapids_jni::multiply(
+auto try_col = cudf_spark_jni::multiply(
   left_view, right_view, /*is_ansi_mode=*/false, /*is_try_mode=*/true, stream, mr);
 
 // Spark ANSI mode (spark.sql.ansi.enabled = true): throws exception_with_row_index
 try {
-  auto ansi_col = spark_rapids_jni::multiply(
+  auto ansi_col = cudf_spark_jni::multiply(
     left_view, right_view, /*is_ansi_mode=*/true, /*is_try_mode=*/false, stream, mr);
-} catch (spark_rapids_jni::exception_with_row_index const& e) {
+} catch (cudf_spark_jni::exception_with_row_index const& e) {
   auto offending_row = e.get_row_index();
   // Translate to engine-specific Spark ArithmeticException
 }
@@ -120,8 +120,8 @@ try {
 ```cpp
 #include <cudf/copying.hpp>
 #include <cudf/scalar/scalar_factories.hpp>
-#include <spark_rapids_jni/decimal_utils.hpp>
-#include <spark_rapids_jni/exception_with_row_index_utilities.hpp>
+#include <cudf_spark_jni/decimal_utils.hpp>
+#include <cudf_spark_jni/exception_with_row_index_utilities.hpp>
 
 int32_t const cudf_product_scale = -spark_output_scale;
 auto table        = cudf::jni::multiply_decimal128(
@@ -138,21 +138,21 @@ auto result = cudf::copy_if_else(*null_scalar, product_col->view(), overflow_col
 
 // In ANSI mode, throw exception_with_row_index if a non-null input produced NULL
 if (is_ansi_mode) {
-  spark_rapids_jni::throw_row_error_if_any(lhs_dec128, rhs_dec128, result->view(), stream);
+  cudf_spark_jni::throw_row_error_if_any(lhs_dec128, rhs_dec128, result->view(), stream);
 }
 ```
 
 ### 3. `Round` and `BRound`
 
 ```cpp
-#include <spark_rapids_jni/round_float.hpp>
+#include <cudf_spark_jni/round_float.hpp>
 
 // Spark round(col, scale) -> HALF_UP
-auto rounded = spark_rapids_jni::round(
+auto rounded = cudf_spark_jni::round(
   input_view, decimal_places, cudf::rounding_method::HALF_UP, is_ansi_mode, stream, mr);
 
 // Spark bround(col, scale) -> HALF_EVEN
-auto brounded = spark_rapids_jni::round(
+auto brounded = cudf_spark_jni::round(
   input_view, decimal_places, cudf::rounding_method::HALF_EVEN, is_ansi_mode, stream, mr);
 ```
 
@@ -160,8 +160,8 @@ auto brounded = spark_rapids_jni::round(
 
 Exposing additional JNI-free kernel implementations from `src/` requires no duplicate kernels or wrapper APIs:
 
-1. Add the `.cu`/`.cpp` implementation file to `cudf_spark_lib_objs` (and remove the duplicate entry from `spark_rapids_jni`) in `src/main/cpp/CMakeLists.txt`.
-2. Add the corresponding header from `src/` to `SPARK_RAPIDS_PUBLIC_HEADERS` in `src/main/cpp/CMakeLists.txt`.
+1. Add the `.cu`/`.cpp` implementation file to `cudf_spark_lib_objs` (and remove the duplicate entry from `cudf_spark_jni`) in `src/main/cpp/CMakeLists.txt`.
+2. Add the corresponding header from `src/` to `CUDF_SPARK_JNI_PUBLIC_HEADERS` in `src/main/cpp/CMakeLists.txt`.
 
 | Module | Existing Native Header(s) in `src/` | Notes |
 |---|---|---|
@@ -169,5 +169,5 @@ Exposing additional JNI-free kernel implementations from `src/` requires no dupl
 | `CastOps` | `cast_string.hpp`, `decimal_utils.hpp` | `string_to_integer`, `string_to_float`, `string_to_decimal`, `float_to_string`, `decimal_to_non_ansi_string`, `parse_strings_to_date`, `floating_point_to_decimal`. |
 | `Conditionals` | `case_when.hpp` | `select_first_true_index` (combined with `cudf::gather` for multi-branch `CASE WHEN`). |
 | `DateFormat` / `DateOps` | `datetime_utils.hpp`, `cast_string.hpp`, `timezones.hpp` | `truncate`, `rebase_gregorian_to_julian`, `rebase_julian_to_gregorian`, `parse_timestamp_strings_with_format`. |
-| `Like` | `like.hpp` | `spark_rapids_jni::like`. |
+| `Like` | `like.hpp` | `cudf_spark_jni::like`. |
 | `StringFunctions` | `reverse_strings.hpp`, `substring_index.hpp`, `number_converter.hpp`, `parse_uri.hpp` | `reverse_strings`, `substring_index`, `convert` (`conv`), `parse_uri`. |
