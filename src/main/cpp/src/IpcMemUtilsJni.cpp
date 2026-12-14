@@ -27,6 +27,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
@@ -192,10 +193,10 @@ bool send_payload_and_fds(
       env, "java/lang/IllegalArgumentException", ("socket path too long: " + path).c_str());
     return false;
   }
-  char payload[MAX_PAYLOAD];
-  env->GetByteArrayRegion(j_payload, 0, len, reinterpret_cast<jbyte*>(payload));
+  std::array<jbyte, MAX_PAYLOAD> payload;
+  env->GetByteArrayRegion(j_payload, 0, len, payload.data());
 
-  iovec iov{payload, static_cast<size_t>(len)};
+  iovec iov{payload.data(), static_cast<size_t>(len)};
   msghdr msg{};
   msg.msg_iov    = &iov;
   msg.msg_iovlen = 1;
@@ -270,7 +271,7 @@ int take_first_fd(msghdr& msg, int& n_fds)
  * a Java exception pending and no received fd left open, if the receive fails, the peer closed the
  * connection, or the message does not carry exactly one fd and a payload that fits.
  */
-int receive_one_fd(JNIEnv* env, int conn, char* payload, size_t capacity, ssize_t& len)
+int receive_one_fd(JNIEnv* env, int conn, void* payload, size_t capacity, ssize_t& len)
 {
   iovec iov{payload, capacity};
   alignas(cmsghdr) char ctrl[CMSG_SPACE(sizeof(int))];
@@ -428,9 +429,9 @@ JNIEXPORT jobject JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_acceptFd(
     }
     if (!wait_readable(env, conn.get(), timeout, deadline, "recvmsg")) { return nullptr; }
 
-    char payload[MAX_PAYLOAD];
+    std::array<jbyte, MAX_PAYLOAD> payload;
     ssize_t n;
-    int const fd = receive_one_fd(env, conn.get(), payload, sizeof(payload), n);
+    int const fd = receive_one_fd(env, conn.get(), payload.data(), payload.size(), n);
     if (fd < 0) { return nullptr; }
 
     jbyteArray out_payload = env->NewByteArray(static_cast<jsize>(n));
@@ -438,8 +439,7 @@ JNIEXPORT jobject JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_acceptFd(
       ::close(fd);
       return nullptr;
     }
-    env->SetByteArrayRegion(
-      out_payload, 0, static_cast<jsize>(n), reinterpret_cast<jbyte*>(payload));
+    env->SetByteArrayRegion(out_payload, 0, static_cast<jsize>(n), payload.data());
     jclass received_class = env->FindClass("com/nvidia/spark/rapids/jni/IpcMemUtils$ReceivedFd");
     jmethodID ctor =
       received_class == nullptr ? nullptr : env->GetMethodID(received_class, "<init>", "(I[BIII)V");
