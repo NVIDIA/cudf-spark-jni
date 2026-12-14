@@ -238,6 +238,76 @@ bool send_payload_and_fds(
   return true;
 }
 
+/**
+ * Returns the first fd in the SCM_RIGHTS parts of {@code msg}, or -1 if there is none, and closes
+ * every other one. Sets {@code n_fds} to the number of fds the message carried.
+ */
+int take_first_fd(msghdr& msg, int& n_fds)
+{
+  int fd = -1;
+  n_fds  = 0;
+  for (cmsghdr* c = CMSG_FIRSTHDR(&msg); c != nullptr; c = CMSG_NXTHDR(&msg, c)) {
+    if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) { continue; }
+    if (c->cmsg_len < CMSG_LEN(0)) { continue; }
+    size_t const count = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+    for (size_t i = 0; i < count; ++i) {
+      int f;
+      std::memcpy(&f, CMSG_DATA(c) + i * sizeof(int), sizeof(f));
+      if (fd < 0) {
+        fd = f;
+      } else {
+        ::close(f);
+      }
+      ++n_fds;
+    }
+  }
+  return fd;
+}
+
+/**
+ * Receives one message on {@code conn}: its payload into {@code payload}, of {@code capacity}
+ * bytes, and its length into {@code len}. Returns the one fd the message carried. Returns -1, with
+ * a Java exception pending and no received fd left open, if the receive fails, the peer closed the
+ * connection, or the message does not carry exactly one fd and a payload that fits.
+ */
+int receive_one_fd(JNIEnv* env, int conn, char* payload, size_t capacity, ssize_t& len)
+{
+  iovec iov{payload, capacity};
+  alignas(cmsghdr) char ctrl[CMSG_SPACE(sizeof(int))];
+  msghdr msg{};
+  msg.msg_iov        = &iov;
+  msg.msg_iovlen     = 1;
+  msg.msg_control    = ctrl;
+  msg.msg_controllen = sizeof(ctrl);
+  do {
+    len = ::recvmsg(conn, &msg, MSG_CMSG_CLOEXEC);
+  } while (len < 0 && errno == EINTR);
+  if (len < 0) {
+    throw_io(env, "recvmsg", errno);
+    return -1;
+  }
+
+  // Every fd the kernel installed is ours to close unless exactly one is handed to the caller.
+  int n_fds;
+  int const fd        = take_first_fd(msg, n_fds);
+  char const* problem = nullptr;
+  if (len == 0) {
+    problem = "the peer closed the connection without a message";
+  } else if (n_fds > 1 || (msg.msg_flags & MSG_CTRUNC) != 0) {
+    problem = "the message carried more than one fd";
+  } else if ((msg.msg_flags & MSG_TRUNC) != 0) {
+    problem = "payload longer than the maximum";
+  } else if (fd < 0) {
+    problem = "the message carried no SCM_RIGHTS fd";
+  }
+  if (problem != nullptr) {
+    if (fd >= 0) { ::close(fd); }
+    cudf::jni::throw_java_exception(env, IO_EXCEPTION_CLASS, problem);
+    return -1;
+  }
+  return fd;
+}
+
 }  // namespace
 
 extern "C" {
@@ -359,55 +429,9 @@ JNIEXPORT jobject JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_acceptFd(
     if (!wait_readable(env, conn.get(), timeout, deadline, "recvmsg")) { return nullptr; }
 
     char payload[MAX_PAYLOAD];
-    iovec iov{payload, sizeof(payload)};
-    alignas(cmsghdr) char ctrl[CMSG_SPACE(sizeof(int))];
-    msghdr msg{};
-    msg.msg_iov        = &iov;
-    msg.msg_iovlen     = 1;
-    msg.msg_control    = ctrl;
-    msg.msg_controllen = sizeof(ctrl);
     ssize_t n;
-    do {
-      n = ::recvmsg(conn.get(), &msg, MSG_CMSG_CLOEXEC);
-    } while (n < 0 && errno == EINTR);
-    if (n < 0) {
-      throw_io(env, "recvmsg", errno);
-      return nullptr;
-    }
-
-    // Every fd the kernel installed is ours to close unless exactly one is handed to the caller.
-    int fd    = -1;
-    int n_fds = 0;
-    for (cmsghdr* c = CMSG_FIRSTHDR(&msg); c != nullptr; c = CMSG_NXTHDR(&msg, c)) {
-      if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) { continue; }
-      if (c->cmsg_len < CMSG_LEN(0)) { continue; }
-      size_t const count = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
-      for (size_t i = 0; i < count; ++i) {
-        int f;
-        std::memcpy(&f, CMSG_DATA(c) + i * sizeof(int), sizeof(f));
-        if (fd < 0) {
-          fd = f;
-        } else {
-          ::close(f);
-        }
-        ++n_fds;
-      }
-    }
-    char const* problem = nullptr;
-    if (n == 0) {
-      problem = "the peer closed the connection without a message";
-    } else if (n_fds > 1 || (msg.msg_flags & MSG_CTRUNC) != 0) {
-      problem = "the message carried more than one fd";
-    } else if ((msg.msg_flags & MSG_TRUNC) != 0) {
-      problem = "payload longer than the maximum";
-    } else if (fd < 0) {
-      problem = "the message carried no SCM_RIGHTS fd";
-    }
-    if (problem != nullptr) {
-      if (fd >= 0) { ::close(fd); }
-      cudf::jni::throw_java_exception(env, IO_EXCEPTION_CLASS, problem);
-      return nullptr;
-    }
+    int const fd = receive_one_fd(env, conn.get(), payload, sizeof(payload), n);
+    if (fd < 0) { return nullptr; }
 
     jbyteArray out_payload = env->NewByteArray(static_cast<jsize>(n));
     if (out_payload == nullptr) {
