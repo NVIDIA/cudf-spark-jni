@@ -29,6 +29,7 @@
 #include <cerrno>
 #include <cstring>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -112,6 +113,80 @@ bool wait_readable(JNIEnv* env, int fd, int timeout_ms, char const* what)
       env,
       "java/net/SocketTimeoutException",
       (std::string(what) + " timed out after " + std::to_string(timeout_ms) + " ms").c_str());
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Connects to the listener at {@code j_path} and sends {@code j_payload} with {@code num_fds} fds
+ * in one SCM_RIGHTS message, or with no control part when {@code num_fds} is 0. The fds are not
+ * closed. Returns false, with a Java exception pending, if an argument is invalid or the connect or
+ * send fails.
+ */
+bool send_payload_and_fds(
+  JNIEnv* env, jstring j_path, jbyteArray j_payload, int const* fds, size_t num_fds)
+{
+  jsize const len = env->GetArrayLength(j_payload);
+  if (len < 1 || len > MAX_PAYLOAD) {
+    cudf::jni::throw_java_exception(
+      env,
+      "java/lang/IllegalArgumentException",
+      ("payload must be 1 to " + std::to_string(MAX_PAYLOAD) + " bytes: " + std::to_string(len))
+        .c_str());
+    return false;
+  }
+  std::string path;
+  if (!to_string(env, j_path, path)) { return false; }
+  sockaddr_un dest;
+  if (!to_sockaddr(path, dest)) {
+    cudf::jni::throw_java_exception(
+      env, "java/lang/IllegalArgumentException", ("socket path too long: " + path).c_str());
+    return false;
+  }
+  char payload[MAX_PAYLOAD];
+  env->GetByteArrayRegion(j_payload, 0, len, reinterpret_cast<jbyte*>(payload));
+
+  int sock = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+  if (sock < 0) {
+    throw_io(env, "socket(AF_UNIX, SOCK_SEQPACKET)", errno);
+    return false;
+  }
+  int rc;
+  do {
+    rc = ::connect(sock, reinterpret_cast<sockaddr*>(&dest), sizeof(dest));
+  } while (rc < 0 && errno == EINTR);
+  if (rc < 0) {
+    int err = errno;
+    ::close(sock);
+    throw_io(env, "connect(" + path + ")", err);
+    return false;
+  }
+
+  iovec iov{payload, static_cast<size_t>(len)};
+  msghdr msg{};
+  msg.msg_iov    = &iov;
+  msg.msg_iovlen = 1;
+  // operator new aligns the buffer for any fundamental type, so for cmsghdr.
+  std::vector<char> ctrl(num_fds > 0 ? CMSG_SPACE(num_fds * sizeof(int)) : 0);
+  if (num_fds > 0) {
+    msg.msg_control    = ctrl.data();
+    msg.msg_controllen = ctrl.size();
+    cmsghdr* c         = CMSG_FIRSTHDR(&msg);
+    c->cmsg_level      = SOL_SOCKET;
+    c->cmsg_type       = SCM_RIGHTS;
+    c->cmsg_len        = CMSG_LEN(num_fds * sizeof(int));
+    std::memcpy(CMSG_DATA(c), fds, num_fds * sizeof(int));
+  }
+
+  ssize_t n;
+  do {
+    n = ::sendmsg(sock, &msg, MSG_NOSIGNAL);
+  } while (n < 0 && errno == EINTR);
+  int const err = errno;
+  ::close(sock);
+  if (n < 0) {
+    throw_io(env, "sendmsg(" + path + ")", err);
     return false;
   }
   return true;
@@ -227,19 +302,29 @@ JNIEXPORT jobject JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_acceptFd(
       return nullptr;
     }
 
-    int fd = -1;
+    // Every fd the kernel installed is ours to close unless exactly one is handed to the caller.
+    int fd    = -1;
+    int n_fds = 0;
     for (cmsghdr* c = CMSG_FIRSTHDR(&msg); c != nullptr; c = CMSG_NXTHDR(&msg, c)) {
-      if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS &&
-          c->cmsg_len == CMSG_LEN(sizeof(int))) {
-        std::memcpy(&fd, CMSG_DATA(c), sizeof(fd));
-        break;
+      if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) { continue; }
+      if (c->cmsg_len < CMSG_LEN(0)) { continue; }
+      size_t const count = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+      for (size_t i = 0; i < count; ++i) {
+        int f;
+        std::memcpy(&f, CMSG_DATA(c) + i * sizeof(int), sizeof(f));
+        if (fd < 0) {
+          fd = f;
+        } else {
+          ::close(f);
+        }
+        ++n_fds;
       }
     }
     char const* problem = nullptr;
     if (n == 0) {
       problem = "the peer closed the connection without a message";
-    } else if ((msg.msg_flags & MSG_CTRUNC) != 0) {
-      problem = "control data truncated (more than one fd)";
+    } else if (n_fds > 1 || (msg.msg_flags & MSG_CTRUNC) != 0) {
+      problem = "the message carried more than one fd";
     } else if ((msg.msg_flags & MSG_TRUNC) != 0) {
       problem = "payload longer than the maximum";
     } else if (fd < 0) {
@@ -283,70 +368,27 @@ JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_sendFd(
   JNI_NULL_CHECK(env, j_payload, "payload is null", );
   JNI_TRY
   {
-    jsize const len = env->GetArrayLength(j_payload);
-    if (len < 1 || len > MAX_PAYLOAD) {
-      cudf::jni::throw_java_exception(
-        env,
-        "java/lang/IllegalArgumentException",
-        ("payload must be 1 to " + std::to_string(MAX_PAYLOAD) + " bytes: " + std::to_string(len))
-          .c_str());
-      return;
-    }
-    std::string path;
-    if (!to_string(env, j_path, path)) { return; }
-    sockaddr_un dest;
-    if (!to_sockaddr(path, dest)) {
-      cudf::jni::throw_java_exception(
-        env, "java/lang/IllegalArgumentException", ("socket path too long: " + path).c_str());
-      return;
-    }
-    char payload[MAX_PAYLOAD];
-    env->GetByteArrayRegion(j_payload, 0, len, reinterpret_cast<jbyte*>(payload));
-
-    int sock = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
-    if (sock < 0) {
-      throw_io(env, "socket(AF_UNIX, SOCK_SEQPACKET)", errno);
-      return;
-    }
-    int rc;
-    do {
-      rc = ::connect(sock, reinterpret_cast<sockaddr*>(&dest), sizeof(dest));
-    } while (rc < 0 && errno == EINTR);
-    if (rc < 0) {
-      int err = errno;
-      ::close(sock);
-      throw_io(env, "connect(" + path + ")", err);
-      return;
-    }
-
-    iovec iov{payload, static_cast<size_t>(len)};
-    alignas(cmsghdr) char ctrl[CMSG_SPACE(sizeof(int))];
-    std::memset(ctrl, 0, sizeof(ctrl));
-    msghdr msg{};
-    msg.msg_iov        = &iov;
-    msg.msg_iovlen     = 1;
-    msg.msg_control    = ctrl;
-    msg.msg_controllen = sizeof(ctrl);
-    cmsghdr* c         = CMSG_FIRSTHDR(&msg);
-    c->cmsg_level      = SOL_SOCKET;
-    c->cmsg_type       = SCM_RIGHTS;
-    c->cmsg_len        = CMSG_LEN(sizeof(int));
-    int const fd       = static_cast<int>(j_fd);
-    std::memcpy(CMSG_DATA(c), &fd, sizeof(fd));
-
-    ssize_t n;
-    do {
-      n = ::sendmsg(sock, &msg, MSG_NOSIGNAL);
-    } while (n < 0 && errno == EINTR);
-    int const err = errno;
-    ::close(sock);
-    if (n < 0) {
-      throw_io(env, "sendmsg(" + path + ")", err);
-      return;
-    }
-
+    int const fd = static_cast<int>(j_fd);
+    if (!send_payload_and_fds(env, j_path, j_payload, &fd, 1)) { return; }
     // The receiver now holds its own copy of the open file description.
     ::close(fd);
+  }
+  JNI_CATCH(env, );
+}
+
+JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_sendFdsForTest(
+  JNIEnv* env, jclass, jstring j_path, jbyteArray j_payload, jintArray j_fds)
+{
+  JNI_NULL_CHECK(env, j_path, "path is null", );
+  JNI_NULL_CHECK(env, j_payload, "payload is null", );
+  JNI_NULL_CHECK(env, j_fds, "fds is null", );
+  JNI_TRY
+  {
+    std::vector<int> fds(env->GetArrayLength(j_fds));
+    if (!fds.empty()) {
+      env->GetIntArrayRegion(j_fds, 0, static_cast<jsize>(fds.size()), fds.data());
+    }
+    send_payload_and_fds(env, j_path, j_payload, fds.data(), fds.size());
   }
   JNI_CATCH(env, );
 }

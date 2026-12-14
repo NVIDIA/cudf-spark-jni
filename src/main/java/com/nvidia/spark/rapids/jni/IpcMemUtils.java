@@ -121,6 +121,12 @@ public final class IpcMemUtils {
   public static native void sendFd(String path, byte[] payload, int fd);
 
   /**
+   * Test-only: connect to the socket listening at {@code path} and send {@code payload} with all
+   * of {@code fds} in one message, or with no fd when {@code fds} is empty. The fds are not closed.
+   */
+  static native void sendFdsForTest(String path, byte[] payload, int[] fds);
+
+  /**
    * Close {@code fd}: an fd from {@link #acceptFd} that the caller does not use, or an fd that
    * {@link #sendFd} left open after a failed send. The fd is released even if this throws.
    *

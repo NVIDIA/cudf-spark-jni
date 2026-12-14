@@ -28,6 +28,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -48,6 +49,13 @@ public class IpcMemUtilsTest {
 
   private static boolean isOpen(int fd) {
     return Files.exists(Paths.get("/proc/self/fd/" + fd));
+  }
+
+  /** How many fds this process has open, from /proc/self/fd. */
+  private static long openFdCount() throws IOException {
+    try (Stream<Path> fds = Files.list(Paths.get("/proc/self/fd"))) {
+      return fds.count();
+    }
   }
 
   /** This process's uid and gid, from /proc/self/status. */
@@ -110,6 +118,45 @@ public class IpcMemUtilsTest {
     } finally {
       IpcMemUtils.closeFdReceiver(listener, path);
     }
+  }
+
+  /**
+   * Send a message carrying {@code numFds} fds and check that acceptFd rejects it and leaves none
+   * of the received fds open. The sender's copies are closed before counting.
+   */
+  private void rejectedMessageLeavesNoReceivedFdOpen(int numFds) throws Exception {
+    String path = dir.resolve("recv.sock").toString();
+    int listener = IpcMemUtils.listenFdReceiver(path, 1);
+    try {
+      int[] fds = new int[numFds];
+      for (int i = 0; i < numFds; i++) {
+        fds[i] = IpcMemUtils.listenFdReceiver(dir.resolve("other" + i + ".sock").toString(), 1);
+      }
+      IpcMemUtils.sendFdsForTest(path, new byte[] {1}, fds);
+      for (int fd : fds) {
+        IpcMemUtils.closeFd(fd);
+      }
+      long before = openFdCount();
+      assertThrows(IOException.class, () -> IpcMemUtils.acceptFd(listener, 10_000));
+      assertEquals(before, openFdCount(), "acceptFd left a received fd open");
+    } finally {
+      IpcMemUtils.closeFdReceiver(listener, path);
+    }
+  }
+
+  @Test
+  void messageWithTwoFdsIsRejectedAndClosesBoth() throws Exception {
+    rejectedMessageLeavesNoReceivedFdOpen(2);
+  }
+
+  @Test
+  void messageWithThreeFdsIsRejectedAndClosesAll() throws Exception {
+    rejectedMessageLeavesNoReceivedFdOpen(3);
+  }
+
+  @Test
+  void messageWithNoFdIsRejected() throws Exception {
+    rejectedMessageLeavesNoReceivedFdOpen(0);
   }
 
   @Test
