@@ -22,6 +22,7 @@
 #include <cudf/dictionary/dictionary_column_view.hpp>
 #include <cudf/strings/string_view.cuh>
 #include <cudf/table/table_view.hpp>
+#include <cudf/utilities/concepts.hpp>
 #include <cudf/utilities/default_stream.hpp>
 #include <cudf/utilities/error.hpp>
 #include <cudf/utilities/traits.hpp>
@@ -52,7 +53,7 @@ struct java_big_decimal_bytes {
  * @param col The column to check
  * @throw cudf::logic_error if a DICTIONARY32 column has non-STRING keys
  */
-inline void check_dictionary_keys(cudf::column_view const& col)
+inline void check_dictionaries_hashable(cudf::column_view const& col)
 {
   if (col.type().id() == cudf::type_id::DICTIONARY32) {
     CUDF_EXPECTS(col.num_children() == 0 ||
@@ -62,20 +63,20 @@ inline void check_dictionary_keys(cudf::column_view const& col)
     return;
   }
   for (auto child = col.child_begin(); child != col.child_end(); ++child) {
-    check_dictionary_keys(*child);
+    check_dictionaries_hashable(*child);
   }
 }
 
 /**
- * @brief Checks every column of a table with `check_dictionary_keys`.
+ * @brief Checks every column of a table with `check_dictionaries_hashable`.
  *
  * @param input The table to check
  * @throw cudf::logic_error if a DICTIONARY32 column has non-STRING keys
  */
-inline void check_dictionary_keys(cudf::table_view const& input)
+inline void check_dictionaries_hashable(cudf::table_view const& input)
 {
   for (cudf::column_view const& col : input) {
-    check_dictionary_keys(col);
+    check_dictionaries_hashable(col);
   }
 }
 
@@ -86,7 +87,7 @@ inline void check_dictionary_keys(cudf::table_view const& input)
  * dictionary element, a null row returns `null_hash` like any other null element; otherwise the
  * key string the row's index refers to is hashed with `hash_function<cudf::string_view>`, so a
  * dictionary hashes exactly like its decoded STRING column. Keys must be STRING; callers check
- * this on the host with `check_dictionary_keys`.
+ * this on the host with `check_dictionaries_hashable`.
  *
  * @tparam hash_function Hash functor to use for hashing elements
  * @tparam Nullate A cudf::nullate type describing whether to check for nulls
@@ -104,16 +105,18 @@ class dictionary_aware_element_hasher {
   {
   }
 
-  template <typename T, CUDF_ENABLE_IF(not cudf::is_dictionary<T>())>
+  template <typename T>
   __device__ result_type operator()(cudf::column_device_view const& col,
                                     cudf::size_type row_index) const noexcept
+    requires(not cudf::concepts::dictionary<T>)
   {
     return _hasher.template operator()<T>(col, row_index);
   }
 
-  template <typename T, CUDF_ENABLE_IF(cudf::is_dictionary<T>())>
+  template <typename T>
   __device__ result_type operator()(cudf::column_device_view const& col,
                                     cudf::size_type row_index) const noexcept
+    requires(cudf::concepts::dictionary<T>)
   {
     if (_hasher._check_nulls && col.is_null(row_index)) { return _hasher._null_hash; }
     auto const keys      = col.child(cudf::dictionary_column_view::keys_column_index);

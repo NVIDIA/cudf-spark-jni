@@ -188,7 +188,7 @@ void check_hash_compatibility(cudf::table_view const& input)
     check_column(c);
   }
 
-  check_dictionary_keys(input);
+  check_dictionaries_hashable(input);
 }
 
 }  // namespace

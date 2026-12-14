@@ -488,7 +488,7 @@ std::unique_ptr<cudf::column> hive_hash(cudf::table_view const& input,
   if (input.num_columns() == 0 || input.num_rows() == 0) { return output; }
 
   check_nested_depth(input);
-  check_dictionary_keys(input);
+  check_dictionaries_hashable(input);
 
   bool const nullable = has_nested_nulls(input);
   auto const input_view =
