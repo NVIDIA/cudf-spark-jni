@@ -64,6 +64,40 @@ void throw_io(JNIEnv* env, std::string const& what, int err)
   cudf::jni::throw_java_exception(env, IO_EXCEPTION_CLASS, msg.c_str());
 }
 
+/** Owns a file descriptor and closes it when destroyed, unless release() handed it off. */
+class unique_fd {
+ public:
+  explicit unique_fd(int fd) noexcept : fd_(fd) {}
+  ~unique_fd() { reset(); }
+  unique_fd(unique_fd const&)            = delete;
+  unique_fd& operator=(unique_fd const&) = delete;
+  unique_fd(unique_fd&& other) noexcept : fd_(other.release()) {}
+  unique_fd& operator=(unique_fd&& other) noexcept
+  {
+    if (this != &other) {
+      reset();
+      fd_ = other.release();
+    }
+    return *this;
+  }
+  int get() const noexcept { return fd_; }
+  /** Gives up ownership: the fd is returned and not closed. */
+  int release() noexcept
+  {
+    int const fd = fd_;
+    fd_          = -1;
+    return fd;
+  }
+
+ private:
+  void reset() noexcept
+  {
+    if (fd_ >= 0) { ::close(fd_); }
+    fd_ = -1;
+  }
+  int fd_;
+};
+
 /** Largest payload sendFd sends and acceptFd receives with an fd. */
 constexpr int MAX_PAYLOAD = 4096;
 
@@ -178,28 +212,25 @@ bool send_payload_and_fds(
     std::memcpy(CMSG_DATA(c), fds, num_fds * sizeof(int));
   }
 
-  int sock = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
-  if (sock < 0) {
+  unique_fd const sock(::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0));
+  if (sock.get() < 0) {
     throw_io(env, "socket(AF_UNIX, SOCK_SEQPACKET)", errno);
     return false;
   }
   int rc;
   do {
-    rc = ::connect(sock, reinterpret_cast<sockaddr*>(&dest), sizeof(dest));
+    rc = ::connect(sock.get(), reinterpret_cast<sockaddr*>(&dest), sizeof(dest));
   } while (rc < 0 && errno == EINTR);
   if (rc < 0) {
-    int err = errno;
-    ::close(sock);
-    throw_io(env, "connect(" + path + ")", err);
+    throw_io(env, "connect(" + path + ")", errno);
     return false;
   }
 
   ssize_t n;
   do {
-    n = ::sendmsg(sock, &msg, MSG_NOSIGNAL);
+    n = ::sendmsg(sock.get(), &msg, MSG_NOSIGNAL);
   } while (n < 0 && errno == EINTR);
   int const err = errno;
-  ::close(sock);
   if (n < 0) {
     throw_io(env, "sendmsg(" + path + ")", err);
     return false;
@@ -228,41 +259,36 @@ JNIEXPORT jlongArray JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_listen
       return nullptr;
     }
     if (!remove_own_socket(env, path)) { return nullptr; }
-    int sock = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
-    if (sock < 0) {
+    unique_fd sock(::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0));
+    if (sock.get() < 0) {
       throw_io(env, "socket(AF_UNIX, SOCK_SEQPACKET)", errno);
       return nullptr;
     }
-    if (::bind(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
-      int err = errno;
-      ::close(sock);
-      throw_io(env, "bind(" + path + ")", err);
+    if (::bind(sock.get(), reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
+      throw_io(env, "bind(" + path + ")", errno);
       return nullptr;
     }
     // The socket file this listener created, so closeFdReceiver removes only this file and not
     // one a later listener created at the same path.
     struct stat st;
     if (::lstat(path.c_str(), &st) < 0) {
-      int err = errno;
-      ::close(sock);
-      throw_io(env, "lstat(" + path + ")", err);
+      throw_io(env, "lstat(" + path + ")", errno);
       return nullptr;
     }
-    if (::listen(sock, static_cast<int>(j_backlog)) < 0) {
-      int err = errno;
-      ::close(sock);
+    if (::listen(sock.get(), static_cast<int>(j_backlog)) < 0) {
+      int const err = errno;
       ::unlink(path.c_str());
       throw_io(env, "listen(" + path + ")", err);
       return nullptr;
     }
-    jlong vals[3] = {
-      static_cast<jlong>(sock), static_cast<jlong>(st.st_dev), static_cast<jlong>(st.st_ino)};
     jlongArray out = env->NewLongArray(3);
     if (out == nullptr) {
-      ::close(sock);
       ::unlink(path.c_str());
       return nullptr;
     }
+    jlong vals[3] = {static_cast<jlong>(sock.release()),
+                     static_cast<jlong>(st.st_dev),
+                     static_cast<jlong>(st.st_ino)};
     env->SetLongArrayRegion(out, 0, 3, vals);
     return out;
   }
@@ -273,10 +299,7 @@ JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_closeFdRecei
   JNIEnv* env, jclass, jint j_listen_fd, jstring j_path, jlong j_dev, jlong j_ino)
 {
   // The listening socket is closed on every return, after the socket file is handled.
-  struct fd_closer {
-    int fd;
-    ~fd_closer() { ::close(fd); }
-  } closer{static_cast<int>(j_listen_fd)};
+  unique_fd const listen_fd(static_cast<int>(j_listen_fd));
   JNI_NULL_CHECK(env, j_path, "path is null", );
   JNI_TRY
   {
@@ -315,28 +338,25 @@ JNIEXPORT jobject JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_acceptFd(
     auto const deadline =
       std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(timeout, 0));
     if (!wait_readable(env, listen_fd, timeout, deadline, "accept")) { return nullptr; }
-    int conn;
+    int accepted;
     do {
-      conn = ::accept4(listen_fd, nullptr, nullptr, SOCK_CLOEXEC);
-    } while (conn < 0 && errno == EINTR);
-    if (conn < 0) {
+      accepted = ::accept4(listen_fd, nullptr, nullptr, SOCK_CLOEXEC);
+    } while (accepted < 0 && errno == EINTR);
+    if (accepted < 0) {
       throw_io(env, "accept", errno);
       return nullptr;
     }
 
     // The connection is closed whatever the outcome. Only the received fd outlives this call.
-    struct conn_closer {
-      int fd;
-      ~conn_closer() { ::close(fd); }
-    } closer{conn};
+    unique_fd const conn(accepted);
 
     ucred cred{};
     socklen_t cred_len = sizeof(cred);
-    if (::getsockopt(conn, SOL_SOCKET, SO_PEERCRED, &cred, &cred_len) < 0) {
+    if (::getsockopt(conn.get(), SOL_SOCKET, SO_PEERCRED, &cred, &cred_len) < 0) {
       throw_io(env, "getsockopt(SO_PEERCRED)", errno);
       return nullptr;
     }
-    if (!wait_readable(env, conn, timeout, deadline, "recvmsg")) { return nullptr; }
+    if (!wait_readable(env, conn.get(), timeout, deadline, "recvmsg")) { return nullptr; }
 
     char payload[MAX_PAYLOAD];
     iovec iov{payload, sizeof(payload)};
@@ -348,7 +368,7 @@ JNIEXPORT jobject JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_acceptFd(
     msg.msg_controllen = sizeof(ctrl);
     ssize_t n;
     do {
-      n = ::recvmsg(conn, &msg, MSG_CMSG_CLOEXEC);
+      n = ::recvmsg(conn.get(), &msg, MSG_CMSG_CLOEXEC);
     } while (n < 0 && errno == EINTR);
     if (n < 0) {
       throw_io(env, "recvmsg", errno);
@@ -460,22 +480,20 @@ JNIEXPORT jint JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_connectForTe
         env, "java/lang/IllegalArgumentException", ("socket path too long: " + path).c_str());
       return -1;
     }
-    int sock = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
-    if (sock < 0) {
+    unique_fd sock(::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0));
+    if (sock.get() < 0) {
       throw_io(env, "socket(AF_UNIX, SOCK_SEQPACKET)", errno);
       return -1;
     }
     int rc;
     do {
-      rc = ::connect(sock, reinterpret_cast<sockaddr*>(&dest), sizeof(dest));
+      rc = ::connect(sock.get(), reinterpret_cast<sockaddr*>(&dest), sizeof(dest));
     } while (rc < 0 && errno == EINTR);
     if (rc < 0) {
-      int err = errno;
-      ::close(sock);
-      throw_io(env, "connect(" + path + ")", err);
+      throw_io(env, "connect(" + path + ")", errno);
       return -1;
     }
-    return static_cast<jint>(sock);
+    return static_cast<jint>(sock.release());
   }
   JNI_CATCH(env, -1);
 }
