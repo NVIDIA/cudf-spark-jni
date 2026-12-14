@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
@@ -62,7 +63,7 @@ bool to_sockaddr(std::string const& path, sockaddr_un& addr)
 /** {@code addr} as the generic address type that connect and bind take. */
 sockaddr const* as_sockaddr(sockaddr_un const& addr)
 {
-  return reinterpret_cast<sockaddr const*>(&addr);
+  return std::bit_cast<sockaddr const*>(&addr);
 }
 
 void throw_io(JNIEnv* env, std::string const& what, int err)
@@ -552,7 +553,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_getMemPoolA
     cudf::jni::auto_set_device(env);
     cuuint64_t value = 0;
     CUDF_CUDA_TRY(cudaMemPoolGetAttribute(
-      reinterpret_cast<cudaMemPool_t>(j_pool), static_cast<cudaMemPoolAttr>(j_attr), &value));
+      std::bit_cast<cudaMemPool_t>(j_pool), static_cast<cudaMemPoolAttr>(j_attr), &value));
     return static_cast<jlong>(value);
   }
   JNI_CATCH(env, 0);
@@ -564,7 +565,7 @@ Java_com_nvidia_spark_rapids_jni_IpcMemUtils_pointerAttributes(JNIEnv* env, jcla
   JNI_TRY
   {
     cudaPointerAttributes attr{};
-    cudaError_t rc = cudaPointerGetAttributes(&attr, reinterpret_cast<void const*>(j_ptr));
+    cudaError_t rc = cudaPointerGetAttributes(&attr, std::bit_cast<void const*>(j_ptr));
     if (rc != cudaSuccess) { cudaGetLastError(); }
     jlong vals[3] = {
       static_cast<jlong>(rc), static_cast<jlong>(attr.type), static_cast<jlong>(attr.device)};
