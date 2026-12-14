@@ -353,6 +353,20 @@ public class IpcMemUtilsTest {
   }
 
   @Test
+  void sendRejectsANegativeFdWithoutConnecting() throws Exception {
+    String path = dir.resolve("recv.sock").toString();
+    IpcMemUtils.FdReceiver listener = IpcMemUtils.listenFdReceiver(path, 1);
+    try {
+      assertThrows(IllegalArgumentException.class,
+          () -> IpcMemUtils.sendFd(path, new byte[] {1}, -1));
+      // Nothing connected, so the listener has nothing to accept.
+      assertThrows(SocketTimeoutException.class, () -> IpcMemUtils.acceptFd(listener.fd, 100));
+    } finally {
+      IpcMemUtils.closeFdReceiver(listener);
+    }
+  }
+
+  @Test
   void closeFdClosesTheFdAndRejectsOneThatIsNotOpen() throws Exception {
     int fd = IpcMemUtils.listenFdReceiver(dir.resolve("other.sock").toString(), 1).fd;
     assertTrue(isOpen(fd));

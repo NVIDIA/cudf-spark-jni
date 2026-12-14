@@ -209,6 +209,12 @@ bool send_payload_and_fds(
         .c_str());
     return false;
   }
+  // Checked before connecting, so an invalid fd does not reach the listener as a failed connection.
+  if (std::any_of(fds, fds + num_fds, [](int fd) { return fd < 0; })) {
+    cudf::jni::throw_java_exception(
+      env, "java/lang/IllegalArgumentException", "an fd to send is negative");
+    return false;
+  }
   std::string const path = cudf::jni::native_jstring(env, j_path);
   sockaddr_un dest;
   if (!to_sockaddr(path, dest)) {
