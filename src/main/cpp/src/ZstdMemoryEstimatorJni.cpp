@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, NVIDIA CORPORATION.
+ * Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -32,7 +32,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_ZstdMemoryEstimator_est
     length >= 0 && length <= ZSTD_FRAMEHEADERSIZE_MAX && length <= env->GetArrayLength(bytes),
     "Invalid header length",
     0);
-    jbyte header[ZSTD_FRAMEHEADERSIZE_MAX]{};
+  jbyte header[ZSTD_FRAMEHEADERSIZE_MAX]{};
   env->GetByteArrayRegion(bytes, 0, length, header);
   ZSTD_frameHeader parsed{};
   size_t const headerStatus = ZSTD_getFrameHeader(&parsed, header, length);
@@ -46,8 +46,8 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_ZstdMemoryEstimator_est
   if (parsed.frameType == ZSTD_skippableFrame) {
     // A skippable frame allocates no decoder workspace; estimating it would report only
     // the bare DCtx (~96 KB) and mislead persistent-memory accounting.
-    JNI_THROW_NEW(env, "java/io/IOException",
-                  "skippable frame: no streaming workspace to estimate", 0);
+    JNI_THROW_NEW(
+      env, "java/io/IOException", "skippable frame: no streaming workspace to estimate", 0);
   }
 
   // Re-parse via _fromFrame instead of estimating from parsed.windowSize: single-segment
