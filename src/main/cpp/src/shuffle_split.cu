@@ -15,6 +15,7 @@
  */
 
 #include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 #include "nvtx_ranges.hpp"
 #include "shuffle_split.hpp"
 #include "shuffle_split_detail.hpp"
@@ -321,7 +322,7 @@ struct buf_info_functor {
   template <typename T, typename... Args>
   std::enable_if_t<std::is_same_v<T, cudf::dictionary32>, void> operator()(Args&&...)
   {
-    CUDF_FAIL("Unsupported type");
+    JNI_FAIL("Unsupported type");
   }
 
  private:

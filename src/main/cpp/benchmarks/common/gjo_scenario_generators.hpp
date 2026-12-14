@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include "definitions.hpp"
+
 #include <cudf/utilities/error.hpp>
 
 #include <get_json_object.hpp>
@@ -786,7 +788,7 @@ inline dense_layout_spec make_dense_layout_spec(dense_layout layout)
               "dense nested-parent band leaves no byte for the member values",
               "dense nested-parent row width drifted from the requested band"};
   }
-  CUDF_FAIL("unhandled dense_layout");
+  JNI_FAIL("unhandled dense_layout");
 }
 
 struct dense_row_plan {

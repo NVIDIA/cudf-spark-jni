@@ -1215,7 +1215,7 @@ std::unique_ptr<column> convert_timestamp(column_view const& input,
       // Spark TimestampType).
       return convert_timestamp_tz<cudf::timestamp_ns>(
         input, transitions, tz_index, to_utc, stream, mr);
-    default: CUDF_FAIL("Unsupported timestamp unit for timezone conversion");
+    default: JNI_FAIL("Unsupported timestamp unit for timezone conversion");
   }
 }
 
@@ -1290,8 +1290,7 @@ std::unique_ptr<cudf::column> convert_orc_from_utc(cudf::column_view const& inpu
     case cudf::type_id::TIMESTAMP_MICROSECONDS:
       return convert_orc_from_utc_typed<cudf::timestamp_us>(input, reader, stream, mr);
     default:
-      CUDF_FAIL(
-        "ORC convertFromUtc input must be TIMESTAMP_MILLISECONDS or TIMESTAMP_MICROSECONDS");
+      JNI_FAIL("ORC convertFromUtc input must be TIMESTAMP_MILLISECONDS or TIMESTAMP_MICROSECONDS");
   }
 }
 
@@ -1352,7 +1351,7 @@ std::unique_ptr<cudf::column> convert_orc_to_spark(cudf::column_view const& inpu
       return dispatch.template operator()<orc_timestamp_kind::LOCAL>();
     case orc_timestamp_kind::INSTANT:
       return dispatch.template operator()<orc_timestamp_kind::INSTANT>();
-    default: CUDF_FAIL("Invalid ORC timestamp input kind");
+    default: JNI_FAIL("Invalid ORC timestamp input kind");
   }
 }
 

@@ -16,6 +16,7 @@
 
 #include "common/gjo_input_cache.hpp"
 #include "common/gjo_scenario_generators.hpp"
+#include "definitions.hpp"
 
 #include <cudf_test/column_wrapper.hpp>
 
@@ -102,7 +103,7 @@ inline std::span<int64_t const> scenario_num_paths(scenario_id scenario)
     case scenario_id::NESTED_DENSE:
     case scenario_id::MOSTLY_NULL_WIDE: return nested_dense;
   }
-  CUDF_FAIL("unhandled scenario");
+  JNI_FAIL("unhandled scenario");
 }
 
 constexpr std::uint64_t k_last_non_null_cache_scenario = 100;
@@ -216,7 +217,7 @@ std::pair<multi_paths, std::size_t> build_scenario_paths(scenario_id scenario,
     case scenario_id::MOSTLY_NULL_WIDE: return {sibling_rich_build_paths(num_paths), 0};
     case scenario_id::NESTED_DENSE: return {nested_dense_build_paths(num_paths, deep), 0};
   }
-  CUDF_FAIL("unhandled scenario");
+  JNI_FAIL("unhandled scenario");
 }
 
 // Cache flavor identifies row variants: rooted widths by path count, dense widths by member
@@ -279,9 +280,9 @@ std::vector<std::string> build_scenario_rows(scenario_id scenario,
       return sibling_rich_build_rows(rng, num_rows, member_count, num_paths, row_bytes);
     case scenario_id::NESTED_DENSE:
       return nested_dense_build_rows(rng, num_rows, member_count, num_paths, row_bytes, deep);
-    case scenario_id::MOSTLY_NULL_WIDE: CUDF_FAIL("handled by build_scenario_input");
+    case scenario_id::MOSTLY_NULL_WIDE: JNI_FAIL("handled by build_scenario_input");
   }
-  CUDF_FAIL("unhandled scenario");
+  JNI_FAIL("unhandled scenario");
 }
 
 std::unique_ptr<cudf::column> build_scenario_input(scenario_id scenario,

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "histogram.hpp"
 #include "utilities/iterator.cuh"
 
@@ -201,7 +202,7 @@ struct percentile_dispatcher {
   template <typename T, typename... Args>
   std::enable_if_t<!is_supported<T>(), output_type> operator()(Args&&...) const
   {
-    CUDF_FAIL("Unsupported type in histogram-to-percentile evaluation.");
+    JNI_FAIL("Unsupported type in histogram-to-percentile evaluation.");
   }
 
   template <typename T>

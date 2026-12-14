@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "exception_with_row_index.hpp"
 #include "nvtx_ranges.hpp"
 #include "round_float.hpp"
@@ -132,7 +133,7 @@ struct round_type_dispatcher {
   std::unique_ptr<cudf::column> operator()(Args&&...)
     requires(!std::is_floating_point_v<T>)
   {
-    CUDF_FAIL("Type not supported for cudf_spark_jni::round");
+    JNI_FAIL("Type not supported for cudf_spark_jni::round");
   }
 
   template <typename T>
@@ -153,7 +154,7 @@ struct round_type_dispatcher {
         if      (decimal_places == 0) return round_with<T, half_even_zero    >(input, decimal_places, stream, mr);
         else if (decimal_places >  0) return round_with<T, half_even_positive>(input, decimal_places, stream, mr);
         else                          return round_with<T, half_even_negative>(input, decimal_places, stream, mr);
-      default: CUDF_FAIL("Undefined rounding method");
+      default: JNI_FAIL("Undefined rounding method");
     }
     // clang-format on
   }
@@ -213,7 +214,7 @@ std::pair<int64_t, int64_t> compute_non_overflow_range(int32_t decimal_places,
   // Check rounding method
   bool half_up = (method == cudf::rounding_method::HALF_UP);
   if (!half_up && method != cudf::rounding_method::HALF_EVEN) {
-    CUDF_FAIL("Unsupported rounding method");
+    JNI_FAIL("Unsupported rounding method");
   }
 
   // Handle scale -19 for int64 (divisor would overflow int64)
@@ -302,7 +303,7 @@ struct find_overflow_dispatcher {
     if constexpr (std::is_integral_v<T>) {
       return find_first_overflow_for_integral_type<T>(input, decimal_places, method, stream);
     } else {
-      CUDF_FAIL("Unsupported type for overflow checking");
+      JNI_FAIL("Unsupported type for overflow checking");
     }
   }
 };

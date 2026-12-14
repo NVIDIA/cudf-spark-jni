@@ -269,7 +269,7 @@ inline scalar_decode_kind get_scalar_decode_kind(proto_encoding encoding)
     CUDF_EXPECTS(encoding == proto_encoding::DEFAULT,
                  "Unsigned varint protobuf extraction requires default encoding");
   } else {
-    CUDF_FAIL("Varint protobuf extraction requires an integral output type");
+    JNI_FAIL("Varint protobuf extraction requires an integral output type");
   }
   return get_scalar_decode_kind(
     std::is_floating_point_v<T> ? cudf::type_id::FLOAT32 : cudf::type_id::INT32, encoding);
@@ -750,8 +750,7 @@ inline std::unique_ptr<cudf::column> extract_typed_column(protobuf_field_decode_
       return extract_and_build_scalar_field_column<double>(
         field, message_data, loc_provider, num_items, decode_ctx, stream, mr);
     default:
-      CUDF_FAIL("Protobuf decode internal error: unsupported scalar type " +
-                cudf::type_to_name(dt));
+      JNI_FAIL("Protobuf decode internal error: unsupported scalar type " + cudf::type_to_name(dt));
   }
 }
 
@@ -803,8 +802,8 @@ inline std::unique_ptr<cudf::column> build_protobuf_field_values_column_shared(
         field, message_data, num_values, loc_provider, validity_fn, stream, mr);
     }
     default:
-      CUDF_FAIL("Protobuf decode: unsupported child output type id=" +
-                std::to_string(static_cast<int>(value_type.id())));
+      JNI_FAIL("Protobuf decode: unsupported child output type id=" +
+               std::to_string(static_cast<int>(value_type.id())));
   }
 }
 

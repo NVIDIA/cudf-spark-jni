@@ -15,6 +15,7 @@
  */
 
 #include "cast_string.hpp"
+#include "definitions.hpp"
 #include "json_utils.hpp"
 #include "nvtx_ranges.hpp"
 #include "utilities/iterator.cuh"
@@ -909,7 +910,7 @@ std::unique_ptr<cudf::column> convert_data_type(InputType&& input,
       if constexpr (input_is_column_ptr) {
         return std::move(input);
       } else {
-        CUDF_FAIL("Cannot convert data type to a chrono (date/time) type.");
+        JNI_FAIL("Cannot convert data type to a chrono (date/time) type.");
         return nullptr;
       }
     }
@@ -962,7 +963,7 @@ std::unique_ptr<cudf::column> convert_data_type(InputType&& input,
       }
     }
 
-    CUDF_FAIL("Unexpected column type for conversion.");
+    JNI_FAIL("Unexpected column type for conversion.");
     return nullptr;
   }  // d_type == cudf::type_id::STRING
 
@@ -1085,7 +1086,7 @@ std::unique_ptr<cudf::column> convert_data_type(InputType&& input,
     }
   }
 
-  CUDF_FAIL("Unexpected column type for conversion.");
+  JNI_FAIL("Unexpected column type for conversion.");
   return nullptr;
 }
 

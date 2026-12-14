@@ -15,6 +15,7 @@
  */
 
 #include "cast_string.hpp"
+#include "definitions.hpp"
 #include "nvtx_ranges.hpp"
 
 #include <cudf/column/column_device_view.cuh>
@@ -202,7 +203,7 @@ struct dispatch_decimal_to_non_ansi_string_fn {
                                      cuda::stream_ref,
                                      rmm::device_async_resource_ref) const
   {
-    CUDF_FAIL("Values for decimal_to_non_ansi_string function must be a decimal type.");
+    JNI_FAIL("Values for decimal_to_non_ansi_string function must be a decimal type.");
   }
 };
 

@@ -16,6 +16,7 @@
 
 #include "cast_string.hpp"
 #include "cudf_jni_apis.hpp"
+#include "definitions.hpp"
 #include "dtype_utils.hpp"
 #include "jni_utils.hpp"
 
@@ -328,7 +329,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_CastStrings_bytesToHex(
                                    {lv.offsets()});
         }
         case cudf::type_id::STRING: return col;
-        default: CUDF_FAIL("bytesToHex: unsupported input type, expected STRING or LIST<INT8>");
+        default: JNI_FAIL("bytesToHex: unsupported input type, expected STRING or LIST<INT8>");
       }
     }();
     auto const input = cudf::strings_column_view{str_col};

@@ -15,6 +15,7 @@
  */
 
 #include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 #include "protobuf/protobuf.hpp"
 #include "protobuf/protobuf_kernels.cuh"
 
@@ -302,7 +303,7 @@ struct FlatScalarCase {
             encode_fixed64_field(buf, fn, static_cast<double>(int_dist(rng)));
             break;
           case cudf::type_id::BOOL8: encode_varint_field(buf, fn, rng() % 2); break;
-          default: CUDF_FAIL("unsupported generated scalar type");
+          default: JNI_FAIL("unsupported generated scalar type");
         }
       }
       for (int i = 0; i < num_string_fields(); i++, fn++) {
@@ -385,7 +386,7 @@ struct NestedMessageCase {
             case cudf::type_id::STRING:
               encode_string_field(inner, i + 1, random_string(str_len_dist(rng)));
               break;
-            default: CUDF_FAIL("unsupported generated nested type");
+            default: JNI_FAIL("unsupported generated nested type");
           }
         }
       });
@@ -578,7 +579,7 @@ struct WideRepeatedMessageCase {
               case cudf::type_id::STRING:
                 encode_string_field(inner, field_number, random_string(str_len_dist(rng)));
                 break;
-              default: CUDF_FAIL("unsupported generated repeated child type");
+              default: JNI_FAIL("unsupported generated repeated child type");
             }
           }
         });
@@ -1060,7 +1061,7 @@ struct hidden_fields_case {
             encode_string_field(buf, i + 1, s);
             break;
           }
-          default: CUDF_FAIL("unsupported generated hidden-field type");
+          default: JNI_FAIL("unsupported generated hidden-field type");
         }
       }
     };

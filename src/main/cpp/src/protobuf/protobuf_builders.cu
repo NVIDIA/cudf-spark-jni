@@ -15,6 +15,7 @@
  */
 
 #include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 #include "protobuf/protobuf_kernels.cuh"
 
 #include <cudf/lists/stream_compaction.hpp>
@@ -236,7 +237,7 @@ std::unique_ptr<cudf::column> make_empty_column_safe(cudf::data_type dtype,
     case cudf::type_id::LIST:  // bytes
       return make_empty_list_column(cudf::make_empty_column(cudf::type_id::UINT8), stream, mr);
     case cudf::type_id::STRUCT:
-      CUDF_FAIL(
+      JNI_FAIL(
         "Protobuf decode internal error: use make_empty_struct_column_with_schema for STRUCT");
     default: return cudf::make_empty_column(dtype);
   }

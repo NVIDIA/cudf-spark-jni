@@ -15,6 +15,7 @@
  */
 
 #include "cast_string.hpp"
+#include "definitions.hpp"
 #include "ftos_converter.cuh"
 #include "nvtx_ranges.hpp"
 
@@ -104,7 +105,7 @@ struct dispatch_float_to_string_fn {
                                            cuda::stream_ref,
                                            rmm::device_async_resource_ref)
   {
-    CUDF_FAIL("Values for float_to_string function must be a float type.");
+    JNI_FAIL("Values for float_to_string function must be a float type.");
   }
 };
 

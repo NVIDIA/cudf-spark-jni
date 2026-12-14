@@ -15,6 +15,7 @@
  */
 
 #include "common/generate_input.hpp"
+#include "definitions.hpp"
 #include "json_utils.hpp"
 
 #include <cudf_test/column_wrapper.hpp>
@@ -873,7 +874,7 @@ void BM_from_json_to_raw_map_row_shape(nvbench::state& state)
     if (shape == "few_wide") { return {.value_width = 2'000, .row_count = 2'000}; }
     if (shape == "balanced") { return {.value_width = 100, .row_count = 40'000}; }
     if (shape == "many_narrow") { return {.value_width = 1, .row_count = 4'000'000}; }
-    CUDF_FAIL("Unknown shape: " + shape);
+    JNI_FAIL("Unknown shape: " + shape);
   }();
 
   auto const json_strings =
@@ -1035,7 +1036,7 @@ void BM_from_json_to_raw_map_number_types(nvbench::state& state)
     if (mix == "float_norm") { return {4, 3}; }
     if (mix == "nonnumeric") { return {7, 2}; }
     if (mix == "full") { return {0, 10}; }
-    CUDF_FAIL("Unknown value_mix: " + mix);
+    JNI_FAIL("Unknown value_mix: " + mix);
   }();
   auto const leading_zero_pct = static_cast<int>(state.get_int64("leading_zero_pct"));
   auto const num_rows         = static_cast<std::size_t>(state.get_int64("num_rows"));

@@ -622,7 +622,7 @@ std::unique_ptr<cudf::column> convert(convert_number_t const& input,
                                                               mr);
       } else {
         // MUST not be here
-        CUDF_FAIL("Input is string scalar, from base is int scalar, to base is int scalar");
+        JNI_FAIL("Input is string scalar, from base is int scalar, to base is int scalar");
       }
     }
   }
@@ -740,7 +740,7 @@ bool is_convert_overflow(convert_number_t const& input,
           mr);
       } else {
         // MUST not be here
-        CUDF_FAIL("Input is string scalar, from base is int scalar, to base is int scalar");
+        JNI_FAIL("Input is string scalar, from base is int scalar, to base is int scalar");
       }
     }
   }

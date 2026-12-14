@@ -15,6 +15,7 @@
  */
 
 #include "charset_decode.hpp"
+#include "definitions.hpp"
 #include "nvtx_ranges.hpp"
 
 #include <cudf/column/column_factories.hpp>
@@ -267,7 +268,7 @@ decode_result decode_charset(cudf::column_view const& input,
                std::invalid_argument);
   switch (charset) {
     case charset_type::GBK: return decode_gbk(input, action, stream, mr);
-    default: CUDF_FAIL("Unsupported charset type for decode");
+    default: JNI_FAIL("Unsupported charset type for decode");
   }
 }
 

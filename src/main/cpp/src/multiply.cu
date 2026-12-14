@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "exception_with_row_index_utilities.hpp"
 #include "multiply.hpp"
 #include "utilities.hpp"
@@ -302,7 +303,7 @@ struct dispatch_multiply {
           type, num_rows, left_accessor, right_accessor, check_overflow, both_valid, stream, mr);
       }
     } else {
-      CUDF_FAIL("Unsupported combination of inputs for multiplication.");
+      JNI_FAIL("Unsupported combination of inputs for multiplication.");
     }
   }
 
@@ -314,7 +315,7 @@ struct dispatch_multiply {
                                            cuda::stream_ref stream,
                                            rmm::device_async_resource_ref mr) const
   {
-    CUDF_FAIL("Unsupported type when multiply.");
+    JNI_FAIL("Unsupported type when multiply.");
   }
 };
 

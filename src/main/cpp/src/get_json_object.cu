@@ -840,7 +840,7 @@ path_staging stage_commands(path_batch const& paths,
         std::memcpy(h + name_pos, name.data(), name.size());
         name_pos += name.size();
       } else if (type != path_instruction_type::WILDCARD) {
-        CUDF_FAIL("Invalid path instruction type");
+        JNI_FAIL("Invalid path instruction type");
       }
       std::memcpy(h + command_pos, &cmd, sizeof(cmd));
       command_pos += sizeof(cmd);

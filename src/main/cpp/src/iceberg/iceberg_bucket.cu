@@ -15,6 +15,7 @@
  */
 
 #include "../nvtx_ranges.hpp"
+#include "definitions.hpp"
 #include "iceberg_bucket.hpp"
 
 #include <cudf/column/column_device_view.cuh>
@@ -459,8 +460,8 @@ std::unique_ptr<cudf::column> compute_bucket_impl(cudf::column_view const& input
       break;
     }
     default:
-      CUDF_FAIL("Unsupported type for bucket transform: " +
-                std::to_string(static_cast<int>(type_id)));
+      JNI_FAIL("Unsupported type for bucket transform: " +
+               std::to_string(static_cast<int>(type_id)));
   }
 
   return output;

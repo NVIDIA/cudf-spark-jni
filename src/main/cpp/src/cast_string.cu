@@ -827,7 +827,7 @@ struct string_to_integer_impl {
                                      cuda::stream_ref stream,
                                      rmm::device_async_resource_ref mr)
   {
-    CUDF_FAIL("Invalid integer column type");
+    JNI_FAIL("Invalid integer column type");
   }
 };
 
@@ -904,7 +904,7 @@ struct string_to_decimal_impl {
                                      cuda::stream_ref stream,
                                      rmm::device_async_resource_ref mr)
   {
-    CUDF_FAIL("Invalid decimal column type");
+    JNI_FAIL("Invalid decimal column type");
   }
 };
 
@@ -987,7 +987,7 @@ std::unique_ptr<column> string_to_decimal(int32_t precision,
     else if (precision <= cuda::std::numeric_limits<__int128_t>::digits10)
       return data_type(type_id::DECIMAL128, scale);
     else
-      CUDF_FAIL("Unable to support decimal with precision " + std::to_string(precision));
+      JNI_FAIL("Unable to support decimal with precision " + std::to_string(precision));
   }();
 
   if (string_col.size() == 0) {

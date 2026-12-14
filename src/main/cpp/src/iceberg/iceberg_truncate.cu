@@ -15,6 +15,7 @@
  */
 
 #include "../nvtx_ranges.hpp"
+#include "definitions.hpp"
 #include "iceberg_truncate.hpp"
 
 #include <cudf/column/column_device_view.cuh>
@@ -165,7 +166,7 @@ std::unique_ptr<cudf::column> truncate_integral_impl(cudf::column_view const& in
     // treat DECIMAL128 column as int128 column
     truncate_integral_and_fill<__int128_t>(output, *d_input, width, stream);
   } else {
-    CUDF_FAIL("Unsupported type for truncate_integral_impl");
+    JNI_FAIL("Unsupported type for truncate_integral_impl");
   }
   return output;
 }

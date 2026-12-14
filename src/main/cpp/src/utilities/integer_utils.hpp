@@ -39,7 +39,7 @@ JNI_HOST_DEVICE constexpr T round_up_safe(T value, T multiple)
 {
   if (cuda::ceil_div(value, multiple) > cuda::std::numeric_limits<T>::max() / multiple) {
 #ifndef __CUDA_ARCH__
-    CUDF_FAIL("Attempt to round up beyond the type's maximum value", cudf::data_type_error);
+    JNI_FAIL("Attempt to round up beyond the type's maximum value", cudf::data_type_error);
 #else
     assert(false && "Unreachable: Attempt to round up beyond the type's maximum value");
     cuda::std::unreachable();

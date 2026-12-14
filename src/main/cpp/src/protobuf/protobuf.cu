@@ -15,6 +15,7 @@
  */
 
 #include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 #include "nvtx_ranges.hpp"
 #include "protobuf/protobuf_kernels.cuh"
 
@@ -161,8 +162,8 @@ std::unique_ptr<cudf::column> make_null_column_with_schema(protobuf_schema const
         num_rows, std::move(children), num_rows, all_null_mask(), stream, mr);
     }
     default:
-      CUDF_FAIL("Protobuf decode internal error: unsupported output type " +
-                cudf::type_to_name(dtype));
+      JNI_FAIL("Protobuf decode internal error: unsupported output type " +
+               cudf::type_to_name(dtype));
   }
 }
 
@@ -844,8 +845,8 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
         }
         default:
           // Schema validation rejects unsupported output types before dispatch.
-          CUDF_FAIL("Protobuf decode internal error: unsupported repeated element type " +
-                    cudf::type_to_name(cudf::data_type{element_type}));
+          JNI_FAIL("Protobuf decode internal error: unsupported repeated element type " +
+                   cudf::type_to_name(cudf::data_type{element_type}));
       }
     }  // for (ri)
   }

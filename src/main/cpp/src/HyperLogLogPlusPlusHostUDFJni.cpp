@@ -15,6 +15,7 @@
  */
 
 #include "cudf_jni_apis.hpp"
+#include "definitions.hpp"
 #include "hyper_log_log_plus_plus.hpp"
 #include "hyper_log_log_plus_plus_host_udf.hpp"
 
@@ -38,7 +39,7 @@ Java_com_nvidia_spark_rapids_jni_HyperLogLogPlusPlusHostUDF_createHLLPPHostUDF(J
         case 1: return cudf_spark_jni::create_hllpp_reduction_merge_host_udf(precision);
         case 2: return cudf_spark_jni::create_hllpp_groupby_host_udf(precision);
         case 3: return cudf_spark_jni::create_hllpp_groupby_merge_host_udf(precision);
-        default: CUDF_FAIL("Invalid aggregation type.");
+        default: JNI_FAIL("Invalid aggregation type.");
       }
     }();
     CUDF_EXPECTS(udf_ptr != nullptr, "Invalid HyperLogLogPlusPlus(HLLPP) UDF instance.");

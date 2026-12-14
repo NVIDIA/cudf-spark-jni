@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "generate_input.hpp"
 #include "random_distribution_factory.cuh"
 
@@ -106,7 +107,7 @@ double get_distribution_mean(distribution_params<T> const& dist)
       else
         return dist.lower_bound - half_gauss_mean;
     }
-    default: CUDF_FAIL("Unsupported distribution type.");
+    default: JNI_FAIL("Unsupported distribution type.");
   }
 }
 
@@ -156,14 +157,14 @@ double avg_element_size(data_profile const& profile, cudf::data_type dtype);
 template <cudf::concepts::fixed_width T>
 double non_fixed_width_size(data_profile const& profile)
 {
-  CUDF_FAIL("Should not be called, use `size_of` for this type instead");
+  JNI_FAIL("Should not be called, use `size_of` for this type instead");
 }
 
 template <typename T>
   requires(not cudf::concepts::fixed_width<T>)
 double non_fixed_width_size(data_profile const& profile)
 {
-  CUDF_FAIL("not implemented!");
+  JNI_FAIL("not implemented!");
 }
 
 template <>
@@ -703,7 +704,7 @@ std::unique_ptr<cudf::column> create_random_column<cudf::dictionary32>(data_prof
                                                                        thrust::minstd_rand& engine,
                                                                        cudf::size_type num_rows)
 {
-  CUDF_FAIL("not implemented yet");
+  JNI_FAIL("not implemented yet");
 }
 
 template <>
@@ -767,7 +768,7 @@ std::unique_ptr<cudf::column> create_random_column<cudf::struct_view>(data_profi
     }
     children = std::move(parents);
   }
-  CUDF_FAIL("Reached unreachable code in struct column creation");
+  JNI_FAIL("Reached unreachable code in struct column creation");
 }
 
 template <typename T>
@@ -938,7 +939,7 @@ template <>
 std::unique_ptr<cudf::column> create_distinct_rows_column<cudf::dictionary32>(
   data_profile const& profile, thrust::minstd_rand& engine, cudf::size_type num_rows)
 {
-  CUDF_FAIL("not implemented yet");
+  JNI_FAIL("not implemented yet");
 }
 
 template <>
@@ -1172,7 +1173,7 @@ std::vector<cudf::type_id> get_type_or_group(int32_t id)
       case type_group_id::FIXED_POINT: return cudf::is_fixed_point;
       case type_group_id::COMPOUND: return cudf::is_compound;
       case type_group_id::NESTED: return cudf::is_nested;
-      default: CUDF_FAIL("Invalid data type group");
+      default: JNI_FAIL("Invalid data type group");
     }
   }();
   std::vector<cudf::type_id> types;

@@ -1313,7 +1313,7 @@ struct floating_point_to_decimal_dispatcher {
     requires(not supported_types<FloatType, DecimalType>())
   void operator()(Args...) const
   {
-    CUDF_FAIL("Unsupported types for floating_point_to_decimal_fn", cudf::data_type_error);
+    JNI_FAIL("Unsupported types for floating_point_to_decimal_fn", cudf::data_type_error);
   }
 
   template <typename FloatType, typename DecimalType>
