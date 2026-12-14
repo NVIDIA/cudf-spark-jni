@@ -391,6 +391,13 @@ public class IpcMemUtilsTest {
   }
 
   @Test
+  void listenRejectsABacklogBelowOne() {
+    String path = dir.resolve("recv.sock").toString();
+    assertThrows(IllegalArgumentException.class, () -> IpcMemUtils.listenFdReceiver(path, 0));
+    assertThrows(IllegalArgumentException.class, () -> IpcMemUtils.listenFdReceiver(path, -1));
+  }
+
+  @Test
   void emptyPathAndPathWithNulAreRejected() {
     // An empty path would bind an abstract-namespace socket, and a NUL would cut the path short.
     String withNul = dir + "/a\0b.sock";

@@ -388,6 +388,8 @@ JNIEXPORT jlongArray JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_listen
   JNIEnv* env, jclass, jstring j_path, jint j_backlog)
 {
   JNI_NULL_CHECK(env, j_path, "path is null", nullptr);
+  // listen(2) takes the backlog as unsigned, so a negative one would become the system maximum.
+  JNI_ARG_CHECK(env, j_backlog > 0, "backlog must be positive", nullptr);
   try {
     std::string const path = cudf::jni::native_jstring(env, j_path);
     sockaddr_un addr;

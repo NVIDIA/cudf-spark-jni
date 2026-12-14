@@ -151,10 +151,10 @@ public final class IpcMemUtils {
    * are the caller's to set. See the Security section of the class documentation.
    *
    * @param path the socket path, shorter than {@code sun_path} (108 bytes on Linux)
-   * @param backlog the {@code listen(2)} backlog: the number of connections that can wait between
-   *     a sender's {@code connect} and {@link #acceptFd} taking them. When the queue is full,
-   *     {@link #sendFd} blocks in {@code connect} until a connection is accepted. The kernel caps
-   *     it at {@code net.core.somaxconn}.
+   * @param backlog the {@code listen(2)} backlog, at least 1: the number of connections that can
+   *     wait between a sender's {@code connect} and {@link #acceptFd} taking them. When the queue
+   *     is full, {@link #sendFd} blocks in {@code connect} until a connection is accepted. The
+   *     kernel caps it at {@code net.core.somaxconn}.
    * @return the listening socket and the socket file it created, for {@link #acceptFd} and
    *     {@link #closeFdReceiver}
    * @throws java.io.IOException if a file other than this user's socket is at {@code path}, or
