@@ -363,8 +363,11 @@ int receive_one_fd(JNIEnv* env,
   char const* problem = nullptr;
   if (len == 0) {
     problem = "the peer closed the connection without a message";
-  } else if (n_fds > 1 || (msg.msg_flags & MSG_CTRUNC) != 0) {
+  } else if (n_fds > 1) {
     problem = "the message carried more than one fd";
+  } else if ((msg.msg_flags & MSG_CTRUNC) != 0) {
+    // Also set when this process is at its fd limit and the kernel installed none.
+    problem = "control message truncated: more than one fd, or this process is at its fd limit";
   } else if ((msg.msg_flags & MSG_TRUNC) != 0) {
     problem = "payload longer than the maximum";
   } else if (fd < 0) {
