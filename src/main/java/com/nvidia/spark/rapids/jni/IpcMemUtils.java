@@ -168,8 +168,8 @@ public final class IpcMemUtils {
    * caller serving many senders logs the failure and calls this again.
    *
    * @param listenFd the {@link FdReceiver#fd} of a listener from {@link #listenFdReceiver}
-   * @param timeoutMs the most to wait for a connection, and then for its message. Negative
-   *     waits without a limit.
+   * @param timeoutMs the most this call waits in total, for a connection and then for its
+   *     message. Negative waits without a limit.
    * @return the fd, the payload and the sender's credentials
    * @throws java.net.SocketTimeoutException if no connection or message arrives in time
    * @throws java.io.IOException if the message carries no fd or more than one, its payload is
@@ -196,6 +196,12 @@ public final class IpcMemUtils {
    * of {@code fds} in one message, or with no fd when {@code fds} is empty. The fds are not closed.
    */
   static native void sendFdsForTest(String path, byte[] payload, int[] fds);
+
+  /**
+   * Test-only: connect to the socket listening at {@code path} without sending anything, and
+   * return the connected socket's fd, which the caller closes.
+   */
+  static native int connectForTest(String path);
 
   /**
    * Close {@code fd}, for example an fd from {@link #acceptFd} that the caller does not use, or an

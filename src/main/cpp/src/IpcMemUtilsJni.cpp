@@ -26,7 +26,9 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -94,15 +96,27 @@ bool remove_own_socket(JNIEnv* env, std::string const& path)
 }
 
 /**
- * Waits until {@code fd} is readable. A negative timeout waits without a limit. Returns false,
+ * Waits until {@code fd} is readable or {@code deadline} passes. A negative {@code timeout_ms}
+ * waits without a limit and ignores {@code deadline}. The remaining time is computed again before
+ * every poll, so a poll interrupted by a signal does not restart the full timeout. Returns false,
  * with a java.net.SocketTimeoutException or IOException pending, on timeout or error.
  */
-bool wait_readable(JNIEnv* env, int fd, int timeout_ms, char const* what)
+bool wait_readable(JNIEnv* env,
+                   int fd,
+                   int timeout_ms,
+                   std::chrono::steady_clock::time_point deadline,
+                   char const* what)
 {
   pollfd p{fd, POLLIN, 0};
   int rc;
   do {
-    rc = ::poll(&p, 1, timeout_ms < 0 ? -1 : timeout_ms);
+    int wait_ms = -1;
+    if (timeout_ms >= 0) {
+      auto const left =
+        std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+      wait_ms = static_cast<int>(std::max<std::chrono::milliseconds::rep>(0, left.count()));
+    }
+    rc = ::poll(&p, 1, wait_ms);
   } while (rc < 0 && errno == EINTR);
   if (rc < 0) {
     throw_io(env, std::string("poll before ") + what, errno);
@@ -297,7 +311,10 @@ JNIEXPORT jobject JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_acceptFd(
   {
     int const listen_fd = static_cast<int>(j_listen_fd);
     int const timeout   = static_cast<int>(j_timeout_ms);
-    if (!wait_readable(env, listen_fd, timeout, "accept")) { return nullptr; }
+    // One deadline for the whole call: the wait for a connection and the wait for its message.
+    auto const deadline =
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(timeout, 0));
+    if (!wait_readable(env, listen_fd, timeout, deadline, "accept")) { return nullptr; }
     int conn;
     do {
       conn = ::accept4(listen_fd, nullptr, nullptr, SOCK_CLOEXEC);
@@ -319,7 +336,7 @@ JNIEXPORT jobject JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_acceptFd(
       throw_io(env, "getsockopt(SO_PEERCRED)", errno);
       return nullptr;
     }
-    if (!wait_readable(env, conn, timeout, "recvmsg")) { return nullptr; }
+    if (!wait_readable(env, conn, timeout, deadline, "recvmsg")) { return nullptr; }
 
     char payload[MAX_PAYLOAD];
     iovec iov{payload, sizeof(payload)};
@@ -426,6 +443,41 @@ JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_sendFdsForTe
     send_payload_and_fds(env, j_path, j_payload, fds.data(), fds.size());
   }
   JNI_CATCH(env, );
+}
+
+JNIEXPORT jint JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_connectForTest(JNIEnv* env,
+                                                                                   jclass,
+                                                                                   jstring j_path)
+{
+  JNI_NULL_CHECK(env, j_path, "path is null", -1);
+  JNI_TRY
+  {
+    std::string path;
+    if (!to_string(env, j_path, path)) { return -1; }
+    sockaddr_un dest;
+    if (!to_sockaddr(path, dest)) {
+      cudf::jni::throw_java_exception(
+        env, "java/lang/IllegalArgumentException", ("socket path too long: " + path).c_str());
+      return -1;
+    }
+    int sock = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (sock < 0) {
+      throw_io(env, "socket(AF_UNIX, SOCK_SEQPACKET)", errno);
+      return -1;
+    }
+    int rc;
+    do {
+      rc = ::connect(sock, reinterpret_cast<sockaddr*>(&dest), sizeof(dest));
+    } while (rc < 0 && errno == EINTR);
+    if (rc < 0) {
+      int err = errno;
+      ::close(sock);
+      throw_io(env, "connect(" + path + ")", err);
+      return -1;
+    }
+    return static_cast<jint>(sock);
+  }
+  JNI_CATCH(env, -1);
 }
 
 JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_closeFd(JNIEnv* env,

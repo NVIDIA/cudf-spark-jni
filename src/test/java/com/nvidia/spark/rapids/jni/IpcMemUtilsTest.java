@@ -28,6 +28,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -172,6 +173,35 @@ public class IpcMemUtilsTest {
     try {
       assertThrows(SocketTimeoutException.class, () -> IpcMemUtils.acceptFd(listener.fd, 100));
     } finally {
+      IpcMemUtils.closeFdReceiver(listener);
+    }
+  }
+
+  @Test
+  void acceptTimeoutCoversTheConnectionAndTheMessage() throws Exception {
+    String path = dir.resolve("recv.sock").toString();
+    IpcMemUtils.FdReceiver listener = IpcMemUtils.listenFdReceiver(path, 1);
+    // Connects 400 ms into a 600 ms timeout and never sends, so the message never arrives.
+    AtomicInteger conn = new AtomicInteger(-1);
+    Thread sender = new Thread(() -> {
+      try {
+        Thread.sleep(400);
+        conn.set(IpcMemUtils.connectForTest(path));
+      } catch (Exception e) {
+        throw new RuntimeException(e);
+      }
+    });
+    sender.start();
+    try {
+      long start = System.nanoTime();
+      assertThrows(SocketTimeoutException.class, () -> IpcMemUtils.acceptFd(listener.fd, 600));
+      long ms = (System.nanoTime() - start) / 1_000_000;
+      assertTrue(ms < 900, "acceptFd with a 600 ms timeout returned after " + ms + " ms");
+    } finally {
+      sender.join();
+      if (conn.get() >= 0) {
+        IpcMemUtils.closeFd(conn.get());
+      }
       IpcMemUtils.closeFdReceiver(listener);
     }
   }
