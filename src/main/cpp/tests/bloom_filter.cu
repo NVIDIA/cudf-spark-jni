@@ -49,7 +49,7 @@ TEST_F(BloomFilterTest, InitializationV1)
                                                             cudf::get_default_stream());
 
     auto const bloom_filter_size = expected[idx] * sizeof(int64_t);
-    JNI_EXPECTS(bloom_filter->view().size() ==
+    JNI_EXPECTS(static_cast<std::size_t>(bloom_filter->view().size()) ==
                   cudf_spark_jni::bloom_filter_header_v1_size_bytes + bloom_filter_size,
                 "Bloom filter not of expected size");
 
@@ -223,7 +223,7 @@ TEST_F(BloomFilterTest, InitializationV2)
                                                             cudf::get_default_stream());
 
     auto const bloom_filter_size = expected[idx] * sizeof(int64_t);
-    JNI_EXPECTS(bloom_filter->view().size() ==
+    JNI_EXPECTS(static_cast<std::size_t>(bloom_filter->view().size()) ==
                   cudf_spark_jni::bloom_filter_header_v2_size_bytes + bloom_filter_size,
                 "Bloom filter not of expected size");
 

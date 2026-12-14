@@ -280,7 +280,7 @@ rmm::device_uvector<TreeDepthT> compute_node_levels(std::size_t num_nodes,
                                 node_levels.begin(),
                                 is_node{},
                                 stream);
-  JNI_EXPECTS(cuda::std::distance(node_levels.begin(), copy_end) == num_nodes,
+  JNI_EXPECTS(cuda::std::distance(node_levels.begin(), copy_end) == static_cast<int64_t>(num_nodes),
               "Node level count mismatch.");
 
   if (debug_from_json) { print_debug(node_levels, "Node levels", ", ", stream); }
@@ -299,8 +299,9 @@ rmm::device_uvector<NodeIndexT> compute_node_to_token_index_map(
                                 node_token_ids.begin(),
                                 is_node{},
                                 stream);
-  JNI_EXPECTS(cuda::std::distance(node_token_ids.begin(), copy_end) == num_nodes,
-              "Invalid computation for node-to-token-index map.");
+  JNI_EXPECTS(
+    cuda::std::distance(node_token_ids.begin(), copy_end) == static_cast<int64_t>(num_nodes),
+    "Invalid computation for node-to-token-index map.");
 
   if (debug_from_json) { print_map_debug(node_token_ids, "Node-to-token-index map", stream); }
   return node_token_ids;

@@ -109,13 +109,13 @@ TEST_F(DefinitionsTest, KernelAndHostDeviceMacros)
   rmm::device_buffer data(bytes, stream);
   auto* const d_data = static_cast<int*>(data.data());
 
-  ASSERT_EQ(cudaMemcpyAsync(d_data, host.data(), bytes, cudaMemcpyDefault, stream.value()),
+  ASSERT_EQ(cudaMemcpyAsync(d_data, host.data(), bytes, cudaMemcpyDefault, stream.get()),
             cudaSuccess);
-  add_one_kernel<<<1, static_cast<unsigned int>(host.size()), 0, stream.value()>>>(d_data);
+  add_one_kernel<<<1, static_cast<unsigned int>(host.size()), 0, stream.get()>>>(d_data);
   ASSERT_EQ(cudaGetLastError(), cudaSuccess);
-  ASSERT_EQ(cudaMemcpyAsync(host.data(), d_data, bytes, cudaMemcpyDefault, stream.value()),
+  ASSERT_EQ(cudaMemcpyAsync(host.data(), d_data, bytes, cudaMemcpyDefault, stream.get()),
             cudaSuccess);
-  stream.synchronize();
+  stream.sync();
 
   EXPECT_EQ(host, (std::vector<int>{2, 3, 4, 5}));
 }
