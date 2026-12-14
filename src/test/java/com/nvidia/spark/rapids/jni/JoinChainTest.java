@@ -50,6 +50,19 @@ public class JoinChainTest {
   }
 
   /**
+   * Builds a presence-bitmask device buffer from host words (bit i set = output row i
+   * present).
+   */
+  private static DeviceMemoryBuffer deviceBits(int... words) {
+    HostMemoryBuffer host = HostMemoryBuffer.allocate((long) words.length * 4);
+    host.setInts(0, words, 0, words.length);
+    DeviceMemoryBuffer dev = DeviceMemoryBuffer.allocate((long) words.length * 4);
+    dev.copyFromHostBuffer(host, 0, (long) words.length * 4);
+    host.close();
+    return dev;
+  }
+
+  /**
    * Copies a device INT32 buffer to a host buffer and decodes ints.
    */
   private static int[] readIntBuffer(DeviceMemoryBuffer buffer) {
@@ -276,6 +289,160 @@ public class JoinChainTest {
         chain.advance(link2, JoinChain.JOIN_LEFT_OUTER);
       }
       assertEquals(2, chain.size());
+    }
+  }
+
+  @Test
+  void testAbsentSelectionSeedMaterializes() {
+    // Seed {2,0,1} with position 0 absent: the LEFT link emits only present positions
+    // {1,2} and the fact axis composes through the seed map to fact rows {0,1}.
+    try (ColumnVector factKeys = ColumnVector.fromInts(3, 1, 4);
+         ColumnVector dimKeys = ColumnVector.fromInts(1, 5);
+         Table fact = new Table(factKeys);
+         Table dim = new Table(dimKeys);
+         DeviceMemoryBuffer map = deviceInts(2, 0, 1);
+         DeviceMemoryBuffer presence = deviceBits(0b110);
+         JoinChain chain = JoinChain.create(3, JoinChain.AXIS_EXPLICIT, map, presence, 0, 1)) {
+
+      try (JoinChain.ChainLink link = chain.probe(fact, dim, JoinChain.JOIN_LEFT_OUTER, true)) {
+        chain.advance(link, JoinChain.JOIN_LEFT_OUTER);
+      }
+      assertEquals(2, chain.size());
+
+      try (Table gathered = chain.materialize(new Table[]{fact, dim}, new int[]{0, 1},
+          new int[]{0, 0})) {
+        assertEquals(2, gathered.getRowCount());
+        // Fact values {3,1}: the absent seed row never participates.
+        assertEquals(Arrays.asList(3, 1), readColumn(gathered, 0));
+        // Value 1 matches build row 0; value 3 misses.
+        assertEquals(Arrays.asList(null, 1), readColumn(gathered, 1));
+      }
+    }
+  }
+
+  @Test
+  void testEmptyBuildLeftOuterNullFills() {
+    // An empty build table makes every LEFT_OUTER output row unmatched: all NULL dim fill.
+    try (ColumnVector factKeys = ColumnVector.fromInts(3, 1, 4);
+         ColumnVector emptyKeys = ColumnVector.fromInts();
+         Table fact = new Table(factKeys);
+         Table emptyDim = new Table(emptyKeys);
+         JoinChain chain = JoinChain.createIdentity(3)) {
+
+      try (JoinChain.ChainLink link = chain.probe(fact, emptyDim, JoinChain.JOIN_LEFT_OUTER,
+          true)) {
+        chain.advance(link, JoinChain.JOIN_LEFT_OUTER);
+      }
+      assertEquals(3, chain.size());
+
+      try (Table gathered = chain.materialize(new Table[]{fact, emptyDim}, new int[]{0, 1},
+          new int[]{0, 0})) {
+        assertEquals(3, gathered.getRowCount());
+        assertEquals(Arrays.asList(3, 1, 4), readColumn(gathered, 0));
+        assertEquals(Arrays.asList(null, null, null), readColumn(gathered, 1));
+      }
+    }
+  }
+
+  @Test
+  void testZeroMatchInnerThenLeftOuterStaysEmpty() {
+    // A 0-match INNER compacts the chain row space to 0; a following LEFT_OUTER probes a
+    // 0-row selection and emits nothing — the chain stays empty (the compacted row space
+    // is the contract, not a re-expansion to the original fact rows).
+    try (ColumnVector factKeys = ColumnVector.fromInts(3, 1, 4);
+         ColumnVector dimKeys = ColumnVector.fromInts(5, 9);
+         Table fact = new Table(factKeys);
+         Table dim = new Table(dimKeys);
+         JoinChain chain = JoinChain.createIdentity(3)) {
+
+      try (JoinChain.ChainLink link = chain.probe(fact, dim, JoinChain.JOIN_INNER, true)) {
+        chain.advance(link, JoinChain.JOIN_INNER);
+      }
+      assertEquals(0, chain.size());
+
+      try (JoinChain.ChainLink link2 = chain.probe(fact, dim, JoinChain.JOIN_LEFT_OUTER, true)) {
+        chain.advance(link2, JoinChain.JOIN_LEFT_OUTER);
+      }
+      assertEquals(0, chain.size());
+
+      try (Table gathered = chain.materialize(new Table[]{fact, dim, dim},
+          new int[]{0, 1, 1}, new int[]{0, 0, 0})) {
+        assertEquals(0, gathered.getRowCount());
+      }
+    }
+  }
+
+  @Test
+  void testHashBuildReusedAcrossProbes() {
+    // Two LEFT_OUTER probes against one prebuilt hash build must produce the same links
+    // as per-call probes: the build table is retained and reused, not rebuilt.
+    try (ColumnVector factKeys = ColumnVector.fromInts(3, 1, 4);
+         ColumnVector dimKeys = ColumnVector.fromInts(1, 5);
+         Table fact = new Table(factKeys);
+         Table dim = new Table(dimKeys);
+         JoinChain chain = JoinChain.createIdentity(3);
+         JoinChain.HashBuild build = JoinChain.HashBuild.build(dim, true)) {
+
+      for (int repeat = 0; repeat < 2; repeat++) {
+        try (JoinChain.ChainLink link = chain.probe(fact, build, JoinChain.JOIN_LEFT_OUTER)) {
+          chain.advance(link, JoinChain.JOIN_LEFT_OUTER);
+        }
+        assertEquals(3, chain.size());
+      }
+
+      try (Table gathered = chain.materialize(new Table[]{fact, dim, dim},
+          new int[]{0, 1, 1}, new int[]{0, 0, 0})) {
+        assertEquals(3, gathered.getRowCount());
+        assertEquals(Arrays.asList(null, 1, null), readColumn(gathered, 1));
+        assertEquals(Arrays.asList(null, 1, null), readColumn(gathered, 2));
+      }
+    }
+  }
+
+  @Test
+  void testAdvanceKindMismatchRejected() {
+    // Advancing a LEFT_OUTER link with JOIN_INNER must throw instead of bypassing the
+    // chain-final finalize contract.
+    try (ColumnVector factKeys = ColumnVector.fromInts(3, 1);
+         ColumnVector dimKeys = ColumnVector.fromInts(1);
+         Table fact = new Table(factKeys);
+         Table dim = new Table(dimKeys);
+         JoinChain chain = JoinChain.createIdentity(2)) {
+      JoinChain.ChainLink link = chain.probe(fact, dim, JoinChain.JOIN_LEFT_OUTER, true);
+      assertThrows(IllegalArgumentException.class, () -> chain.advance(link,
+          JoinChain.JOIN_INNER));
+      link.close();
+    }
+  }
+
+  @Test
+  void testZeroRowCountIdentitySeedRejected() {
+    // A 0-row identity seed is rejected loudly (the seeded chain requires non-empty
+    // selection); the empty-chain path is JoinChain.createEmpty.
+    assertThrows(ai.rapids.cudf.CudfException.class, () -> JoinChain.createIdentity(0));
+  }
+
+  @Test
+  void testEmptyChainRightOuterOverZeroRowFact() {
+    // RIGHT_OUTER over a 0-row fact via the unseeded chain: every build row is unmatched.
+    try (ColumnVector emptyKeys = ColumnVector.fromInts();
+         Table emptyFact = new Table(emptyKeys);
+         ColumnVector dimKeys = ColumnVector.fromInts(1, 5);
+         Table dim = new Table(dimKeys);
+         JoinChain chain = JoinChain.createEmpty()) {
+
+      try (JoinChain.ChainLink link = chain.probe(emptyFact, dim, JoinChain.JOIN_RIGHT_OUTER,
+          true)) {
+        chain.advance(link, JoinChain.JOIN_RIGHT_OUTER);
+      }
+      assertEquals(2, chain.size());
+
+      try (Table gathered = chain.materialize(new Table[]{emptyFact, dim}, new int[]{0, 1},
+          new int[]{0, 0})) {
+        assertEquals(2, gathered.getRowCount());
+        assertEquals(Arrays.asList(null, null), readColumn(gathered, 0));
+        assertEquals(Arrays.asList(1, 5), readColumn(gathered, 1));
+      }
     }
   }
 }

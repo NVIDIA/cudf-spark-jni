@@ -16,8 +16,7 @@
 
 package com.nvidia.spark.rapids.jni;
 
-import java.util.Arrays;
-
+import ai.rapids.cudf.ColumnVector;
 import ai.rapids.cudf.DeviceMemoryBuffer;
 import ai.rapids.cudf.NativeDepsLoader;
 import ai.rapids.cudf.Table;
@@ -85,11 +84,14 @@ public final class JoinChain implements AutoCloseable {
       throw new IllegalArgumentException("chain row count must not be negative");
     }
     long mapAddr = map == null ? 0 : map.getAddress();
-    int mapLen = map == null ? 0 : (int) map.getLength();
+    long mapLen = map == null ? 0 : map.getLength();
     long presenceAddr = presence == null ? 0 : presence.getAddress();
-    int presenceLen = presence == null ? 0 : (int) presence.getLength();
+    long presenceLen = presence == null ? 0 : presence.getLength();
     long handle = nativeChainCreate(numRows, kind, mapAddr, mapLen, presenceAddr, presenceLen,
         offset, stride);
+    if (handle == 0) {
+      throw new IllegalStateException("native chain creation failed without an exception");
+    }
     return new JoinChain(handle);
   }
 
@@ -100,6 +102,20 @@ public final class JoinChain implements AutoCloseable {
    */
   public static JoinChain createIdentity(int numRows) {
     return create(numRows, AXIS_IDENTITY, null, null, 0, 1);
+  }
+
+  /**
+   * Creates an unseeded chain: the first {@link #advance} installs the fact axis from the
+   * link itself. This is the only way to drive RIGHT_OUTER or FULL_OUTER over a 0-row
+   * fact table (a 0-row seed is rejected by the seeded constructor).
+   * @return a new unseeded chain
+   */
+  public static JoinChain createEmpty() {
+    long handle = nativeChainCreateEmpty();
+    if (handle == 0) {
+      throw new IllegalStateException("native chain creation failed without an exception");
+    }
+    return new JoinChain(handle);
   }
 
   /**
@@ -133,7 +149,33 @@ public final class JoinChain implements AutoCloseable {
     if (link == 0) {
       throw new IllegalStateException("native probe failed without an exception");
     }
-    return new ChainLink(link);
+    return new ChainLink(link, joinKind);
+  }
+
+  /**
+   * Probes one join against the chain's current fact axis using a prebuilt hash table,
+   * producing a link that {@link #advance} consumes. Stream-batch fact tables reuse the
+   * same {@link HashBuild} instead of rebuilding the hash table per batch.
+   * @param factKeys the join's probe-side key columns, over the chain's fact table
+   * @param build the prebuilt hash table over the join's build-side key columns
+   * @param joinKind one of {@link #JOIN_INNER}, {@link #JOIN_LEFT_OUTER},
+   *        {@link #JOIN_RIGHT_OUTER}, {@link #JOIN_FULL_OUTER}
+   * @return the link to advance into this chain
+   */
+  public ChainLink probe(Table factKeys, HashBuild build, int joinKind) {
+    ensureOpen();
+    if (factKeys == null) {
+      throw new IllegalArgumentException("fact keys must not be null");
+    }
+    if (build == null) {
+      throw new IllegalArgumentException("hash build must not be null");
+    }
+    long link = nativeChainProbeBuilt(nativeHandle, factKeys.getNativeView(),
+        build.nativeHandle, joinKind);
+    if (link == 0) {
+      throw new IllegalStateException("native probe failed without an exception");
+    }
+    return new ChainLink(link, joinKind);
   }
 
   /**
@@ -151,6 +193,10 @@ public final class JoinChain implements AutoCloseable {
     ensureOpen();
     if (link == null) {
       throw new IllegalArgumentException("chain link must not be null");
+    }
+    if (link.joinKind != joinKind) {
+      throw new IllegalArgumentException(
+          "advance join kind does not match the link's probe kind");
     }
     long linkHandle = link.peekHandle();
     nativeChainAdvance(nativeHandle, linkHandle, joinKind);
@@ -193,10 +239,29 @@ public final class JoinChain implements AutoCloseable {
     if (result == null) {
       throw new IllegalStateException("native materialization failed without an exception");
     }
-    if (result.length < 2) {
-      throw new IllegalStateException("materialized output must carry at least one column");
+    // A zero-bound-column materialize (e.g. COUNT(*) over the chain) returns just the row
+    // count; the row-count-first ctor accepts it, others take the column handles.
+    if (result.length == 1) {
+      return new Table(result[0]);
     }
-    return new Table(Arrays.copyOfRange(result, 1, result.length));
+    ColumnVector[] columns = new ColumnVector[result.length - 1];
+    try {
+      for (int i = 0; i < columns.length; i++) {
+        columns[i] = new ColumnVector(result[i + 1]);
+      }
+      return new Table(result[0], columns);
+    } catch (Throwable t) {
+      for (ColumnVector column : columns) {
+        if (column != null) {
+          try {
+            column.close();
+          } catch (Throwable suppressed) {
+            t.addSuppressed(suppressed);
+          }
+        }
+      }
+      throw t;
+    }
   }
 
   private void ensureOpen() {
@@ -225,11 +290,16 @@ public final class JoinChain implements AutoCloseable {
    * {@link #materialize}d so its device buffers are released.
    */
   public static final class ChainLink implements AutoCloseable {
+    // Recorded at probe time and re-checked by advance: a mismatched advance kind would
+    // bypass the chain-final finalize contract.
+    final int joinKind;
+
     private long nativeHandle;
     private boolean closed = false;
 
-    private ChainLink(long nativeHandle) {
+    private ChainLink(long nativeHandle, int joinKind) {
       this.nativeHandle = nativeHandle;
+      this.joinKind = joinKind;
     }
 
     /**
@@ -282,6 +352,85 @@ public final class JoinChain implements AutoCloseable {
   }
 
   /**
+   * A hash table built once over one join's build-side key columns and reused across
+   * probes. The build keys are ref-counted into this object, so the native hash table
+   * never outlives them; close releases both. The null-equality policy is fixed at build
+   * time, matching the build's hash table.
+   */
+  public static final class HashBuild implements AutoCloseable {
+    private final Table buildKeys;
+    private long nativeHandle;
+    private boolean closed = false;
+
+    private HashBuild(Table buildKeys, long nativeHandle) {
+      this.buildKeys = buildKeys;
+      this.nativeHandle = nativeHandle;
+    }
+
+    /**
+     * Builds a hash table over the build-side key columns.
+     * @param buildKeys the build-side key columns, retained by the returned build
+     * @param nullsEqual whether null join keys match
+     * @return a reusable hash-table build
+     */
+    public static HashBuild build(Table buildKeys, boolean nullsEqual) {
+      if (buildKeys == null) {
+        throw new IllegalArgumentException("build keys must not be null");
+      }
+      // Retain the columns by refcount so the native hash table never outlives the build
+      // keys; getColumn hands out shared references the caller must incRef itself.
+      ColumnVector[] columns = new ColumnVector[buildKeys.getNumberOfColumns()];
+      Table retained = null;
+      long handle = 0;
+      try {
+        for (int i = 0; i < columns.length; i++) {
+          columns[i] = buildKeys.getColumn(i).incRefCount();
+        }
+        retained = new Table(columns);
+        handle = nativeHashBuildCreate(retained.getNativeView(), nullsEqual);
+      } catch (Throwable t) {
+        for (ColumnVector column : columns) {
+          if (column != null) {
+            try {
+              column.close();
+            } catch (Throwable suppressed) {
+              t.addSuppressed(suppressed);
+            }
+          }
+        }
+        if (retained != null) {
+          try {
+            retained.close();
+          } catch (Throwable suppressed) {
+            t.addSuppressed(suppressed);
+          }
+        }
+        throw t;
+      }
+      if (handle == 0) {
+        retained.close();
+        throw new IllegalStateException("native hash build failed without an exception");
+      }
+      return new HashBuild(retained, handle);
+    }
+
+    @Override
+    public synchronized void close() {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      if (nativeHandle != 0) {
+        nativeHashBuildDestroy(nativeHandle);
+        nativeHandle = 0;
+      }
+      if (buildKeys != null) {
+        buildKeys.close();
+      }
+    }
+  }
+
+  /**
    * The materialized axis buffers of one chain link, each a Java-owned device buffer.
    */
   public static final class LinkBuffers implements AutoCloseable {
@@ -316,10 +465,36 @@ public final class JoinChain implements AutoCloseable {
       }
       int numRows = (int) data[0];
       boolean positionsIdentity = data[1] != 0;
-      DeviceMemoryBuffer positions = wrap(data, 2);
-      DeviceMemoryBuffer rightMap = wrap(data, 6);
-      DeviceMemoryBuffer positionsPresence = wrap(data, 10);
-      DeviceMemoryBuffer rightMapPresence = wrap(data, 14);
+      // A failed wrap must not orphan buffers wrapped earlier or native handles not yet
+      // wrapped: close what was wrapped and free the unwrapped owning handles.
+      DeviceMemoryBuffer positions = null;
+      DeviceMemoryBuffer rightMap = null;
+      DeviceMemoryBuffer positionsPresence = null;
+      DeviceMemoryBuffer rightMapPresence = null;
+      try {
+        positions = wrap(data, 2);
+        rightMap = wrap(data, 6);
+        positionsPresence = wrap(data, 10);
+        rightMapPresence = wrap(data, 14);
+      } catch (Throwable t) {
+        for (DeviceMemoryBuffer wrapped : new DeviceMemoryBuffer[] {
+               positions, rightMap, positionsPresence, rightMapPresence}) {
+          if (wrapped != null) {
+            try {
+              wrapped.close();
+            } catch (Throwable suppressed) {
+              t.addSuppressed(suppressed);
+            }
+          }
+        }
+        for (int base = 2; base <= 14; base += 4) {
+          if (data[base + 2] != 0) {
+            nativeFreeDeviceBuffer(data[base + 2]);
+            data[base + 2] = 0;
+          }
+        }
+        throw t;
+      }
       return new LinkBuffers(numRows, positionsIdentity, positions, rightMap,
           positionsPresence, rightMapPresence);
     }
@@ -339,29 +514,58 @@ public final class JoinChain implements AutoCloseable {
       return DeviceMemoryBuffer.fromCuda(address, byteLength, handle);
     }
 
-    @Override
-    public void close() {
-      closeBuffer(positions);
-      closeBuffer(rightMap);
-      closeBuffer(positionsPresence);
-      closeBuffer(rightMapPresence);
-    }
+    private boolean closed = false;
 
-    private static void closeBuffer(DeviceMemoryBuffer buffer) {
-      if (buffer != null) {
-        buffer.close();
+    @Override
+    public synchronized void close() {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      Throwable failure = null;
+      for (DeviceMemoryBuffer buffer : new DeviceMemoryBuffer[] {
+             positions, rightMap, positionsPresence, rightMapPresence}) {
+        if (buffer == null) {
+          continue;
+        }
+        try {
+          buffer.close();
+        } catch (Throwable t) {
+          if (failure == null) {
+            failure = t;
+          } else {
+            failure.addSuppressed(t);
+          }
+        }
+      }
+      if (failure != null) {
+        if (failure instanceof RuntimeException) {
+          throw (RuntimeException) failure;
+        }
+        throw new RuntimeException(failure);
       }
     }
   }
 
   private static native long nativeChainCreate(
-      int numRows, int kind, long mapAddr, int mapLen, long presenceAddr, int presenceLen,
+      int numRows, int kind, long mapAddr, long mapLen, long presenceAddr, long presenceLen,
       int offset, int stride);
+
+  private static native long nativeChainCreateEmpty();
 
   private static native void nativeChainDestroy(long chainHandle);
 
   private static native long nativeChainProbe(
       long chainHandle, long factKeys, long buildKeys, int joinKind, boolean nullsEqual);
+
+  private static native long nativeChainProbeBuilt(
+      long chainHandle, long factKeys, long hashBuild, int joinKind);
+
+  private static native long nativeHashBuildCreate(long buildKeys, boolean nullsEqual);
+
+  private static native void nativeHashBuildDestroy(long hashBuild);
+
+  private static native void nativeFreeDeviceBuffer(long handle);
 
   private static native void nativeChainAdvance(
       long chainHandle, long linkHandle, int joinKind);
