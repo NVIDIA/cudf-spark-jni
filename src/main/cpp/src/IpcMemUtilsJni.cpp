@@ -59,6 +59,12 @@ bool to_sockaddr(std::string const& path, sockaddr_un& addr)
   return true;
 }
 
+/** {@code addr} as the generic address type that connect and bind take. */
+sockaddr const* as_sockaddr(sockaddr_un const& addr)
+{
+  return reinterpret_cast<sockaddr const*>(&addr);
+}
+
 void throw_io(JNIEnv* env, std::string const& what, int err)
 {
   std::string const msg = std::format("{} failed: {} (errno={})", what, std::strerror(err), err);
@@ -220,7 +226,7 @@ bool send_payload_and_fds(
   }
   int rc;
   do {
-    rc = ::connect(sock.get(), reinterpret_cast<sockaddr*>(&dest), sizeof(dest));
+    rc = ::connect(sock.get(), as_sockaddr(dest), sizeof(dest));
   } while (rc < 0 && errno == EINTR);
   if (rc < 0) {
     throw_io(env, "connect(" + path + ")", errno);
@@ -335,7 +341,7 @@ JNIEXPORT jlongArray JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_listen
       throw_io(env, "socket(AF_UNIX, SOCK_SEQPACKET)", errno);
       return nullptr;
     }
-    if (::bind(sock.get(), reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
+    if (::bind(sock.get(), as_sockaddr(addr), sizeof(addr)) < 0) {
       throw_io(env, "bind(" + path + ")", errno);
       return nullptr;
     }
@@ -511,7 +517,7 @@ JNIEXPORT jint JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_connectForTe
     }
     int rc;
     do {
-      rc = ::connect(sock.get(), reinterpret_cast<sockaddr*>(&dest), sizeof(dest));
+      rc = ::connect(sock.get(), as_sockaddr(dest), sizeof(dest));
     } while (rc < 0 && errno == EINTR);
     if (rc < 0) {
       throw_io(env, "connect(" + path + ")", errno);
