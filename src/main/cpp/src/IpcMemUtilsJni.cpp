@@ -40,23 +40,20 @@ namespace {
 
 constexpr char const* IO_EXCEPTION_CLASS = "java/io/IOException";
 
-/** The Java string as a std::string. Returns false (with a Java exception pending) on failure. */
-bool to_string(JNIEnv* env, jstring j_str, std::string& out)
-{
-  char const* chars = env->GetStringUTFChars(j_str, nullptr);
-  if (chars == nullptr) { return false; }
-  out = chars;
-  env->ReleaseStringUTFChars(j_str, chars);
-  return true;
-}
-
-/** Fills {@code addr} for {@code path}. Returns false if the path does not fit in sun_path. */
+/**
+ * Fills {@code addr} for {@code path}. Returns false if the path is empty, contains a NUL or does
+ * not fit in sun_path. An empty path would name a socket in the abstract namespace instead of a
+ * file.
+ */
 bool to_sockaddr(std::string const& path, sockaddr_un& addr)
 {
   addr            = sockaddr_un{};
   addr.sun_family = AF_UNIX;
-  if (path.size() >= sizeof(addr.sun_path)) { return false; }
-  std::memcpy(addr.sun_path, path.c_str(), path.size() + 1);
+  if (path.empty() || path.size() >= sizeof(addr.sun_path) ||
+      path.find('\0') != std::string::npos) {
+    return false;
+  }
+  std::memcpy(addr.sun_path, path.data(), path.size());
   return true;
 }
 
@@ -192,12 +189,13 @@ bool send_payload_and_fds(
         .c_str());
     return false;
   }
-  std::string path;
-  if (!to_string(env, j_path, path)) { return false; }
+  std::string const path = cudf::jni::native_jstring(env, j_path);
   sockaddr_un dest;
   if (!to_sockaddr(path, dest)) {
     cudf::jni::throw_java_exception(
-      env, "java/lang/IllegalArgumentException", ("socket path too long: " + path).c_str());
+      env,
+      "java/lang/IllegalArgumentException",
+      ("socket path is empty, contains a NUL or is too long: " + path).c_str());
     return false;
   }
   std::array<jbyte, MAX_PAYLOAD> payload;
@@ -328,12 +326,13 @@ JNIEXPORT jlongArray JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_listen
   JNI_NULL_CHECK(env, j_path, "path is null", nullptr);
   JNI_TRY
   {
-    std::string path;
-    if (!to_string(env, j_path, path)) { return nullptr; }
+    std::string const path = cudf::jni::native_jstring(env, j_path);
     sockaddr_un addr;
     if (!to_sockaddr(path, addr)) {
       cudf::jni::throw_java_exception(
-        env, "java/lang/IllegalArgumentException", ("socket path too long: " + path).c_str());
+        env,
+        "java/lang/IllegalArgumentException",
+        ("socket path is empty, contains a NUL or is too long: " + path).c_str());
       return nullptr;
     }
     if (!remove_own_socket(env, path)) { return nullptr; }
@@ -381,8 +380,7 @@ JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_closeFdRecei
   JNI_NULL_CHECK(env, j_path, "path is null", );
   JNI_TRY
   {
-    std::string path;
-    if (!to_string(env, j_path, path)) { return; }
+    std::string const path = cudf::jni::native_jstring(env, j_path);
     // Remove the socket file only if it is still the one this listener created; another listener
     // may have replaced it since. This runs before the socket is closed: the bound socket keeps
     // its file's inode allocated, so no other file at the path can have the recorded inode
@@ -503,12 +501,13 @@ JNIEXPORT jint JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_connectForTe
   JNI_NULL_CHECK(env, j_path, "path is null", -1);
   JNI_TRY
   {
-    std::string path;
-    if (!to_string(env, j_path, path)) { return -1; }
+    std::string const path = cudf::jni::native_jstring(env, j_path);
     sockaddr_un dest;
     if (!to_sockaddr(path, dest)) {
       cudf::jni::throw_java_exception(
-        env, "java/lang/IllegalArgumentException", ("socket path too long: " + path).c_str());
+        env,
+        "java/lang/IllegalArgumentException",
+        ("socket path is empty, contains a NUL or is too long: " + path).c_str());
       return -1;
     }
     unique_fd sock(::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0));

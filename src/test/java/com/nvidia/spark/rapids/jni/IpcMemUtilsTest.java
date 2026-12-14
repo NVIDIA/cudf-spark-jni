@@ -300,6 +300,17 @@ public class IpcMemUtilsTest {
   }
 
   @Test
+  void emptyPathAndPathWithNulAreRejected() {
+    // An empty path would bind an abstract-namespace socket, and a NUL would cut the path short.
+    String withNul = dir + "/a\0b.sock";
+    assertThrows(IllegalArgumentException.class, () -> IpcMemUtils.listenFdReceiver("", 1));
+    assertThrows(IllegalArgumentException.class, () -> IpcMemUtils.listenFdReceiver(withNul, 1));
+    assertThrows(IllegalArgumentException.class, () -> IpcMemUtils.sendFd("", new byte[] {1}, 0));
+    assertThrows(IllegalArgumentException.class,
+        () -> IpcMemUtils.sendFd(withNul, new byte[] {1}, 0));
+  }
+
+  @Test
   void pointerAttributesOfDeviceAndUnregisteredHostMemory() {
     try (DeviceMemoryBuffer dev = DeviceMemoryBuffer.allocate(256);
          HostMemoryBuffer host = HostMemoryBuffer.allocate(256, false)) {
