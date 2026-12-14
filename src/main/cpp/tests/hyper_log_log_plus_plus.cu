@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
+
 #include <cudf_test/base_fixture.hpp>
 #include <cudf_test/column_wrapper.hpp>
 
@@ -49,7 +51,7 @@ namespace {
  * @param num_scalars Number of struct scalars
  * @param num_longs_in_scalar Number of long columns in each struct scalar
  */
-CUDF_KERNEL void concat_struct_scalars_to_struct_column_kernel(
+JNI_KERNEL void concat_struct_scalars_to_struct_column_kernel(
   cudf::device_span<int64_t const*> scalar_col_ptrs,
   int num_scalars,
   int num_longs_in_scalar,

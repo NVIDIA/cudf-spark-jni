@@ -330,7 +330,7 @@ __device__ void extract_scalar_kernel_impl(uint8_t const* message_data,
 
 // Kernel parameters stay by value because forwarding references preserve host lvalue references.
 template <typename OutputType, auto DecodeFn, typename... Args>
-CUDF_KERNEL void extract_scalar_kernel(Args... args)
+JNI_KERNEL void extract_scalar_kernel(Args... args)
 {
   extract_scalar_kernel_impl<OutputType, DecodeFn>(cuda::std::forward<Args>(args)...);
 }
@@ -340,7 +340,7 @@ CUDF_KERNEL void extract_scalar_kernel(Args... args)
 // ============================================================================
 
 template <typename OutputType, auto DecodeFn>
-CUDF_KERNEL void extract_scalar_batched_kernel(batched_scalar_input_view<OutputType> input)
+JNI_KERNEL void extract_scalar_batched_kernel(batched_scalar_input_view<OutputType> input)
 {
   int fi = static_cast<int>(blockIdx.y);
   if (fi >= input.num_descriptors) return;
@@ -361,10 +361,10 @@ CUDF_KERNEL void extract_scalar_batched_kernel(batched_scalar_input_view<OutputT
 // ============================================================================
 
 template <typename LocationProvider>
-CUDF_KERNEL void extract_lengths_kernel(LocationProvider loc_provider,
-                                        int total_items,
-                                        int32_t* out_lengths,
-                                        uint32_t default_length = 0)
+JNI_KERNEL void extract_lengths_kernel(LocationProvider loc_provider,
+                                       int total_items,
+                                       int32_t* out_lengths,
+                                       uint32_t default_length = 0)
 {
   auto idx = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
   if (idx >= total_items) return;
@@ -376,13 +376,13 @@ CUDF_KERNEL void extract_lengths_kernel(LocationProvider loc_provider,
 }
 
 template <typename LocationProvider>
-CUDF_KERNEL void extract_utf8_lengths_kernel(uint8_t const* message_data,
-                                             LocationProvider loc_provider,
-                                             int total_items,
-                                             int32_t* out_lengths,
-                                             protobuf_error* error,
-                                             uint8_t const* default_data = nullptr,
-                                             uint32_t default_length     = 0)
+JNI_KERNEL void extract_utf8_lengths_kernel(uint8_t const* message_data,
+                                            LocationProvider loc_provider,
+                                            int total_items,
+                                            int32_t* out_lengths,
+                                            protobuf_error* error,
+                                            uint8_t const* default_data = nullptr,
+                                            uint32_t default_length     = 0)
 {
   auto idx = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
   if (idx >= total_items) return;
@@ -405,13 +405,13 @@ CUDF_KERNEL void extract_utf8_lengths_kernel(uint8_t const* message_data,
 }
 
 template <typename LocationProvider>
-CUDF_KERNEL void copy_repaired_utf8_kernel(uint8_t const* message_data,
-                                           LocationProvider loc_provider,
-                                           int total_items,
-                                           int32_t const* output_offsets,
-                                           char* output,
-                                           uint8_t const* default_data = nullptr,
-                                           uint32_t default_length     = 0)
+JNI_KERNEL void copy_repaired_utf8_kernel(uint8_t const* message_data,
+                                          LocationProvider loc_provider,
+                                          int total_items,
+                                          int32_t const* output_offsets,
+                                          char* output,
+                                          uint8_t const* default_data = nullptr,
+                                          uint32_t default_length     = 0)
 {
   auto idx = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
   if (idx >= total_items) return;

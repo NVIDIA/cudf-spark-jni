@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "list_slice.hpp"
 #include "nvtx_ranges.hpp"
 
@@ -89,12 +90,12 @@ struct int_iterator_from_column {
 };
 
 template <typename SRART_ITERATOR, typename LENGTH_ITERATOR>
-CUDF_KERNEL void compute_starts_and_sizes_kernel(size_type const* offsets_of_input_lists,
-                                                 size_type const num_rows,
-                                                 SRART_ITERATOR const start_iterator,
-                                                 LENGTH_ITERATOR const length_iterator,
-                                                 size_type* d_starts,
-                                                 size_type* d_sizes)
+JNI_KERNEL void compute_starts_and_sizes_kernel(size_type const* offsets_of_input_lists,
+                                                size_type const num_rows,
+                                                SRART_ITERATOR const start_iterator,
+                                                LENGTH_ITERATOR const length_iterator,
+                                                size_type* d_starts,
+                                                size_type* d_sizes)
 {
   auto const tid = cuda::gpu_thread.index_as<cudf::thread_index_type>(cuda::grid).x;
   if (tid >= num_rows) { return; }
@@ -127,11 +128,11 @@ CUDF_KERNEL void compute_starts_and_sizes_kernel(size_type const* offsets_of_inp
   d_sizes[tid] = cuda::std::min(length_of_list - start, length);
 }
 
-CUDF_KERNEL void compute_gather_map(size_type const num_rows_of_input,
-                                    size_type const* d_offsets,
-                                    size_type const* d_starts,
-                                    size_type const* output_offset,
-                                    size_type* d_gather_map)
+JNI_KERNEL void compute_gather_map(size_type const num_rows_of_input,
+                                   size_type const* d_offsets,
+                                   size_type const* d_starts,
+                                   size_type const* output_offset,
+                                   size_type* d_gather_map)
 {
   auto const tid = cuda::gpu_thread.index_as<cudf::thread_index_type>(cuda::grid).x;
   if (tid >= num_rows_of_input) { return; }

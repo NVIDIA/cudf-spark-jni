@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "get_json_object.hpp"
 #include "get_json_object_detail.hpp"
 #include "json_parser.cuh"
@@ -704,7 +705,7 @@ struct json_path_processing_data {
  * completion. Retry overwrites pairs using new scratch; the host checks depth before sizes.
  */
 template <int block_size, int min_block_per_sm, bool use_last_non_null>
-__launch_bounds__(block_size, min_block_per_sm) CUDF_KERNEL
+__launch_bounds__(block_size, min_block_per_sm) JNI_KERNEL
   void get_json_object_kernel(cudf::column_device_view input,
                               cudf::device_span<json_path_processing_data> path_data,
                               std::size_t num_threads_per_row,
@@ -1614,7 +1615,7 @@ __device__ inline int32_t merged_scan_member(json_parser_impl<true>& p,
 // One trie walk per row group. All its lanes parse in lockstep; only its leader records
 // intervals. First matches own their subtree even for nulls or missing descendants.
 template <int max_trie_depth, int R>
-__launch_bounds__(k_merged_block_size, k_merged_min_blocks_per_sm) CUDF_KERNEL
+__launch_bounds__(k_merged_block_size, k_merged_min_blocks_per_sm) JNI_KERNEL
   void get_json_object_kernel_merged_named(cudf::column_device_view input,
                                            cudf::device_span<json_path_processing_data> paths,
                                            merged_trie_view trie,
@@ -2144,7 +2145,7 @@ struct output_segment {
 constexpr int output_block_size = 256;
 
 // Each block owns whole mask words; the descriptors start with zeroed totals.
-CUDF_KERNEL void measure_output(output_segment* cols, int64_t tiles, int rows, int tiles_per_path)
+JNI_KERNEL void measure_output(output_segment* cols, int64_t tiles, int rows, int tiles_per_path)
 {
   using reduce = cub::BlockReduce<unsigned long long, output_block_size>;
   __shared__ reduce::TempStorage temp;

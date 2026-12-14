@@ -16,6 +16,7 @@
 
 #include "cast_string_to_timestamp_common.hpp"
 #include "datetime_utils.cuh"
+#include "definitions.hpp"
 #include "integer_utils.cuh"
 #include "nvtx_ranges.hpp"
 #include "timezones.hpp"
@@ -668,7 +669,7 @@ __device__ static void stage_side_transitions(int64_t const* __restrict__ g_tran
   offsets_begin = g_trans ? (fits ? s_offsets : g_offsets) : nullptr;
 }
 
-CUDF_KERNEL void __launch_bounds__(CONVERT_TZ_BLOCK_SIZE)
+JNI_KERNEL void __launch_bounds__(CONVERT_TZ_BLOCK_SIZE)
   convert_timezones_kernel(cudf::timestamp_us const* __restrict__ input,
                            cudf::bitmask_type const* __restrict__ null_mask,
                            cudf::timestamp_us* __restrict__ output,
@@ -932,7 +933,7 @@ __device__ static cudf::timestamp_us convert_historical_orc_instant_to_spark(
 }
 
 template <typename T>
-CUDF_KERNEL void __launch_bounds__(CONVERT_TZ_BLOCK_SIZE)
+JNI_KERNEL void __launch_bounds__(CONVERT_TZ_BLOCK_SIZE)
   convert_orc_from_utc_kernel(T const* __restrict__ input,
                               cudf::bitmask_type const* __restrict__ null_mask,
                               T* __restrict__ output,
@@ -1015,7 +1016,7 @@ void validate_java_time_table(cudf::table_view const* table, cudf::size_type tz_
 }
 
 template <orc_timestamp_kind input_kind>
-CUDF_KERNEL void __launch_bounds__(CONVERT_TZ_BLOCK_SIZE)
+JNI_KERNEL void __launch_bounds__(CONVERT_TZ_BLOCK_SIZE)
   convert_orc_to_spark_kernel(cudf::timestamp_us const* __restrict__ input,
                               cudf::bitmask_type const* __restrict__ null_mask,
                               cudf::timestamp_us* __restrict__ output,

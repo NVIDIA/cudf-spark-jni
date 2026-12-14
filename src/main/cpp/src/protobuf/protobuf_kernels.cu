@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "protobuf/protobuf_kernels.cuh"
 
 #include <cudf/detail/utilities/vector_factories.hpp>
@@ -43,7 +44,7 @@ enum class wire_type_mismatch_policy {
 // Pass 1: Scan all fields kernel - records (offset, length) for each field
 // ============================================================================
 
-CUDF_KERNEL void set_error_if_unset_kernel(protobuf_error* error_flag, protobuf_error error)
+JNI_KERNEL void set_error_if_unset_kernel(protobuf_error* error_flag, protobuf_error error)
 {
   if (blockIdx.x == 0 && threadIdx.x == 0) { set_error_once(error_flag, error); }
 }
@@ -184,11 +185,11 @@ __device__ bool scan_message_field_locations(message_scan_context context,
  * via the shared `scan_message_field_locations`. Null rows and out-of-bounds messages leave the
  * row's locations missing; in permissive mode malformed rows are flagged for nulling.
  */
-CUDF_KERNEL void scan_all_fields_kernel(cudf::column_device_view const d_in,
-                                        field_scan_view fields,
-                                        protobuf_error* error_flag,
-                                        protobuf_error* deferred_enum_error,
-                                        bool* row_has_invalid_data)
+JNI_KERNEL void scan_all_fields_kernel(cudf::column_device_view const d_in,
+                                       field_scan_view fields,
+                                       protobuf_error* error_flag,
+                                       protobuf_error* deferred_enum_error,
+                                       bool* row_has_invalid_data)
 {
   auto row = static_cast<cudf::size_type>(blockIdx.x * blockDim.x + threadIdx.x);
   cudf::lists_column_device_view in{d_in};
@@ -355,13 +356,13 @@ __device__ bool walk_repeated_element(uint8_t const* cur,
   return true;
 }
 
-CUDF_KERNEL void validate_message_fragments_kernel(field_occurrence_location_provider locations,
-                                                   message_validation_view fields,
-                                                   int num_fragments,
-                                                   bool* invalid_rows,
-                                                   bool* row_has_invalid_data,
-                                                   protobuf_error* error_flag,
-                                                   int max_group_depth)
+JNI_KERNEL void validate_message_fragments_kernel(field_occurrence_location_provider locations,
+                                                  message_validation_view fields,
+                                                  int num_fragments,
+                                                  bool* invalid_rows,
+                                                  bool* row_has_invalid_data,
+                                                  protobuf_error* error_flag,
+                                                  int max_group_depth)
 {
   auto const idx = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
   if (idx >= num_fragments) return;
@@ -439,11 +440,11 @@ CUDF_KERNEL void validate_message_fragments_kernel(field_occurrence_location_pro
  * One descriptor lookup maps field numbers to repeated-count or nested-location outputs.
  * A null direct lookup pointer falls back to linear search.
  */
-CUDF_KERNEL void count_repeated_fields_kernel(cudf::column_device_view const d_in,
-                                              field_scan_view fields,
-                                              protobuf_error* error_flag,
-                                              protobuf_error* deferred_enum_error,
-                                              bool* row_has_invalid_data)
+JNI_KERNEL void count_repeated_fields_kernel(cudf::column_device_view const d_in,
+                                             field_scan_view fields,
+                                             protobuf_error* error_flag,
+                                             protobuf_error* deferred_enum_error,
+                                             bool* row_has_invalid_data)
 {
   auto row = static_cast<cudf::size_type>(blockIdx.x * blockDim.x + threadIdx.x);
   cudf::lists_column_device_view in{d_in};
@@ -587,9 +588,9 @@ __device__ bool scan_all_field_occurrences_in_message(uint8_t const* msg_base,
 }
 
 template <wire_type_mismatch_policy MismatchPolicy>
-CUDF_KERNEL void scan_all_field_occurrences_kernel(cudf::column_device_view const d_in,
-                                                   field_occurrence_scan_view fields,
-                                                   protobuf_error* error_flag)
+JNI_KERNEL void scan_all_field_occurrences_kernel(cudf::column_device_view const d_in,
+                                                  field_occurrence_scan_view fields,
+                                                  protobuf_error* error_flag)
 {
   auto row = static_cast<cudf::size_type>(blockIdx.x * blockDim.x + threadIdx.x);
   cudf::lists_column_device_view in{d_in};
@@ -618,12 +619,12 @@ CUDF_KERNEL void scan_all_field_occurrences_kernel(cudf::column_device_view cons
  * Singleton locations use last-one-wins semantics; selected occurrences are written by a later
  * scan after their row offsets are available.
  */
-CUDF_KERNEL void scan_nested_message_fields_kernel(protobuf_input_view input,
-                                                   nested_parent_view parent,
-                                                   field_scan_view fields,
-                                                   protobuf_error* error_flag,
-                                                   bool* row_has_invalid_data,
-                                                   int max_group_depth)
+JNI_KERNEL void scan_nested_message_fields_kernel(protobuf_input_view input,
+                                                  nested_parent_view parent,
+                                                  field_scan_view fields,
+                                                  protobuf_error* error_flag,
+                                                  bool* row_has_invalid_data,
+                                                  int max_group_depth)
 {
   auto row = static_cast<cudf::size_type>(blockIdx.x * blockDim.x + threadIdx.x);
   if (row >= input.num_rows) return;
@@ -704,11 +705,11 @@ CUDF_KERNEL void scan_nested_message_fields_kernel(protobuf_input_view input,
   }
 }
 
-CUDF_KERNEL void scan_all_field_occurrences_in_nested_kernel(protobuf_input_view input,
-                                                             nested_parent_view parent,
-                                                             field_occurrence_scan_view fields,
-                                                             protobuf_error* error_flag,
-                                                             int max_group_depth)
+JNI_KERNEL void scan_all_field_occurrences_in_nested_kernel(protobuf_input_view input,
+                                                            nested_parent_view parent,
+                                                            field_occurrence_scan_view fields,
+                                                            protobuf_error* error_flag,
+                                                            int max_group_depth)
 {
   auto row = static_cast<cudf::size_type>(blockIdx.x * blockDim.x + threadIdx.x);
   if (row >= input.num_rows) return;
@@ -733,10 +734,10 @@ CUDF_KERNEL void scan_all_field_occurrences_in_nested_kernel(protobuf_input_view
       max_group_depth);
 }
 
-CUDF_KERNEL void compute_grandchild_parent_locations_kernel(nested_location_provider loc_provider,
-                                                            field_location* gc_parent_locs,
-                                                            int num_rows,
-                                                            protobuf_error* error_flag)
+JNI_KERNEL void compute_grandchild_parent_locations_kernel(nested_location_provider loc_provider,
+                                                           field_location* gc_parent_locs,
+                                                           int num_rows,
+                                                           protobuf_error* error_flag)
 {
   int row = blockIdx.x * blockDim.x + threadIdx.x;
   if (row >= num_rows) return;
@@ -744,7 +745,7 @@ CUDF_KERNEL void compute_grandchild_parent_locations_kernel(nested_location_prov
   gc_parent_locs[row] = loc_provider.row_location(row, error_flag);
 }
 
-CUDF_KERNEL void compute_virtual_parents_for_nested_repeated_kernel(
+JNI_KERNEL void compute_virtual_parents_for_nested_repeated_kernel(
   field_occurrence const* occurrences,
   cudf::size_type const* row_list_offsets,
   field_location const* parent_locations,
@@ -769,13 +770,13 @@ CUDF_KERNEL void compute_virtual_parents_for_nested_repeated_kernel(
     rebase_location({occurrence.offset, occurrence.length}, parent.offset, error_flag);
 }
 
-CUDF_KERNEL void compute_msg_locations_from_occurrences_kernel(field_occurrence const* occurrences,
-                                                               cudf::size_type const* list_offsets,
-                                                               cudf::size_type base_offset,
-                                                               field_location* msg_locs,
-                                                               cudf::size_type* msg_row_offsets,
-                                                               int total_count,
-                                                               protobuf_error* error_flag)
+JNI_KERNEL void compute_msg_locations_from_occurrences_kernel(field_occurrence const* occurrences,
+                                                              cudf::size_type const* list_offsets,
+                                                              cudf::size_type base_offset,
+                                                              field_location* msg_locs,
+                                                              cudf::size_type* msg_row_offsets,
+                                                              int total_count,
+                                                              protobuf_error* error_flag)
 {
   int idx = blockIdx.x * blockDim.x + threadIdx.x;
   if (idx >= total_count) return;
@@ -797,11 +798,11 @@ CUDF_KERNEL void compute_msg_locations_from_occurrences_kernel(field_occurrence 
  * D2H + CPU loop + H2D pattern previously used to extract a parent-location vector per
  * nested struct field.
  */
-CUDF_KERNEL void extract_strided_locations_kernel(field_location const* nested_locations,
-                                                  int field_idx,
-                                                  int num_fields,
-                                                  field_location* parent_locs,
-                                                  int num_rows)
+JNI_KERNEL void extract_strided_locations_kernel(field_location const* nested_locations,
+                                                 int field_idx,
+                                                 int num_fields,
+                                                 field_location* parent_locs,
+                                                 int num_rows)
 {
   int row = blockIdx.x * blockDim.x + threadIdx.x;
   if (row >= num_rows) return;
@@ -816,7 +817,7 @@ CUDF_KERNEL void extract_strided_locations_kernel(field_location const* nested_l
  * Check if any required fields are missing and set error flag.
  * This is called after the scan pass to validate required field constraints.
  */
-CUDF_KERNEL void check_required_fields_kernel(
+JNI_KERNEL void check_required_fields_kernel(
   required_field_input_view input,
   uint8_t const* is_required,  // [num_fields] (1 = required, 0 = optional)
   int num_fields,
@@ -870,8 +871,8 @@ __device__ inline int enum_binary_search(int32_t const* valid_enum_values,
  *
  * @note Time complexity: O(log(num_valid_values)) per row.
  */
-CUDF_KERNEL void validate_enum_values_kernel(enum_value_device_view input,
-                                             enum_domain_device_view domain)
+JNI_KERNEL void validate_enum_values_kernel(enum_value_device_view input,
+                                            enum_domain_device_view domain)
 {
   auto row = static_cast<cudf::size_type>(blockIdx.x * blockDim.x + threadIdx.x);
   if (row >= input.size) return;
@@ -888,9 +889,9 @@ CUDF_KERNEL void validate_enum_values_kernel(enum_value_device_view input,
  * Compute output UTF-8 length for enum-as-string rows.
  * Invalid/missing values produce length 0; the caller applies row/field semantics.
  */
-CUDF_KERNEL void compute_enum_string_lengths_kernel(enum_value_device_view input,
-                                                    enum_string_lookup_device_view lookup,
-                                                    int32_t* lengths)
+JNI_KERNEL void compute_enum_string_lengths_kernel(enum_value_device_view input,
+                                                   enum_string_lookup_device_view lookup,
+                                                   int32_t* lengths)
 {
   auto row = static_cast<cudf::size_type>(blockIdx.x * blockDim.x + threadIdx.x);
   if (row >= input.size) return;
@@ -908,10 +909,10 @@ CUDF_KERNEL void compute_enum_string_lengths_kernel(enum_value_device_view input
 /**
  * Copy enum-as-string UTF-8 bytes into output chars buffer using precomputed row offsets.
  */
-CUDF_KERNEL void copy_enum_string_chars_kernel(enum_value_device_view input,
-                                               enum_string_lookup_device_view lookup,
-                                               int32_t const* output_offsets,
-                                               char* out_chars)
+JNI_KERNEL void copy_enum_string_chars_kernel(enum_value_device_view input,
+                                              enum_string_lookup_device_view lookup,
+                                              int32_t const* output_offsets,
+                                              char* out_chars)
 {
   auto row = static_cast<cudf::size_type>(blockIdx.x * blockDim.x + threadIdx.x);
   if (row >= input.size) return;

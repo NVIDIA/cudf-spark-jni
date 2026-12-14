@@ -15,6 +15,7 @@
  */
 
 #include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 #include "nvtx_ranges.hpp"
 #include "row_conversion.hpp"
 #include "utilities/integer_utils.hpp"
@@ -329,14 +330,14 @@ struct fixed_width_row_offset_functor {
  * @param output_nm array of pointers to the output null masks
  * @param input_data pointing to the incoming row data
  */
-CUDF_KERNEL void copy_from_rows_fixed_width_optimized(size_type const num_rows,
-                                                      size_type const num_columns,
-                                                      size_type const row_size,
-                                                      size_type const* input_offset_in_row,
-                                                      size_type const* num_bytes,
-                                                      int8_t** output_data,
-                                                      bitmask_type** output_nm,
-                                                      int8_t const* input_data)
+JNI_KERNEL void copy_from_rows_fixed_width_optimized(size_type const num_rows,
+                                                     size_type const num_columns,
+                                                     size_type const row_size,
+                                                     size_type const* input_offset_in_row,
+                                                     size_type const* num_bytes,
+                                                     int8_t** output_data,
+                                                     bitmask_type** output_nm,
+                                                     int8_t const* input_data)
 {
   // We are going to copy the data in two passes.
   // The first pass copies a chunk of data into shared memory.
@@ -448,15 +449,15 @@ CUDF_KERNEL void copy_from_rows_fixed_width_optimized(size_type const num_rows,
   }
 }
 
-CUDF_KERNEL void copy_to_rows_fixed_width_optimized(size_type const start_row,
-                                                    size_type const num_rows,
-                                                    size_type const num_columns,
-                                                    size_type const row_size,
-                                                    size_type const* output_offset_in_row,
-                                                    size_type const* num_bytes,
-                                                    int8_t const** input_data,
-                                                    bitmask_type const** input_nm,
-                                                    int8_t* output_data)
+JNI_KERNEL void copy_to_rows_fixed_width_optimized(size_type const start_row,
+                                                   size_type const num_rows,
+                                                   size_type const num_columns,
+                                                   size_type const row_size,
+                                                   size_type const* output_offset_in_row,
+                                                   size_type const* num_bytes,
+                                                   int8_t const** input_data,
+                                                   bitmask_type const** input_nm,
+                                                   int8_t* output_data)
 {
   // We are going to copy the data in two passes.
   // The first pass copies a chunk of data into shared memory.
@@ -598,16 +599,16 @@ CUDF_KERNEL void copy_to_rows_fixed_width_optimized(size_type const start_row,
  *
  */
 template <int block_size, typename RowOffsetFunctor>
-__launch_bounds__(block_size) CUDF_KERNEL void copy_to_rows(size_type const num_rows,
-                                                            size_type const num_columns,
-                                                            size_type const shmem_used_per_tile,
-                                                            device_span<tile_info const> tile_infos,
-                                                            int8_t const** input_data,
-                                                            size_type const* col_sizes,
-                                                            size_type const* col_offsets,
-                                                            RowOffsetFunctor row_offsets,
-                                                            size_type const* batch_row_boundaries,
-                                                            int8_t** output_data)
+__launch_bounds__(block_size) JNI_KERNEL void copy_to_rows(size_type const num_rows,
+                                                           size_type const num_columns,
+                                                           size_type const shmem_used_per_tile,
+                                                           device_span<tile_info const> tile_infos,
+                                                           int8_t const** input_data,
+                                                           size_type const* col_sizes,
+                                                           size_type const* col_offsets,
+                                                           RowOffsetFunctor row_offsets,
+                                                           size_type const* batch_row_boundaries,
+                                                           int8_t** output_data)
 {
   // We are going to copy the data in two passes.
   // The first pass copies a chunk of data into shared memory.
@@ -733,7 +734,7 @@ __launch_bounds__(block_size) CUDF_KERNEL void copy_to_rows(size_type const num_
  *
  */
 template <int block_size, typename RowOffsetFunctor>
-__launch_bounds__(block_size) CUDF_KERNEL
+__launch_bounds__(block_size) JNI_KERNEL
   void copy_validity_to_rows(size_type const num_rows,
                              size_type const num_columns,
                              size_type const shmem_used_per_tile,
@@ -845,7 +846,7 @@ __launch_bounds__(block_size) CUDF_KERNEL
  *
  */
 template <int block_size, typename RowOffsetFunctor>
-__launch_bounds__(block_size) CUDF_KERNEL
+__launch_bounds__(block_size) JNI_KERNEL
   void copy_strings_to_rows(size_type const num_rows,
                             size_type const num_variable_columns,
                             int8_t const** variable_input_data,
@@ -918,7 +919,7 @@ __launch_bounds__(block_size) CUDF_KERNEL
  *
  */
 template <int block_size, typename RowOffsetFunctor>
-__launch_bounds__(block_size) CUDF_KERNEL
+__launch_bounds__(block_size) JNI_KERNEL
   void copy_from_rows(size_type const num_rows,
                       size_type const num_columns,
                       size_type const shmem_used_per_tile,
@@ -1028,7 +1029,7 @@ __launch_bounds__(block_size) CUDF_KERNEL
  *
  */
 template <int block_size, typename RowOffsetFunctor>
-__launch_bounds__(block_size) CUDF_KERNEL
+__launch_bounds__(block_size) JNI_KERNEL
   void copy_validity_from_rows(size_type const num_rows,
                                size_type const num_columns,
                                size_type const shmem_used_per_tile,
@@ -1149,7 +1150,7 @@ __launch_bounds__(block_size) CUDF_KERNEL
  * @param num_string_columns number of string columns in the table
  */
 template <int block_size, typename RowOffsetFunctor>
-__launch_bounds__(block_size) CUDF_KERNEL
+__launch_bounds__(block_size) JNI_KERNEL
   void copy_strings_from_rows(RowOffsetFunctor row_offsets,
                               int32_t** string_row_offsets,
                               int32_t** string_lengths,

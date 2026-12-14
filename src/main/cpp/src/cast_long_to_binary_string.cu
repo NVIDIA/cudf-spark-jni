@@ -15,6 +15,7 @@
  */
 
 #include "cast_string.hpp"
+#include "definitions.hpp"
 #include "nvtx_ranges.hpp"
 
 #include <cudf/column/column_device_view.cuh>
@@ -34,8 +35,8 @@ namespace cudf_spark_jni {
 
 namespace detail {
 namespace {
-CUDF_KERNEL void compute_output_size_kernel(cudf::column_device_view d_longs,
-                                            cudf::size_type* d_sizes)
+JNI_KERNEL void compute_output_size_kernel(cudf::column_device_view d_longs,
+                                           cudf::size_type* d_sizes)
 {
   auto const tid = cuda::gpu_thread.index_as<cudf::thread_index_type>(cuda::grid).x;
   if (tid >= d_longs.size()) { return; }
@@ -71,9 +72,9 @@ CUDF_KERNEL void compute_output_size_kernel(cudf::column_device_view d_longs,
  * @param d_offsets Input offset calculator to manage the offsets in the output character array.
  */
 template <int num_threads_per_row>
-CUDF_KERNEL void long_to_binary_string_kernel(cudf::column_device_view d_longs,
-                                              char* d_chars,
-                                              cudf::detail::input_offsetalator d_offsets)
+JNI_KERNEL void long_to_binary_string_kernel(cudf::column_device_view d_longs,
+                                             char* d_chars,
+                                             cudf::detail::input_offsetalator d_offsets)
 {
   auto const tid     = cuda::gpu_thread.index_as<cudf::thread_index_type>(cuda::grid).x;
   auto const row_idx = tid / num_threads_per_row;

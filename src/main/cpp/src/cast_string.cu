@@ -16,6 +16,7 @@
 
 #include "cast_string.hpp"
 #include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 #include "nvtx_ranges.hpp"
 
 #include <cudf/column/column.hpp>
@@ -172,14 +173,14 @@ process_value(bool first_value, T current_val, T const new_digit, bool adding)
  * @param ansi_mode true if ansi mode is required, which is more strict and throws
  */
 template <typename T>
-CUDF_KERNEL void string_to_integer_kernel(T* out,
-                                          bitmask_type* validity,
-                                          char const* const chars,
-                                          size_type const* offsets,
-                                          bitmask_type const* incoming_null_mask,
-                                          size_type num_rows,
-                                          bool ansi_mode,
-                                          bool strip)
+JNI_KERNEL void string_to_integer_kernel(T* out,
+                                         bitmask_type* validity,
+                                         char const* const chars,
+                                         size_type const* offsets,
+                                         bitmask_type const* incoming_null_mask,
+                                         size_type num_rows,
+                                         bool ansi_mode,
+                                         bool strip)
 {
   auto const group = cooperative_groups::this_thread_block();
   auto const warp  = cooperative_groups::tiled_partition<cudf::detail::warp_size>(group);
@@ -478,16 +479,16 @@ __device__ bool is_valid_unquoted_json_zero(char const* chars, int len)
  *                          disables JSON-specific zero handling
  */
 template <typename T>
-CUDF_KERNEL void string_to_decimal_kernel(T* out,
-                                          bitmask_type* validity,
-                                          char const* const chars,
-                                          size_type const* offsets,
-                                          bitmask_type const* incoming_null_mask,
-                                          size_type num_rows,
-                                          int32_t scale,
-                                          int32_t precision,
-                                          bool strip,
-                                          cudf::device_span<int8_t const> json_quote_counts)
+JNI_KERNEL void string_to_decimal_kernel(T* out,
+                                         bitmask_type* validity,
+                                         char const* const chars,
+                                         size_type const* offsets,
+                                         bitmask_type const* incoming_null_mask,
+                                         size_type num_rows,
+                                         int32_t scale,
+                                         int32_t precision,
+                                         bool strip,
+                                         cudf::device_span<int8_t const> json_quote_counts)
 {
   auto const group = cooperative_groups::this_thread_block();
   auto const warp  = cooperative_groups::tiled_partition<cudf::detail::warp_size>(group);

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "nvtx_ranges.hpp"
 #include "uuid.hpp"
 
@@ -93,8 +94,10 @@ __device__ void convert_uuid_to_chars(uint64_t most_sig_bits,
 }
 
 template <int block_size>
-__launch_bounds__(block_size) CUDF_KERNEL void generate_uuids_kernel(
-  cudf::size_type const row_count, char* uuid_chars, curandState* state, int const num_states)
+__launch_bounds__(block_size) JNI_KERNEL void generate_uuids_kernel(cudf::size_type const row_count,
+                                                                    char* uuid_chars,
+                                                                    curandState* state,
+                                                                    int const num_states)
 {
   auto const start_idx = cuda::gpu_thread.index_as<cudf::thread_index_type>(cuda::grid).x;
   auto const stride    = cuda::gpu_thread.dims_as<cudf::thread_index_type>(cuda::grid).x;

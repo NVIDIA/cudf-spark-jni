@@ -16,6 +16,7 @@
 
 #include "bloom_filter.hpp"
 #include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 #include "hash/murmur_hash.cuh"
 #include "nvtx_ranges.hpp"
 
@@ -72,11 +73,11 @@ __device__ inline cuda::std::pair<int64_t, cudf::bitmask_type> gpu_bit_to_word_m
 // V1: combined hash is 32-bit int, loop from 1..num_hashes
 // V2: combined hash is 64-bit long, seeded with h1*INT32_MAX, loop from 0..num_hashes-1
 template <int Version, bool nullable>
-CUDF_KERNEL void gpu_bloom_filter_put(cudf::bitmask_type* const bloom_filter,
-                                      int64_t bloom_filter_bits,
-                                      cudf::column_device_view input,
-                                      cudf::size_type num_hashes,
-                                      int32_t seed)
+JNI_KERNEL void gpu_bloom_filter_put(cudf::bitmask_type* const bloom_filter,
+                                     int64_t bloom_filter_bits,
+                                     cudf::column_device_view input,
+                                     cudf::size_type num_hashes,
+                                     int32_t seed)
 {
   size_t const tid = threadIdx.x + blockIdx.x * blockDim.x;
   if (tid >= input.size()) { return; }
