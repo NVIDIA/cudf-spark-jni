@@ -18,6 +18,8 @@ package com.nvidia.spark.rapids.jni;
 
 import ai.rapids.cudf.NativeDepsLoader;
 
+import java.io.IOException;
+
 /**
  * Utilities for sharing device memory between processes on the same host.
  *
@@ -158,12 +160,13 @@ public final class IpcMemUtils {
    * @throws java.io.IOException if a file other than this user's socket is at {@code path}, or
    *     the socket cannot be created, bound or put in listening state
    */
-  public static FdReceiver listenFdReceiver(String path, int backlog) {
+  public static FdReceiver listenFdReceiver(String path, int backlog) throws IOException {
     long[] r = listenFdReceiver0(path, backlog);
     return new FdReceiver((int) r[0], path, r[1], r[2]);
   }
 
-  private static native long[] listenFdReceiver0(String path, int backlog);
+  private static native long[] listenFdReceiver0(String path, int backlog)
+      throws IOException;
 
   /**
    * Remove the socket file of {@code receiver} if the file at {@code receiver.path} is still the
@@ -178,11 +181,12 @@ public final class IpcMemUtils {
    * @throws java.io.IOException if the socket file cannot be checked or removed. The listening
    *     socket is closed regardless.
    */
-  public static void closeFdReceiver(FdReceiver receiver) {
+  public static void closeFdReceiver(FdReceiver receiver) throws IOException {
     closeFdReceiver0(receiver.fd, receiver.path, receiver.dev, receiver.ino);
   }
 
-  private static native void closeFdReceiver0(int listenFd, String path, long dev, long ino);
+  private static native void closeFdReceiver0(int listenFd, String path, long dev, long ino)
+      throws IOException;
 
   /**
    * Accept one connection on {@code listenFd} and receive one message carrying a payload and
@@ -199,7 +203,7 @@ public final class IpcMemUtils {
    * @throws java.io.IOException if the message carries no fd or more than one, its payload is
    *     longer than {@link #MAX_PAYLOAD}, or the peer closes without sending
    */
-  public static native ReceivedFd acceptFd(int listenFd, int timeoutMs);
+  public static native ReceivedFd acceptFd(int listenFd, int timeoutMs) throws IOException;
 
   /**
    * Connect to the socket listening at {@code path} and send {@code payload} and {@code fd} in one
@@ -213,19 +217,19 @@ public final class IpcMemUtils {
    * @param fd the fd to send. It stays open.
    * @throws java.io.IOException if the connect or send fails
    */
-  public static native void sendFd(String path, byte[] payload, int fd);
+  public static native void sendFd(String path, byte[] payload, int fd) throws IOException;
 
   /**
    * Test-only: connect to the socket listening at {@code path} and send {@code payload} with all
    * of {@code fds} in one message, or with no fd when {@code fds} is empty. The fds are not closed.
    */
-  static native void sendFdsForTest(String path, byte[] payload, int[] fds);
+  static native void sendFdsForTest(String path, byte[] payload, int[] fds) throws IOException;
 
   /**
    * Test-only: connect to the socket listening at {@code path} without sending anything, and
    * return the connected socket's fd, which the caller closes.
    */
-  static native int connectForTest(String path);
+  static native int connectForTest(String path) throws IOException;
 
   /**
    * Close {@code fd}, for example an fd from {@link #acceptFd} that the caller does not use, or an
@@ -234,7 +238,7 @@ public final class IpcMemUtils {
    * @param fd the fd to close
    * @throws java.io.IOException if close fails, for example because {@code fd} is not open
    */
-  public static native void closeFd(int fd);
+  public static native void closeFd(int fd) throws IOException;
 
   // ---- Attributes ----
 
