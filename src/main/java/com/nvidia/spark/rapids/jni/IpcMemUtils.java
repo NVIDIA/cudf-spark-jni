@@ -53,13 +53,19 @@ public final class IpcMemUtils {
     public final int fd;
     /** The bytes sent with the fd. */
     public final byte[] payload;
+    /** The sender's pid, as the kernel recorded it at connect. */
+    public final int pid;
     /**
-     * The sender's pid, uid and gid, as the kernel recorded them at connect. The kernel's uid and
-     * gid are unsigned 32-bit values, so an id of 2^31 or more appears here as a negative int; use
+     * The sender's uid, as the kernel recorded it at connect. The kernel's uid is an unsigned
+     * 32-bit value, so a uid of 2^31 or more appears here as a negative int; use
      * {@link Integer#toUnsignedLong} to read it.
      */
-    public final int pid;
     public final int uid;
+    /**
+     * The sender's gid, as the kernel recorded it at connect. The kernel's gid is an unsigned
+     * 32-bit value, so a gid of 2^31 or more appears here as a negative int; use
+     * {@link Integer#toUnsignedLong} to read it.
+     */
     public final int gid;
 
     // Called from native code by acceptFd.
