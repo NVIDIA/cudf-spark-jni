@@ -739,19 +739,19 @@ void validate_ansi_column(column_view const& col,
                       row_valid_fn{col.null_mask(), source_col.null_mask()});
 
     size_type string_bounds[2];
-    CUDF_CUDA_TRY(memcpy_async(&string_bounds,
-                               &source_col.offsets().data<size_type>()[*first_error],
-                               sizeof(size_type) * 2,
-                               stream));
+    JNI_CUDA_TRY(memcpy_async(&string_bounds,
+                              &source_col.offsets().data<size_type>()[*first_error],
+                              sizeof(size_type) * 2,
+                              stream));
     stream.sync();
 
     std::string dest;
     dest.resize(string_bounds[1] - string_bounds[0]);
 
-    CUDF_CUDA_TRY(memcpy_async(dest.data(),
-                               &source_col.chars_begin(stream)[string_bounds[0]],
-                               string_bounds[1] - string_bounds[0],
-                               stream));
+    JNI_CUDA_TRY(memcpy_async(dest.data(),
+                              &source_col.chars_begin(stream)[string_bounds[0]],
+                              string_bounds[1] - string_bounds[0],
+                              stream));
     stream.sync();
 
     throw cast_error(*first_error, dest);

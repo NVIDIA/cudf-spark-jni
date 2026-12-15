@@ -83,28 +83,28 @@ OutputIterator copy_if(InputIterator begin,
     cudf::detail::device_scalar<cuda::std::size_t>(stream, cudf::get_current_device_resource_ref());
 
   auto temp_storage_bytes = std::size_t{0};
-  CUDF_CUDA_TRY(cub::DeviceSelect::FlaggedIf(nullptr,
-                                             temp_storage_bytes,
-                                             begin,
-                                             stencil,
-                                             result,
-                                             num_selected.data(),
-                                             num_items,
-                                             predicate,
-                                             stream.get()));
+  JNI_CUDA_TRY(cub::DeviceSelect::FlaggedIf(nullptr,
+                                            temp_storage_bytes,
+                                            begin,
+                                            stencil,
+                                            result,
+                                            num_selected.data(),
+                                            num_items,
+                                            predicate,
+                                            stream.get()));
 
   auto d_temp_storage =
     rmm::device_buffer(temp_storage_bytes, stream, cudf::get_current_device_resource_ref());
 
-  CUDF_CUDA_TRY(cub::DeviceSelect::FlaggedIf(d_temp_storage.data(),
-                                             temp_storage_bytes,
-                                             begin,
-                                             stencil,
-                                             result,
-                                             num_selected.data(),
-                                             num_items,
-                                             predicate,
-                                             stream.get()));
+  JNI_CUDA_TRY(cub::DeviceSelect::FlaggedIf(d_temp_storage.data(),
+                                            temp_storage_bytes,
+                                            begin,
+                                            stencil,
+                                            result,
+                                            num_selected.data(),
+                                            num_items,
+                                            predicate,
+                                            stream.get()));
 
   return result + num_selected.value(stream);
 }
@@ -124,28 +124,28 @@ OutputIterator copy_if(InputIterator begin,
 
   // First call to get temporary storage size
   size_t temp_storage_bytes = 0;
-  CUDF_CUDA_TRY(cub::DeviceSelect::If(nullptr,
-                                      temp_storage_bytes,
-                                      begin,
-                                      output,
-                                      num_selected.data(),
-                                      num_items,
-                                      predicate,
-                                      stream.get()));
+  JNI_CUDA_TRY(cub::DeviceSelect::If(nullptr,
+                                     temp_storage_bytes,
+                                     begin,
+                                     output,
+                                     num_selected.data(),
+                                     num_items,
+                                     predicate,
+                                     stream.get()));
 
   // Allocate temporary storage
   rmm::device_buffer d_temp_storage(
     temp_storage_bytes, stream, cudf::get_current_device_resource_ref());
 
   // Run copy_if
-  CUDF_CUDA_TRY(cub::DeviceSelect::If(d_temp_storage.data(),
-                                      temp_storage_bytes,
-                                      begin,
-                                      output,
-                                      num_selected.data(),
-                                      num_items,
-                                      predicate,
-                                      stream.get()));
+  JNI_CUDA_TRY(cub::DeviceSelect::If(d_temp_storage.data(),
+                                     temp_storage_bytes,
+                                     begin,
+                                     output,
+                                     num_selected.data(),
+                                     num_items,
+                                     predicate,
+                                     stream.get()));
 
   // Copy number of selected elements back to host via pinned memory
   return output + num_selected.value(stream);
@@ -204,12 +204,12 @@ std::tuple<cuda::device_buffer<char>, char, std::unique_ptr<cudf::column>> unify
   // The bug was fixed in libcudf's JSON reader by the same way like this.
   auto unified_buff =
     cuda::device_buffer<char>(stream, default_mr, concatenated_buff->size() + 1, cuda::no_init);
-  CUDF_CUDA_TRY(memcpy_async(
+  JNI_CUDA_TRY(memcpy_async(
     unified_buff.data(), concatenated_buff->data(), concatenated_buff->size(), stream));
-  CUDF_CUDA_TRY(cudaMemsetAsync(unified_buff.data() + concatenated_buff->size(),
-                                static_cast<unsigned char>(delimiter),
-                                1,
-                                stream.get()));
+  JNI_CUDA_TRY(cudaMemsetAsync(unified_buff.data() + concatenated_buff->size(),
+                               static_cast<unsigned char>(delimiter),
+                               1,
+                               stream.get()));
 
   return {std::move(unified_buff), delimiter, std::move(should_be_nullified)};
 }
@@ -1694,7 +1694,7 @@ conversion_gates compute_transform_gates(extraction_spec first,
               "Transform gates require equally sized node metadata.");
   static constexpr int num_gates = 4;
   auto gates                     = rmm::device_uvector<int32_t>(num_gates, stream);
-  CUDF_CUDA_TRY(cudaMemsetAsync(gates.data(), 0, num_gates * sizeof(int32_t), stream.get()));
+  JNI_CUDA_TRY(cudaMemsetAsync(gates.data(), 0, num_gates * sizeof(int32_t), stream.get()));
   auto const node_id_it = thrust::make_counting_iterator<cudf::size_type>(0);
   thrust::for_each(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
                    node_id_it,
@@ -1717,7 +1717,7 @@ conversion_gates compute_transform_gates(extraction_spec first,
                    });
 
   int32_t gates_host[num_gates];
-  CUDF_CUDA_TRY(
+  JNI_CUDA_TRY(
     cudaMemcpyAsync(gates_host, gates.data(), sizeof(gates_host), cudaMemcpyDefault, stream.get()));
   stream.sync();
   return {{first, gates_host[0] != 0},

@@ -165,11 +165,11 @@ std::unique_ptr<host_table_view> to_host_table_async(cudf::table_view const& dev
     // All CPU padding fills and bounds checks have completed above; submit all D2H copies in one
     // batch. memcpy_batch_async drains the stream on failure before returning, so unwinding to
     // Java (which closes the host buffer) is safe.
-    CUDF_CUDA_TRY(cudf_spark_jni::memcpy_batch_async(copies.dsts.data(),
-                                                     copies.srcs.data(),
-                                                     copies.sizes.data(),
-                                                     copies.dsts.size(),
-                                                     cuda::stream_ref{stream}));
+    JNI_CUDA_TRY(cudf_spark_jni::memcpy_batch_async(copies.dsts.data(),
+                                                    copies.srcs.data(),
+                                                    copies.sizes.data(),
+                                                    copies.dsts.size(),
+                                                    cuda::stream_ref{stream}));
   }
   return host_table;
 }

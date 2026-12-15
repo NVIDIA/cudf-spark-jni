@@ -659,16 +659,16 @@ inline std::unique_ptr<cudf::column> extract_and_build_string_or_bytes_column(
         }));
 
       size_t temp_storage_bytes = 0;
-      CUDF_CUDA_TRY(cub::DeviceMemcpy::Batched(
+      JNI_CUDA_TRY(cub::DeviceMemcpy::Batched(
         nullptr, temp_storage_bytes, src_iter, dst_iter, size_iter, num_rows, stream.get()));
       rmm::device_buffer temp_storage(temp_storage_bytes, stream, scratch_mr);
-      CUDF_CUDA_TRY(cub::DeviceMemcpy::Batched(temp_storage.data(),
-                                               temp_storage_bytes,
-                                               src_iter,
-                                               dst_iter,
-                                               size_iter,
-                                               num_rows,
-                                               stream.get()));
+      JNI_CUDA_TRY(cub::DeviceMemcpy::Batched(temp_storage.data(),
+                                              temp_storage_bytes,
+                                              src_iter,
+                                              dst_iter,
+                                              size_iter,
+                                              num_rows,
+                                              stream.get()));
     }
   }
 

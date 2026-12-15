@@ -144,7 +144,7 @@ TEST_F(ProtobufHelpersTest, AtomicFlagBufferIsPaddedAndZeroed)
     }
     EXPECT_EQ(0u, reinterpret_cast<std::uintptr_t>(flags.data()) % alignof(uint32_t));
     std::vector<uint8_t> bytes(flags.size());
-    CUDF_CUDA_TRY(cudf_spark_jni::memcpy_async(bytes.data(), flags.data(), bytes.size(), stream));
+    JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(bytes.data(), flags.data(), bytes.size(), stream));
     stream.sync();
     EXPECT_EQ(std::vector<uint8_t>(bytes.size(), 0), bytes);
   }
@@ -156,7 +156,7 @@ TEST_F(ProtobufHelpersTest, NullMaskFromPaddedValidUsesZeroLogicalRows)
 
   std::array<bool, 1> h_valid{false};
   rmm::device_uvector<bool> valid(h_valid.size(), stream);
-  CUDF_CUDA_TRY(cudf_spark_jni::memcpy_async(
+  JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
     valid.data(), h_valid.data(), h_valid.size() * sizeof(bool), stream));
 
   auto [mask, null_count] = cudf_spark_jni::protobuf::detail::make_null_mask_from_valid(
@@ -176,7 +176,7 @@ TEST_F(ProtobufHelpersTest, NullMaskFromPaddedValidIgnoresTail)
 
   std::array<bool, 3> h_valid{true, false, false};
   rmm::device_uvector<bool> valid(h_valid.size(), stream);
-  CUDF_CUDA_TRY(cudf_spark_jni::memcpy_async(
+  JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
     valid.data(), h_valid.data(), h_valid.size() * sizeof(bool), stream));
 
   auto [mask, null_count] = cudf_spark_jni::protobuf::detail::make_null_mask_from_valid(
@@ -186,7 +186,7 @@ TEST_F(ProtobufHelpersTest, NullMaskFromPaddedValidIgnoresTail)
   EXPECT_EQ(1, null_count);
 
   std::vector<cudf::bitmask_type> h_mask(mask.size());
-  CUDF_CUDA_TRY(cudf_spark_jni::memcpy_async(
+  JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
     h_mask.data(), mask.data(), mask.size() * sizeof(cudf::bitmask_type), stream));
   // The batch API defers both operations: the H2D source read of `h_valid` above, and the D2H
   // destination write into `h_mask` here. The sync completes both before `h_valid` is destroyed
@@ -203,7 +203,7 @@ TEST_F(ProtobufHelpersTest, NullMaskFromAllValidRowsIsEmpty)
 
   std::array<bool, 2> h_valid{true, true};
   rmm::device_uvector<bool> valid(h_valid.size(), stream);
-  CUDF_CUDA_TRY(cudf_spark_jni::memcpy_async(
+  JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
     valid.data(), h_valid.data(), h_valid.size() * sizeof(bool), stream));
 
   auto [mask, null_count] = cudf_spark_jni::protobuf::detail::make_null_mask_from_valid(
@@ -658,7 +658,7 @@ class scoped_pinned_memory_resource {
 
 void enqueue_delay_marker(cuda::stream_ref stream, std::atomic<int>& completed)
 {
-  CUDF_CUDA_TRY(cudaLaunchHostFunc(
+  JNI_CUDA_TRY(cudaLaunchHostFunc(
     stream.get(),
     [](void* state) {
       std::this_thread::sleep_for(std::chrono::milliseconds{40});

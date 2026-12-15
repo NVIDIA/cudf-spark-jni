@@ -94,7 +94,7 @@ inline void copy_host_to_device_sync(std::array<host_to_device_copy, N> const& c
   }
   if (count == 0) { return; }
   try {
-    CUDF_CUDA_TRY(memcpy_batch_async(dsts.data(), srcs.data(), sizes.data(), count, stream));
+    JNI_CUDA_TRY(memcpy_batch_async(dsts.data(), srcs.data(), sizes.data(), count, stream));
   } catch (...) {
     // Drain any copies already queued before unwinding frees their host sources.
     if (auto const status = cudaStreamSynchronize(stream.get()); status != cudaSuccess) {
@@ -190,7 +190,7 @@ inline rmm::device_buffer make_zeroed_atomic_flag_buffer(std::size_t num_rows,
   auto const padded_size = cudf_spark_jni::util::round_up_safe(num_rows, sizeof(uint32_t));
   rmm::device_buffer flags(padded_size, alignof(uint32_t), stream, mr);
   if (padded_size != 0) {
-    CUDF_CUDA_TRY(cudaMemsetAsync(flags.data(), 0, padded_size, stream.get()));
+    JNI_CUDA_TRY(cudaMemsetAsync(flags.data(), 0, padded_size, stream.get()));
   }
   return flags;
 }
@@ -395,7 +395,7 @@ inline repeated_field_work_bundle make_repeated_field_work_bundle(
     total_dsts[i] = &totals[i];
     total_srcs[i] = offsets.data() + num_rows;
   }
-  CUDF_CUDA_TRY(memcpy_batch_async(
+  JNI_CUDA_TRY(memcpy_batch_async(
     total_dsts.data(), total_srcs.data(), total_sizes.data(), positions.size(), stream));
   stream.sync();
 

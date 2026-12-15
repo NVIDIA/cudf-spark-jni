@@ -107,14 +107,14 @@ void initialize_decimal_digit_table(std::vector<int> const& types,
       packed_values[index / 2] =
         encode(decimal_digit_values[index]) | (encode(decimal_digit_values[index + 1]) << 4);
     }
-    CUDF_CUDA_TRY(cudaMemcpyToSymbolAsync(packed_decimal_digit_values_device,
-                                          packed_values.data(),
-                                          packed_values.size(),
-                                          0,
-                                          cudaMemcpyDefault,
-                                          stream.get()));
+    JNI_CUDA_TRY(cudaMemcpyToSymbolAsync(packed_decimal_digit_values_device,
+                                         packed_values.data(),
+                                         packed_values.size(),
+                                         0,
+                                         cudaMemcpyDefault,
+                                         stream.get()));
     // Finish the one-time upload before a conversion on another stream can use the table.
-    CUDF_CUDA_TRY(cudaStreamSynchronize(stream.get()));
+    JNI_CUDA_TRY(cudaStreamSynchronize(stream.get()));
   });
 }
 

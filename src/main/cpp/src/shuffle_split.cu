@@ -892,7 +892,7 @@ shuffle_split_output shuffle_split(cudf::table_view const& input,
                         stream);
 
   // HtoD indices and source buf info to device
-  CUDF_CUDA_TRY(
+  JNI_CUDA_TRY(
     cudf_spark_jni::memcpy_async(d_indices, h_indices, indices_size + src_buf_info_size, stream));
   // Sync immediately: the batch API defers reading the host source until stream execution, and
   // the code below can throw; unwinding would free `h_indices_and_source_info` while the
@@ -1087,7 +1087,7 @@ shuffle_split_output shuffle_split(cudf::table_view const& input,
                          d_partition_offsets.begin());
 
   size_t dst_buf_total_size;
-  CUDF_CUDA_TRY(memcpy_async(
+  JNI_CUDA_TRY(memcpy_async(
     &dst_buf_total_size, d_partition_offsets.begin() + num_partitions, sizeof(size_t), stream));
   // Sync immediately: the D2H destination write is deferred to stream execution, and the thrust
   // work below can throw; unwinding past it would leave the write targeting a dead stack slot.

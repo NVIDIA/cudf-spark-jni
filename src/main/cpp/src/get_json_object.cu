@@ -846,7 +846,7 @@ path_staging stage_commands(path_batch const& paths,
       command_pos += sizeof(cmd);
     }
   }
-  CUDF_CUDA_TRY(cudaMemcpyAsync(d, h, bytes, cudaMemcpyDefault, stream.get()));
+  JNI_CUDA_TRY(cudaMemcpyAsync(d, h, bytes, cudaMemcpyDefault, stream.get()));
   return out;
 }
 // Launch overhead dominates small inputs; four warps times 16 B per path gives 768 in 48 KiB.
@@ -1977,8 +1977,8 @@ void launch_merged_named(cudf::column_device_view const& input,
   auto const rows = static_cast<std::size_t>(input.size());
   auto const smem = warps * plan.num_paths * sizeof(merged_path_out);
   int device = 0, sms = 0;
-  CUDF_CUDA_TRY(cudaGetDevice(&device));
-  CUDF_CUDA_TRY(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
+  JNI_CUDA_TRY(cudaGetDevice(&device));
+  JNI_CUDA_TRY(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
   // Two rows per warp pay off after one estimated walk round, if row offsets fit 29 bits.
   bool const pair_rows =
     rows > sms * warps * k_merged_min_blocks_per_sm && max_row_size <= k_packed_end_max;
@@ -2113,8 +2113,7 @@ std::optional<grouped_upload> launch_grouped(
   };
   auto const merged  = pack_group(routes.merged);
   auto const general = pack_group(routes.general);
-  CUDF_CUDA_TRY(
-    cudaMemcpyAsync(device.data(), host.data(), bytes, cudaMemcpyDefault, stream.get()));
+  JNI_CUDA_TRY(cudaMemcpyAsync(device.data(), host.data(), bytes, cudaMemcpyDefault, stream.get()));
   bind_merged_plan_view(plan, reinterpret_cast<uint8_t const*>(device.data()));
   if (general.empty()) {
     launch_merged_named(input, merged, plan, max_row_size, depth_error, rows_per_warp_out, stream);
@@ -2259,7 +2258,7 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
   // The flag readback orders both kernels and their uploads before any pair access.
   auto const run_pass = [&](path_batch const& pass, grouped_routes const& plan) {
     auto const n = pass.size();
-    CUDF_CUDA_TRY(cudaMemsetAsync(workspace.flags.data(), 0, n + 1, stream.get()));
+    JNI_CUDA_TRY(cudaMemsetAsync(workspace.flags.data(), 0, n + 1, stream.get()));
     auto* const depth                  = workspace.flags.data() + n;
     upload_guard.armed                 = true;
     [[maybe_unused]] auto const upload = launch_grouped(input,
@@ -2271,7 +2270,7 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
                                                         scan.max_row_bytes,
                                                         rows_per_warp_out,
                                                         stream);
-    CUDF_CUDA_TRY(cudaMemcpyAsync(
+    JNI_CUDA_TRY(cudaMemcpyAsync(
       workspace.host_flags.data(), workspace.flags.data(), n + 1, cudaMemcpyDefault, stream.get()));
     stream.sync();
     upload_guard.armed = false;
@@ -2304,13 +2303,13 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
       masks.push_back(cudf::create_null_mask(rows, cudf::mask_state::UNINITIALIZED, stream, mr));
       host[p] = {workspace.pairs.data() + ids[p] * rows, masks.back().data()};
     }
-    CUDF_CUDA_TRY(cudaMemcpyAsync(d.data(), host.data(), bytes, cudaMemcpyDefault, stream.get()));
+    JNI_CUDA_TRY(cudaMemcpyAsync(d.data(), host.data(), bytes, cudaMemcpyDefault, stream.get()));
     auto const per_path = cuda::ceil_div(rows, output_block_size);
     auto const tiles    = n * per_path;
     measure_output<<<std::min<int64_t>(tiles, INT32_MAX), output_block_size, 0, stream.get()>>>(
       d.data(), tiles, rows, per_path);
-    CUDF_CUDA_TRY(cudaGetLastError());
-    CUDF_CUDA_TRY(cudaMemcpyAsync(host.data(), d.data(), bytes, cudaMemcpyDefault, stream.get()));
+    JNI_CUDA_TRY(cudaGetLastError());
+    JNI_CUDA_TRY(cudaMemcpyAsync(host.data(), d.data(), bytes, cudaMemcpyDefault, stream.get()));
     stream.sync();
 
     auto const limit = static_cast<unsigned long long>(cudf::strings::get_offset64_threshold());
@@ -2336,7 +2335,7 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
     // Zero-byte columns still need offsets, but have no destination buffer for CUB.
     auto const end =
       std::partition(host.begin(), host.begin() + n, [](auto const& c) { return c.bytes; });
-    CUDF_CUDA_TRY(cudaMemcpyAsync(d.data(), host.data(), bytes, cudaMemcpyDefault, stream.get()));
+    JNI_CUDA_TRY(cudaMemcpyAsync(d.data(), host.data(), bytes, cudaMemcpyDefault, stream.get()));
     auto const* cols  = d.data();
     auto const idx    = cuda::counting_iterator<int64_t>{0};
     auto const stride = cuda::fast_mod_div<int64_t>{rows};
@@ -2359,7 +2358,7 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
     auto const mr_prop     = cuda::std::execution::prop{cuda::mr::get_memory_resource_t{}, temp_mr};
     auto const env         = cuda::std::execution::env{stream_prop, mr_prop};
     auto const target      = cuda::tabulate_output_iterator(store);
-    CUDF_CUDA_TRY(cub::DeviceScan::InclusiveScanByKey(
+    JNI_CUDA_TRY(cub::DeviceScan::InclusiveScanByKey(
       keys, sizes, target, cuda::std::plus<int64_t>{}, n * rows, cuda::std::equal_to<>{}, env));
     if (end == host.begin()) { return; }
     auto const dst = [cols, stride] __device__(int64_t i) -> char* {
@@ -2368,7 +2367,7 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
     };
     auto const src  = cuda::transform_iterator(pairs_it, &row_pair::first);
     auto const dest = cuda::transform_iterator(idx, dst);
-    CUDF_CUDA_TRY(cub::DeviceMemcpy::Batched(src, dest, sizes, (end - host.begin()) * rows, env));
+    JNI_CUDA_TRY(cub::DeviceMemcpy::Batched(src, dest, sizes, (end - host.begin()) * rows, env));
   };
   std::vector<std::size_t> accepted, flagged;
   for (std::size_t i = 0; i < count; ++i) {
@@ -2544,8 +2543,8 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
     scan_request_kernel<false><<<1, 256, 0, stream.get()>>>(
       offsets, nullptr, rows, memory_budget_bytes, parallel_override, 0, 0, false, d_scan.data());
   }
-  CUDF_CUDA_TRY(cudaPeekAtLastError());
-  CUDF_CUDA_TRY(cudaMemcpyAsync(
+  JNI_CUDA_TRY(cudaPeekAtLastError());
+  JNI_CUDA_TRY(cudaMemcpyAsync(
     h_scan.data(), d_scan.data(), sizeof(request_scan), cudaMemcpyDefault, stream.get()));
   std::vector<std::size_t> order(count);
   std::iota(order.begin(), order.end(), std::size_t{0});
@@ -2569,23 +2568,23 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
     if (scan.min_eligible != 0) {
       // scan_exact_admission accumulates via atomic fetch_max; a saturated scan leaves
       // min_eligible at the cap, which would clamp every re-priced threshold to the cap.
-      CUDF_CUDA_TRY(
+      JNI_CUDA_TRY(
         cudaMemsetAsync(&d_scan.data()->min_eligible, 0, sizeof(scan.min_eligible), stream.get()));
     }
     int device = 0, sms = 0;
-    CUDF_CUDA_TRY(cudaGetDevice(&device));
-    CUDF_CUDA_TRY(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
+    JNI_CUDA_TRY(cudaGetDevice(&device));
+    JNI_CUDA_TRY(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
     auto const blocks = std::min(1 + (rows - 1) / k_exact_scan_threads, 8 * sms);
     auto const limit  = make_request_limit(
       scan.selected_chars / rows, std::min<std::size_t>(width, eligible), max_bucket);
     scan_exact_admission<<<blocks, k_exact_scan_threads, 0, stream.get()>>>(
       offsets, chars, rows, limit, d_scan.data());
-    CUDF_CUDA_TRY(cudaPeekAtLastError());
-    CUDF_CUDA_TRY(cudaMemcpyAsync(&h_scan[0].min_eligible,
-                                  &d_scan.data()->min_eligible,
-                                  sizeof(scan.min_eligible),
-                                  cudaMemcpyDefault,
-                                  stream.get()));
+    JNI_CUDA_TRY(cudaPeekAtLastError());
+    JNI_CUDA_TRY(cudaMemcpyAsync(&h_scan[0].min_eligible,
+                                 &d_scan.data()->min_eligible,
+                                 sizeof(scan.min_eligible),
+                                 cudaMemcpyDefault,
+                                 stream.get()));
     stream.sync();
     scan.min_eligible = h_scan[0].min_eligible;
     if (scan_mode != nullptr) { *scan_mode = gjo_scan_mode::exact; }
