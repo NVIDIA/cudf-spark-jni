@@ -206,12 +206,8 @@ bool wait_readable(JNIEnv* env,
  * control buffer. The fds are not closed. Returns false, with a Java exception pending, if an
  * argument is invalid or the connect or send fails.
  */
-bool send_payload_and_fds(JNIEnv* env,
-                          jstring j_path,
-                          jbyteArray j_payload,
-                          int const* fds,
-                          size_t num_fds,
-                          size_t max_fds)
+bool send_payload_and_fds(
+  JNIEnv* env, jstring j_path, jbyteArray j_payload, int const* fds, size_t num_fds, size_t max_fds)
 {
   jsize const len = env->GetArrayLength(j_payload);
   if (len < 1 || len > MAX_PAYLOAD) {
