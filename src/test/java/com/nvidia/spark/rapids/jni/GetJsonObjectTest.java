@@ -1296,6 +1296,54 @@ public class GetJsonObjectTest {
     }
   }
 
+  // ---- getJsonObjectTest_MalformedUtf8MergedWalkReplacesAndMatches ----
+  /**
+   * The merged multi-path walk matches keys decoded to U+FFFD and rewrites malformed bytes in
+   * the selected output; the fixture clears the row floor (32) and the four-path minimum that
+   * admit the merged route. Java has no merged-route hook, so routing is asserted by shape.
+   */
+  @Test
+  void getJsonObjectTest_MalformedUtf8MergedWalkReplacesAndMatches() {
+    List<JSONUtils.PathInstructionJni> pathA = Arrays.asList(namedPath("a"));
+    List<JSONUtils.PathInstructionJni> pathB = Arrays.asList(namedPath("b"));
+    List<JSONUtils.PathInstructionJni> pathC = Arrays.asList(namedPath("c"));
+    List<JSONUtils.PathInstructionJni> pathFF = Arrays.asList(namedPath("a\uFFFDb"));
+    List<List<JSONUtils.PathInstructionJni>> paths = Arrays.asList(pathA, pathB, pathC, pathFF);
+    // Hex for {"a":"a1","b":"b<FF>1","c":"c1","a<FF>b":{"d":"v<FF>"}}; each raw 0xFF is malformed
+    // UTF-8. The merged walk decodes the name to a<U+FFFD>b for matching and the writer replaces
+    // every malformed run in the selected outputs.
+    String[] inputDocs = new String[64];
+    String[] expectedAHex = new String[64];
+    String[] expectedBHex = new String[64];
+    String[] expectedCHex = new String[64];
+    String[] expectedFFHex = new String[64];
+    for (int i = 0; i < 64; i++) {
+      inputDocs[i]    = "7B2261223A226131222C2262223A2262FF31222C2263223A226331222C"
+          + "2261FF62223A7B2264223A2276FF227D";
+      expectedAHex[i] = "6131";
+      expectedBHex[i] = "62EFBFBD31";
+      expectedCHex[i] = "6331";
+      expectedFFHex[i] = "7B2264223A2276EFBFBD227D";
+    }
+    try (ColumnVector input = ColumnVector.fromUTF8Strings(hexRows(inputDocs));
+         ColumnVector expectedA = ColumnVector.fromUTF8Strings(hexRows(expectedAHex));
+         ColumnVector expectedB = ColumnVector.fromUTF8Strings(hexRows(expectedBHex));
+         ColumnVector expectedC = ColumnVector.fromUTF8Strings(hexRows(expectedCHex));
+         ColumnVector expectedFF = ColumnVector.fromUTF8Strings(hexRows(expectedFFHex))) {
+      ColumnVector[] actual = JSONUtils.getJsonObjectMultiplePaths(input, paths);
+      try {
+        assertColumnsAreEqual(expectedA, actual[0]);
+        assertColumnsAreEqual(expectedB, actual[1]);
+        assertColumnsAreEqual(expectedC, actual[2]);
+        assertColumnsAreEqual(expectedFF, actual[3]);
+      } finally {
+        for (ColumnVector cv : actual) {
+          cv.close();
+        }
+      }
+    }
+  }
+
   /**
    * Test select wildcard from array.
    * E.g.: path: '$.a[*]'
