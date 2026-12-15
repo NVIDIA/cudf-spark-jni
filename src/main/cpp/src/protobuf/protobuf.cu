@@ -657,7 +657,7 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
             input, d_locations.data(), num_scalar, d_descs.data(), nf, d_error.data()};
           extract_scalar_batched_kernel<T, DecodeFn>
             <<<grid, threads, 0, stream.get()>>>(batch_input);
-          CUDF_CHECK_CUDA(stream.get());
+          JNI_CHECK_CUDA(stream.get());
         }
 
         for (int j = 0; j < nf; j++) {
@@ -894,7 +894,7 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
 
   {
     using enum protobuf_error;
-    CUDF_CHECK_CUDA(stream.get());
+    JNI_CHECK_CUDA(stream.get());
     protobuf_error h_error               = NONE;
     protobuf_error h_deferred_enum_error = NONE;
     try {

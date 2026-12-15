@@ -783,7 +783,7 @@ std::unique_ptr<column> convert_timezones(cudf::column_view const& input,
                writer_args,
                reader_args,
                writer_reader_rules_differ);
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
 
   return results;
 }
@@ -1000,7 +1000,7 @@ std::unique_ptr<column> convert_orc_from_utc_typed(cudf::column_view const& inpu
                input.size(),
                input.offset(),
                reader_args);
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
   return results;
 }
 
@@ -1180,7 +1180,7 @@ std::unique_ptr<column> convert_orc_to_spark_typed(
                java_time_tz_index,
                reader_historical_difference_end_utc_us,
                reader_historical_difference_end_local_us);
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
   return results;
 }
 

@@ -200,7 +200,7 @@ phase1_state_summary run_phase1_state(cudf::column_view const& input,
                                                                          num_rows,
                                                                          row_state.data(),
                                                                          row_size.data());
-    CUDF_CHECK_CUDA(stream.get());
+    JNI_CHECK_CUDA(stream.get());
   }
 
   // Max + Min reductions on row_state — the state ordering encodes both "must throw?" and
@@ -327,7 +327,7 @@ std::unique_ptr<cudf::column> map_from_entries(cudf::column_view const& input,
                                                                         out_offsets.data(),
                                                                         num_rows,
                                                                         gather_map.data());
-    CUDF_CHECK_CUDA(stream.get());
+    JNI_CHECK_CUDA(stream.get());
   }
 
   // 2c. Single gather over the struct child — handles arbitrary nested key/value types.

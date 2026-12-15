@@ -406,7 +406,7 @@ std::unique_ptr<cudf::column> build_repeated_string_column(
       <<<blocks, threads, 0, stream.get()>>>(
         input.message_data, loc_provider, total_count, str_lengths.data(), d_error.data());
   }
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
 
   auto [str_offsets_col, total_chars] = cudf::strings::detail::make_offsets_child_column(
     str_lengths.begin(), str_lengths.end(), stream, mr);
@@ -421,7 +421,7 @@ std::unique_ptr<cudf::column> build_repeated_string_column(
       copy_repaired_utf8_kernel<field_occurrence_location_provider>
         <<<blocks, threads, 0, stream.get()>>>(
           input.message_data, loc_provider, total_count, offsets_data, chars_ptr);
-      CUDF_CHECK_CUDA(stream.get());
+      JNI_CHECK_CUDA(stream.get());
     } else {
       auto src_iter =
         cuda::transform_iterator(cuda::counting_iterator{0},

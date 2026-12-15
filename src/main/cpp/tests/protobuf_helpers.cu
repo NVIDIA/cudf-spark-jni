@@ -271,7 +271,7 @@ auto invoke_provider(std::vector<Provider> const& providers, Args... args)
   rmm::device_uvector<result_t> d_output(num_probes, stream, mr);
   invoke_provider_kernel<Accessor>
     <<<1, num_probes, 0, stream.get()>>>(d_providers.data(), num_probes, d_output.data(), args...);
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
   return cudf::detail::make_std_vector(d_output, stream);
 }
 
@@ -466,7 +466,7 @@ TEST_F(ProtobufHelpersTest, RebaseLocationChecksBoundsAndReportsOverflow)
   auto const num_probes = static_cast<int>(probes.size());
   rebase_locations_kernel<<<1, num_probes, 0, stream.get()>>>(
     d_probes.data(), num_probes, output.data());
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
   expect_locations(cudf::detail::make_std_vector(output, stream), expected);
   std::vector<protobuf_error> const expected_errors{protobuf_error::NONE,
                                                     protobuf_error::OVERFLOW,
@@ -490,11 +490,11 @@ TEST_F(ProtobufHelpersTest, ByteLengthsUseDefaultOnlyForMissingFields)
     offsets.data(), 0, locations.data(), 0, 1};
   rmm::device_uvector<int32_t> lengths(3, stream, mr);
   protobuf_detail::extract_lengths_kernel<<<1, 3, 0, stream.get()>>>(provider, 3, lengths.data());
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
   EXPECT_EQ(cudf::detail::make_std_vector(lengths, stream), (std::vector<int32_t>{3, 0, 0}));
   protobuf_detail::extract_lengths_kernel<<<1, 3, 0, stream.get()>>>(
     provider, 3, lengths.data(), 7);
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
   EXPECT_EQ(cudf::detail::make_std_vector(lengths, stream), (std::vector<int32_t>{3, 7, 0}));
 }
 
