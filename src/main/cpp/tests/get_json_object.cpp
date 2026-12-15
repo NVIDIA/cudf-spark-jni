@@ -1407,8 +1407,9 @@ TEST_F(GetJsonObjectTest, MergedRouteEdgeCaseParity)
 
 TEST_F(GetJsonObjectTest, MergedRouteCompactContainerRawEligibility)
 {
-  // certify_raw_subtree's fallback branches: -0, floats, unicode/slash escapes, unquoted keys
-  // and control bytes fall back to the writer; compact canonical containers borrow raw bytes.
+  // certify_raw_subtree's fallback branches: -0, floats, unicode/slash escapes, unquoted keys,
+  // control bytes and astral characters fall back to the writer; compact canonical containers
+  // borrow raw bytes.
   // Sample rows stay healthy so the container rows actually execute the merged route.
   using container_case = std::pair<char const*, std::string>;
   std::array const cases{
@@ -1417,7 +1418,8 @@ TEST_F(GetJsonObjectTest, MergedRouteCompactContainerRawEligibility)
     container_case{R"({"w":{"s":"a\/b"}})", R"({"s":"a/b"})"},
     container_case{R"({'w':{'q':1}})", R"({"q":1})"},
     container_case{R"({"w":["\u0001"]})", R"(["\u0001"])"},
-    container_case{R"({"w":{"s":"q\"\\\n","u":"é"}})", R"({"s":"q\"\\\n","u":"é"})"}};
+    container_case{R"({"w":{"s":"q\"\\\n","u":"é"}})", R"({"s":"q\"\\\n","u":"é"})"},
+    container_case{R"({"w":["😀"]})", R"(["\uD83D\uDE00"])"}};
   auto const healthy = R"({"w":{"v":1},"pad":")" + std::string(200, 'p') + "\"}";
   multi_paths const paths(8, named({"w"}));
   for (auto const& [row, expected] : cases) {
