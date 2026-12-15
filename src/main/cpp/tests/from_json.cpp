@@ -190,9 +190,8 @@ namespace {
 // One (key, value) entry of a raw-map row, in the exact textual content the raw-map engine emits.
 // A string value (or key) is stored WITHOUT surrounding quotes and JSON-unescaped; a non-string
 // scalar carries its Spark-rendered text, while a nested object or array is re-serialized compactly
-// (see the RawMapOpt_* contract block below). A
-// `std::nullopt` value models a SQL NULL value slot: a JSON `null` value keeps the pair but nulls
-// the corresponding entry of the values child.
+// (see the RawMapOpt_* contract block below). A `std::nullopt` value models a SQL NULL value slot:
+// a JSON `null` value keeps the pair but nulls the corresponding entry of the values child.
 using kv = std::pair<std::string, std::optional<std::string>>;
 
 // Build the expected `LIST<STRUCT<STRING,STRING>>` raw-map column directly from host data.
