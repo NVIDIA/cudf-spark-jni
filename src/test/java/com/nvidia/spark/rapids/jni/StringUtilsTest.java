@@ -51,8 +51,13 @@ public class StringUtilsTest {
     });
 
     // row offset must be non-negative
-    assertThrows(CudfException.class, () -> {
+    assertThrowsExactly(CudfException.class, () -> {
       StringUtils.randomUUIDsWithSeed(10, 42L, -1L);
+    });
+
+    // row offset + row count - 1 must not exceed Long.MAX_VALUE
+    assertThrowsExactly(CudfException.class, () -> {
+      StringUtils.randomUUIDsWithSeed(2, 42L, Long.MAX_VALUE);
     });
   }
 
@@ -102,7 +107,8 @@ public class StringUtilsTest {
   @Test
   void testUuidWithRowOffset() {
     long seed = 1123L;
-    long largeOffset = (1L << 40) + 12345L;
+    // Same low 32 bits as 0L so high-32-bit truncation in JNI/kernel would collide with p0.
+    long largeOffset = 1L << 40;
     try (
         ColumnVector full = StringUtils.randomUUIDsWithSeed(200, seed);
         ColumnVector p0 = StringUtils.randomUUIDsWithSeed(17, seed, 0L);
@@ -111,11 +117,14 @@ public class StringUtilsTest {
         ColumnVector combined = ColumnVector.concatenate(p0, p1, p2);
         ColumnVector far1 = StringUtils.randomUUIDsWithSeed(16, seed, largeOffset);
         ColumnVector far2 = StringUtils.randomUUIDsWithSeed(16, seed, largeOffset);
+        ColumnVector highSeed = StringUtils.randomUUIDsWithSeed(16, seed ^ (1L << 32), 0L);
         HostColumnVector h0 = p0.copyToHost();
-        HostColumnVector hFar = far1.copyToHost()) {
+        HostColumnVector hFar = far1.copyToHost();
+        HostColumnVector hHighSeed = highSeed.copyToHost()) {
       assertColumnsAreEqual(full, combined);
       assertColumnsAreEqual(far1, far2);
       assertNotEquals(h0.getJavaString(0), hFar.getJavaString(0));
+      assertNotEquals(h0.getJavaString(0), hHighSeed.getJavaString(0));
     }
   }
 

@@ -18,11 +18,20 @@
 
 #include <cudf_test/base_fixture.hpp>
 #include <cudf_test/column_utilities.hpp>
+#include <cudf_test/memory_resource_utilities.hpp>
 
 #include <cudf/concatenate.hpp>
+#include <cudf/types.hpp>
 #include <cudf/utilities/error.hpp>
 
+#include <rmm/aligned.hpp>
+#include <rmm/cuda_stream.hpp>
+#include <rmm/mr/cuda_async_memory_resource.hpp>
+#include <rmm/mr/limiting_resource_adaptor.hpp>
+
+#include <cstddef>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <unordered_set>
@@ -35,6 +44,10 @@ TEST_F(UuidTests, InvalidInputs)
   EXPECT_THROW(cudf_spark_jni::random_uuids(0, 42L), cudf::logic_error);
   EXPECT_THROW(cudf_spark_jni::random_uuids(-1, 42L), cudf::logic_error);
   EXPECT_THROW(cudf_spark_jni::random_uuids(10, 42L, -1L), cudf::logic_error);
+  EXPECT_THROW(cudf_spark_jni::random_uuids(2, 42L, std::numeric_limits<long>::max()),
+               cudf::logic_error);
+  EXPECT_THROW(cudf_spark_jni::random_uuids(3, 42L, std::numeric_limits<long>::max() - 1L),
+               cudf::logic_error);
   int const overflow_rows = (std::numeric_limits<cudf::size_type>::max() / 36) + 1;
   EXPECT_THROW(cudf_spark_jni::random_uuids(overflow_rows, 42L), std::overflow_error);
 }
@@ -57,14 +70,26 @@ TEST_F(UuidTests, DeterministicBatchIndependentAndValidFormat)
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(*full, *cudf::concatenate(views));
   }
 
+  // Batch independence across a 32-bit carry boundary in row_offset + idx.
+  long const cross_32bit_offset = (1L << 32) - 4L;
+  auto const cross_full         = cudf_spark_jni::random_uuids(8, 1123L, cross_32bit_offset);
+  auto const cross_p0           = cudf_spark_jni::random_uuids(4, 1123L, cross_32bit_offset);
+  auto const cross_p1           = cudf_spark_jni::random_uuids(4, 1123L, 1L << 32);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(
+    *cross_full,
+    *cudf::concatenate(std::vector<cudf::column_view>{cross_p0->view(), cross_p1->view()}));
+
   constexpr int count = 32;
   long const s1       = 1234567890123456789L;
   auto const c0       = cudf_spark_jni::random_uuids(count, s1, 0L);
   auto const c1       = cudf_spark_jni::random_uuids(count, s1 + 1L, 0L);
-  auto const c2       = cudf_spark_jni::random_uuids(count, s1, (1L << 40) + 12345L);
-  auto const c3 = cudf_spark_jni::random_uuids(count, s1, std::numeric_limits<long>::max() - count);
+  auto const c2       = cudf_spark_jni::random_uuids(count, s1 ^ (1L << 32), 0L);
+  auto const c3       = cudf_spark_jni::random_uuids(count, s1, 1L << 40);
+  auto const c4 =
+    cudf_spark_jni::random_uuids(count, s1, std::numeric_limits<long>::max() - (count - 1));
   std::unordered_set<std::string> seen;
-  for (auto const* col : {c0.get(), c1.get(), c2.get(), c3.get()}) {
+  for (auto const* col : {c0.get(), c1.get(), c2.get(), c3.get(), c4.get()}) {
+    EXPECT_FALSE(col->nullable());
     EXPECT_EQ(col->null_count(), 0);
     for (auto const& s : cudf::test::to_host<std::string>(col->view()).first) {
       ASSERT_EQ(s.size(), 36u);
@@ -80,5 +105,39 @@ TEST_F(UuidTests, DeterministicBatchIndependentAndValidFormat)
       seen.insert(s);
     }
   }
-  EXPECT_EQ(seen.size(), static_cast<size_t>(count * 4));
+  EXPECT_EQ(seen.size(), static_cast<size_t>(count * 5));
+}
+
+TEST_F(UuidTests, CustomStreamAndMemoryResource)
+{
+  constexpr int count = 300;
+  long const seed     = 1123L;
+  long const offset   = 1L << 32;
+  auto const expected = cudf_spark_jni::random_uuids(count, seed, offset);
+
+  rmm::cuda_stream stream{rmm::cuda_stream::flags::non_blocking};
+  auto const min_bytes = static_cast<std::size_t>(count + 1) * sizeof(cudf::size_type) +
+                         static_cast<std::size_t>(count) * 36u;
+  auto const max_bytes =
+    rmm::align_up(static_cast<std::size_t>(count + 1) * sizeof(cudf::size_type),
+                  rmm::CUDA_ALLOCATION_ALIGNMENT) +
+    rmm::align_up(static_cast<std::size_t>(count) * 36u, rmm::CUDA_ALLOCATION_ALIGNMENT);
+  rmm::mr::limiting_resource_adaptor output_mr{rmm::mr::cuda_async_memory_resource{}, max_bytes};
+  rmm::mr::limiting_resource_adaptor zero_mr{rmm::mr::cuda_async_memory_resource{}, 0};
+
+  std::unique_ptr<cudf::column> actual;
+  {
+    cudf::test::scoped_current_device_resource current_scope{zero_mr};
+    actual = cudf_spark_jni::random_uuids(count, seed, offset, stream, output_mr);
+  }
+  stream.synchronize();
+  EXPECT_GE(output_mr.get_allocated_bytes(), min_bytes);
+  EXPECT_EQ(zero_mr.get_allocated_bytes(), 0u);
+  EXPECT_FALSE(actual->nullable());
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*expected, *actual);
+
+  actual.reset();
+  stream.synchronize();
+  EXPECT_EQ(output_mr.get_allocated_bytes(), 0u);
+  EXPECT_EQ(zero_mr.get_allocated_bytes(), 0u);
 }

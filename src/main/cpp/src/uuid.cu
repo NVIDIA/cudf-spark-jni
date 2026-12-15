@@ -18,6 +18,7 @@
 #include "uuid.hpp"
 
 #include <cudf/column/column_factories.hpp>
+#include <cudf/null_mask.hpp>
 #include <cudf/types.hpp>
 #include <cudf/utilities/error.hpp>
 #include <cudf/utilities/memory_resource.hpp>
@@ -130,6 +131,8 @@ std::unique_ptr<cudf::column> random_uuids(int row_count,
   CUDF_EXPECTS(row_count <= std::numeric_limits<cudf::size_type>::max() / CHAR_COUNT_PER_UUID,
                "Row count exceeds the maximum limit for UUID generation.",
                std::overflow_error);
+  CUDF_EXPECTS(row_offset <= std::numeric_limits<long>::max() - static_cast<long>(row_count - 1),
+               "Row offset + row count exceeds the maximum signed 64-bit offset.");
 
   constexpr int block_size = 256;
   cuda::device_buffer<cudf::size_type> offsets(stream, mr, row_count + 1, cuda::no_init);
@@ -150,10 +153,10 @@ std::unique_ptr<cudf::column> random_uuids(int row_count,
   return cudf::make_strings_column(
     row_count,
     std::make_unique<cudf::column>(
-      std::move(offsets), cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED), 0),
+      std::move(offsets), cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED, stream, mr), 0),
     std::move(chars),
-    0,                                                        // null count
-    cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED)  // all UUIDs are non-null
+    0,                                                                    // null count
+    cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED, stream, mr)  // all UUIDs are non-null
   );
 }
 
