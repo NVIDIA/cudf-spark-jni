@@ -1136,14 +1136,17 @@ TEST_F(FromJsonTest, RawMapOpt_Reject_AliasedRowFlagWrites)
 }
 
 // ===========================================================================
-// Nesting depth vs. the raw-map map/array builders. The tokenizer's own depth limit is 254
-// nested `{`/`[` (its `StackLevelT` is `int8_t` and counts only braces/brackets, not field
-// names); past that it emits `ErrorBegin` and the row becomes an empty null row. Below that
-// limit every level the tree scan produces fits an int32 exactly: when the int8 level storage
-// would wrap (raw level > 255), the parent tree is recomputed on the raw int32 levels inside
-// `compute_parent_node_ids`, so deep-but-tokenizer-legal rows keep all their entries and match
-// Spark. Building the strings: `deep(n)` is `n` nested `{"a":` objects around `1` (peak raw
-// token-tree level `2n + 2`).
+// Nesting depth vs. the raw-map map/array builders. The tokenizer accepts up to 255 open
+// `{`/`[` per row (its `StackLevelT` is `int8_t` and counts only braces/brackets, not field
+// names); the 256th open wraps the int8 stack level to the root context, the PDA emits
+// `ErrorBegin`, and the row becomes an empty null row. That admission boundary is not the
+// wide-level threshold the rest of this section covers: a row with O opens peaks at raw tree
+// level 2O, so rows from O = 128 opens on take the wide path (`max_stored_level` is 255)
+// while the tokenizer still accepts them. When the int8 level storage would wrap
+// (raw level > 255), the parent tree is recomputed on the raw int32 levels inside
+// `compute_parent_node_ids`, so deep-but-tokenizer-legal rows keep all their entries and
+// match Spark. Building the strings: `deep(n)` is `n` nested `{"a":` objects around `1`
+// (O = n + 1 opens, peak raw token-tree level `2n + 2`).
 // ===========================================================================
 
 namespace {
@@ -1184,6 +1187,19 @@ TEST_F(FromJsonTest, RawMapOpt_DeepNested_WrapThresholdKeepsBothKeys)
   auto const input = cudf::strings_column_view{input_col};
 
   auto const expected = make_expected_raw_map({{{"k", deep(127)}, {"z", "1"}}}, all_valid(1));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
+}
+
+// This deep-row-then-shallow-row pair is what catches a missed level-256 wrap: a narrow-only
+// fold merges the shallow row's root keys into the deep bucket and the batch fails or
+// nullifies -- the single-row threshold test above cannot see it.
+TEST_F(FromJsonTest, RawMapOpt_DeepNested_WrapThresholdDetectsLaterRow)
+{
+  auto const input_col =
+    cudf::test::strings_column_wrapper{R"({"k":)" + deep(127) + "}", R"({"x":"1"})"};
+  auto const input = cudf::strings_column_view{input_col};
+
+  auto const expected = make_expected_raw_map({{{"k", deep(127)}}, {{"x", "1"}}}, all_valid(2));
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
 }
 
@@ -1231,9 +1247,10 @@ TEST_F(FromJsonTest, RawMapOpt_DeepNested_BatchIsolatesDeepRow)
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
 }
 
-// Past the tokenizer's own 254-bracket limit (256 total pushes): the PDA emits `ErrorBegin` and
-// the line collapses to an empty null row -- no tree work involved. Only that row nulls; its
-// batch-mates are untouched.
+// The tokenizer accepts up to 255 open brackets; the 256th open errors the row (deep(255) in
+// this row = 256 opens): the PDA emits `ErrorBegin` and the line collapses to a placeholder
+// pair that the tree pass still walks; the row nulls only via the tree-side invalid-row
+// check. Only that row nulls; its batch-mates are untouched.
 TEST_F(FromJsonTest, RawMapOpt_DeepNested_PastTokenizerLimitNullsOnlyItsRow)
 {
   auto const input_col =
@@ -1245,6 +1262,18 @@ TEST_F(FromJsonTest, RawMapOpt_DeepNested_PastTokenizerLimitNullsOnlyItsRow)
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*result, *expected);
   EXPECT_TRUE(row_is_null(result->view(), 0));
   EXPECT_FALSE(row_is_null(result->view(), 1));
+}
+
+// The admission boundary's accepted side: 255 opens (`deep(254)` plus the outer map) are
+// accepted with both keys kept -- peak raw tree level 510 takes the wide-level path.
+TEST_F(FromJsonTest, RawMapOpt_DeepNested_TokenizerAdmits255Opens)
+{
+  auto const input_col =
+    cudf::test::strings_column_wrapper{R"({"k":)" + deep(254) + R"(,"z":"1"})"};
+  auto const input = cudf::strings_column_view{input_col};
+
+  auto const expected = make_expected_raw_map({{{"k", deep(254)}, {"z", "1"}}}, all_valid(1));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
 }
 
 // All six tokenizer-accepted non-numeric spellings (`allow_nonnumeric_numbers`) render as their
