@@ -25,7 +25,6 @@
 
 #include <cudf/column/column_factories.hpp>
 #include <cudf/copying.hpp>
-#include <cudf/detail/device_scalar.hpp>
 #include <cudf/detail/valid_if.cuh>
 #include <cudf/io/detail/json.hpp>
 #include <cudf/io/detail/tokenize_json.hpp>
@@ -36,6 +35,7 @@
 #include <cudf/utilities/span.hpp>
 
 #include <rmm/device_buffer.hpp>
+#include <rmm/device_scalar.hpp>
 #include <rmm/device_uvector.hpp>
 #include <rmm/exec_policy.hpp>
 
@@ -264,10 +264,11 @@ constexpr cudf::size_type max_stored_level{255};
 
 // Guards the int32->TreeDepthT (int8_t) narrowing of the exclusive-scan output: a level past
 // `max_stored_level` (or negative, which a legal token stream never produces) raises the flag.
-// The wrapped value is still stored, so the caller can nullify rather than fail. The check runs
-// on the raw token level only: the list-nested-range weights (+/-256 offsets) are a separate
-// mechanism and never pass through here. Sticky one-way device int, read back once by
-// `compute_parent_node_ids`. Atomic relaxed store -- scan workers race on the same scalar.
+// The wrapped value is still stored, so the caller can switch to a raw int32 recompute instead
+// of failing: `compute_parent_node_ids` re-keys the sibling fold on the raw levels. The check
+// runs on the raw token level only: the list-nested-range weights (+/-256 offsets) are a
+// separate mechanism and never pass through here. Sticky one-way device int -- racing scan
+// workers store through a relaxed atomic_ref; read back once.
 struct checked_token_level_output {
   int32_t* depth_out_of_range;
 
@@ -411,8 +412,9 @@ void propagate_parent_to_siblings(cudf::device_span<LevelT const> node_levels,
 // corrupt the parent map. The raw int32 levels are recomputed here (their exclusive scan is the
 // same one `compute_node_levels` already ran, minus the narrowing write) and the sibling fold
 // keys on them instead, so the returned parent map stays exact for any input the tokenizer
-// accepts. `depth_out_of_range.value` already synced the stream, so the fold runs without
-// extra synchronization.
+// accepts. The flag read and the node-level count readback in `compute_node_levels` are the
+// synchronizations on the narrow path; the fold itself reads only device buffers and needs no
+// readback of its own.
 rmm::device_uvector<NodeIndexT> compute_parent_node_ids(
   cudf::device_span<PdaTokenT const> tokens,
   cudf::device_span<NodeIndexT const> node_token_ids,
@@ -454,7 +456,8 @@ rmm::device_uvector<NodeIndexT> compute_parent_node_ids(
   // out-of-range path the narrowed levels are untrustworthy, so recompute the raw int32
   // levels and key the fold on those (see the comment above the function).
   auto depth_out_of_range =
-    cudf::detail::device_scalar<int32_t>(0, stream, cudf::get_current_device_resource_ref());
+    rmm::device_scalar<int32_t>(stream, cudf::get_current_device_resource_ref());
+  depth_out_of_range.set_value_to_zero_async(stream);
   auto const node_levels =
     compute_node_levels(num_nodes, tokens, stream, depth_out_of_range.data());
   if (depth_out_of_range.value(stream) != 0) {
@@ -512,10 +515,10 @@ enum class token_category : int8_t {
   null_value        // JSON `null` value in the string map: SQL NULL (empty span)
 };
 
-// Per-token nesting weights for the nested-range balance scan. libcudf bounds JSON tree depth to
-// 127 (`TreeDepthT` is `int8_t`), so the list weight (256) keeps list nesting (+/-256) from
-// colliding with struct nesting (+/-struct_nesting_weight) when a running delta sum locates a
-// matching close.
+// Per-token nesting weights for the nested-range balance scan. The magnitudes differ (list
+// weight 256, struct weight 1) so a list close cannot cancel a struct open; on a balanced
+// subtree the running sum is nonnegative inside the subtree and returns to exactly zero at the
+// matching close, which is what `matching_close_index` relies on -- no depth bound involved.
 constexpr int32_t struct_nesting_weight{1};
 constexpr int32_t list_nesting_weight{1 << 8};
 
@@ -1642,8 +1645,9 @@ classified_nodes compute_node_ranges_and_categories(
   return {std::move(node_ranges), std::move(node_categories)};
 }
 
-// The substring operation: computes the output size and executes the substring in one pass.
-// No bound check is performed; the substring bounds are assumed valid.
+// The substring operation: each invocation either sizes (when `d_chars` is null) or copies
+// the already-sized output, so the caller drives it twice for the two-pass sizing/write
+// convention. No bound check is performed; the substring bounds are assumed valid.
 struct substring_fn {
   cudf::device_span<char const> d_string;
   cudf::device_span<cuda::std::pair<SymbolOffsetT, SymbolOffsetT> const> d_ranges;
