@@ -119,3 +119,41 @@ TEST_F(DefinitionsTest, KernelAndHostDeviceMacros)
 
   EXPECT_EQ(host, (std::vector<int>{2, 3, 4, 5}));
 }
+
+TEST_F(DefinitionsTest, CudaTryDoesNotThrowOnSuccess)
+{
+  int calls       = 0;
+  auto calls_cuda = [&]() {
+    ++calls;
+    return cudaSuccess;
+  };
+  EXPECT_NO_THROW(JNI_CUDA_TRY(calls_cuda()));
+  EXPECT_EQ(calls, 1);
+}
+
+TEST_F(DefinitionsTest, CudaTryThrowsCudaError)
+{
+  try {
+    JNI_CUDA_TRY(cudaErrorInvalidValue);
+    FAIL() << "JNI_CUDA_TRY should have thrown";
+  } catch (cudf::fatal_cuda_error const&) {
+    FAIL() << "A non-sticky error must not be reported as fatal";
+  } catch (cudf::cuda_error const& e) {
+    EXPECT_EQ(e.error_code(), cudaErrorInvalidValue);
+    std::string const what = e.what();
+    EXPECT_EQ(what.rfind("CUDA error encountered at: ", 0), 0u);
+    EXPECT_NE(what.find("definitions.cu"), std::string::npos);
+    EXPECT_NE(what.find("cudaErrorInvalidValue"), std::string::npos);
+  }
+  // The error must have been cleared.
+  EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
+TEST_F(DefinitionsTest, CheckCudaDoesNotThrowAfterValidWork)
+{
+  auto const stream = cudf::get_default_stream();
+  rmm::device_buffer data(sizeof(int), stream);
+  JNI_CUDA_TRY(cudaMemsetAsync(data.data(), 0, sizeof(int), stream.get()));
+  add_one_kernel<<<1, 1, 0, stream.get()>>>(static_cast<int*>(data.data()));
+  EXPECT_NO_THROW(JNI_CHECK_CUDA(stream.get()));
+}
