@@ -156,7 +156,7 @@ TEST_F(NativeMultiplyTests, ScalarValidityIsReadOnCallerStream)
     stream.sync();
     CUDF_CUDA_TRY(cudaLaunchHostFunc(
       stream.get(),
-      [](void*) { std::this_thread::sleep_for(std::chrono::milliseconds(200)); },
+      [](auto) { std::this_thread::sleep_for(std::chrono::milliseconds(200)); },  // NOSONAR
       nullptr));
     s->set_valid_async(false, stream);
   };
