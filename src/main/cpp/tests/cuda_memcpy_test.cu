@@ -14,34 +14,111 @@
  * limitations under the License.
  */
 
-// Tests for the vendored `cudf_spark_jni::memcpy_batch_async` and
-// `memcpy_async`: batched D2D copies, sizes spanning the 128 KiB prefer-overlap
-// threshold, zero-count no-ops, invalid-entry filtering, and raw cudaError_t
-// error propagation on the default-stream fallback path.
+// Tests for `cudf_spark_jni::memcpy_batch_async`, `memcpy_async`, and
+// `sync_on_throw`: batched D2D copies, sizes spanning the 128 KiB size
+// boundary, zero-count no-ops, invalid-entry filtering, raw cudaError_t error
+// propagation and failure-path draining on the legacy default-stream fallback
+// path, host-destination synchronization, exception-only stream draining, and
+// primary-exception preservation when unwind draining fails.
 
 #include "cuda_memcpy.hpp"
 
 #include <cudf_test/base_fixture.hpp>
 
 #include <cudf/utilities/default_stream.hpp>
+#include <cudf/utilities/error.hpp>
 
+#include <rmm/cuda_stream.hpp>
 #include <rmm/device_buffer.hpp>
 
+#include <cuda/stream>
 #include <cuda_runtime_api.h>
 
-#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstddef>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <numeric>
+#include <stdexcept>
+#include <string_view>
+#include <thread>
 #include <vector>
 
 using cudf_spark_jni::memcpy_async;
 using cudf_spark_jni::memcpy_batch_async;
+using cudf_spark_jni::sync_on_throw;
 
 namespace {
 
 // Aligned 4 KiB blocks make it easy to confirm each copy landed in the right
 // destination slice.
 constexpr std::size_t kBlock = 4096;
+
+struct callback_gate {
+  std::mutex mu;
+  std::condition_variable cv;
+  bool release{false};
+  bool work_exited{false};
+  std::atomic<bool> timed_out{false};
+  std::atomic<bool> done{false};
+};
+
+struct stream_drain_cleanup {
+  cuda::stream_ref stream;
+
+  ~stream_drain_cleanup() noexcept { static_cast<void>(cudaStreamSynchronize(stream.get())); }
+};
+
+struct watchdog_cleanup {
+  callback_gate& gate;
+  cuda::stream_ref stream;
+  std::thread watchdog;
+
+  ~watchdog_cleanup() noexcept
+  {
+    {
+      std::lock_guard<std::mutex> lock{gate.mu};
+      gate.work_exited = true;
+      gate.release     = true;
+    }
+    gate.cv.notify_all();
+    if (watchdog.joinable()) { watchdog.join(); }
+    static_cast<void>(cudaStreamSynchronize(stream.get()));
+  }
+};
+
+cudaError_t launch_gated_host_callback(cuda::stream_ref stream_ref, callback_gate& gate)
+{
+  return cudaLaunchHostFunc(
+    stream_ref.get(),
+    [](void* arg) {
+      auto* gate_ptr = static_cast<callback_gate*>(arg);
+      {
+        std::unique_lock<std::mutex> lock{gate_ptr->mu};
+        gate_ptr->cv.wait(lock, [gate_ptr] { return gate_ptr->release; });
+      }
+      gate_ptr->done.store(true, std::memory_order_release);
+    },
+    &gate);
+}
+
+std::thread start_gate_watchdog(callback_gate& gate)
+{
+  return std::thread{[&gate] {
+    std::unique_lock<std::mutex> lock{gate.mu};
+    gate.cv.wait_for(
+      lock, std::chrono::seconds(5), [&gate] { return gate.work_exited || gate.release; });
+    if (!gate.work_exited) {
+      gate.timed_out.store(true, std::memory_order_release);
+      gate.release = true;
+      lock.unlock();
+      gate.cv.notify_all();
+    }
+  }};
+}
 
 struct CudaMemcpyTests : public cudf::test::BaseFixture {};
 
@@ -100,13 +177,11 @@ TEST_F(CudaMemcpyTests, BatchD2DCopiesMultipleBuffers)
   }
 }
 
-TEST_F(CudaMemcpyTests, BatchUnderThresholdUsesPreferOverlap)
+TEST_F(CudaMemcpyTests, SmallCopyBatchSizeBoundary)
 {
   auto const stream = cudf::get_default_stream();
 
-  // Every size is at or below the 128 KiB prefer-overlap threshold (boundary
-  // included), so the batch takes the cudaMemcpyFlagPreferOverlapWithCompute
-  // path.
+  // Exercises batch copies at and below the 128 KiB size boundary.
   std::vector<std::size_t> const sizes = {kBlock, 128 * 1024 - kBlock, 128 * 1024};
   auto const total = std::accumulate(sizes.begin(), sizes.end(), std::size_t{0});
 
@@ -134,12 +209,11 @@ TEST_F(CudaMemcpyTests, BatchUnderThresholdUsesPreferOverlap)
   EXPECT_EQ(dst_host, src_host);
 }
 
-TEST_F(CudaMemcpyTests, BatchAboveThresholdUsesDefaultFlag)
+TEST_F(CudaMemcpyTests, MixedCopyBatchSizeBoundary)
 {
   auto const stream = cudf::get_default_stream();
 
-  // One size above the 128 KiB prefer-overlap threshold flips the whole batch
-  // to cudaMemcpyFlagDefault.
+  // Exercises a mixed-size batch spanning the 128 KiB size boundary.
   std::vector<std::size_t> const sizes = {kBlock, 128 * 1024 + 1};
   auto const total = std::accumulate(sizes.begin(), sizes.end(), std::size_t{0});
 
@@ -306,37 +380,32 @@ TEST_F(CudaMemcpyTests, SingleBufferZeroCountIsNoOp)
 
 TEST_F(CudaMemcpyTests, BatchErrorPropagatesAsRawErrorCode)
 {
-  // The batch path filters null entries (and an unmapped pointer wedges the
-  // CUDA 13 driver in every API), so the raw-error contract is exercised on the
-  // documented default-stream fallback path: the per-copy cudaMemcpyAsync loop
-  // surfaces a null source as a raw cudaError_t, not a C++ exception; callers
-  // wrap this function in CUDF_CUDA_TRY themselves.
+  // The CUDA 13 batch path filters null entries (and an unmapped pointer wedges the CUDA 13
+  // driver), so exercise the raw cudaError_t contract on the legacy default-stream fallback loop;
+  // callers wrap memcpy_batch_async in CUDF_CUDA_TRY themselves.
   auto const stream = cuda::stream_ref{cudaStreamLegacy};
   rmm::device_buffer dst(kBlock, stream);
   std::vector<void*> dsts{dst.data()};
   std::vector<void const*> srcs{nullptr};
   std::vector<std::size_t> sizes{kBlock};
   auto const status = memcpy_batch_async(dsts.data(), srcs.data(), sizes.data(), 1, stream);
-  EXPECT_NE(status, cudaSuccess);
+  EXPECT_EQ(status, cudaErrorInvalidValue);
 
-  // The fallback path fails atomically — nothing is enqueued — so the stream is idle;
-  // the batch-path failure drain (Fix C) is separate and exercised by inspection only in
-  // this suite.
+  // The sole copy failed before enqueue, leaving the stream idle; the CUDA 13 batch-path failure
+  // drain is verified by inspection because triggering a batch-path failure without wedging the
+  // driver is not portable here.
   EXPECT_EQ(cudaStreamQuery(stream.get()), cudaSuccess);
 
-  // A failed async copy leaves the error state sticky; clear it so later tests are unaffected.
-  cudaGetLastError();
+  // Clear any sticky error in the test binary's CUDA runtime state before later tests run.
+  static_cast<void>(cudaGetLastError());
 }
 
 TEST_F(CudaMemcpyTests, FallbackErrorDrainsEarlierPendingCopy)
 {
-  // The fallback loop's drain matters only when an earlier copy was enqueued before the
-  // failing one: a valid device-to-device entry followed by a null-source entry. The drain
-  // must complete the first copy before returning the error, or the caller freeing the
-  // destination while unwinding would race the pending write. Device-resident source + a
-  // large copy keep the first copy pending at error time (a pageable legacy-stream copy
-  // completes synchronously and would mask a missing drain), and the cudaStreamQuery right
-  // after the error is the direct assertion that the drain ran.
+  // Queue a large D2D copy before a failing null-source entry so the first copy is still in flight
+  // when the fallback loop fails (a pageable legacy-stream copy completes synchronously and would
+  // mask a missing drain). The drain must finish the first copy before returning so unwinding
+  // frees cannot race it; cudaStreamQuery immediately afterward asserts that the drain ran.
 #if CUDART_VERSION >= 13000
   // On CUDA 13+ the batch path filters the null source out and succeeds, so the fallback
   // loop is only reachable on a legacy default stream.
@@ -349,44 +418,44 @@ TEST_F(CudaMemcpyTests, FallbackErrorDrainsEarlierPendingCopy)
   rmm::device_buffer dst(2 * kLarge, stream);
   rmm::device_buffer src(kLarge, stream);
   CUDF_CUDA_TRY(cudaMemsetAsync(dst.data(), 0, dst.size(), stream.get()));
+  // Allocate host buffers and copy descriptors up front so nothing can throw between enqueue and
+  // drain.
+  std::vector<char> src_host(kLarge, 'b');
+  std::vector<char> dst_host(2 * kLarge, '\0');
+  std::vector<void*> dsts{dst.data(), dst.data()};
+  std::vector<void const*> srcs{src.data(), nullptr};
+  std::vector<std::size_t> sizes{kLarge, kLarge};
+  stream_drain_cleanup const drain_cleanup{stream};
   // Fill the device source asynchronously on the same stream so the bytes are resident
   // before the copies below are ordered after it.
-  std::vector<char> src_host(kLarge, 'b');
   ASSERT_EQ(cudaMemcpyAsync(src.data(), src_host.data(), kLarge, cudaMemcpyDefault, stream.get()),
             cudaSuccess);
 
-  std::vector<char> dst_host(2 * kLarge, '\0');
   ASSERT_EQ(cudaMemcpy(dst_host.data(), dst.data(), dst_host.size(), cudaMemcpyDefault),
             cudaSuccess);
   EXPECT_EQ(dst_host[0], '\0');
 
-  std::vector<void*> dsts{dst.data(), dst.data()};
-  std::vector<void const*> srcs{src.data(), nullptr};
-  std::vector<std::size_t> sizes{kLarge, kLarge};
   auto const status = memcpy_batch_async(dsts.data(), srcs.data(), sizes.data(), 2, stream);
-  EXPECT_NE(status, cudaSuccess);
+  EXPECT_EQ(status, cudaErrorInvalidValue);
 
-  // Direct drain assertion: the fallback loop synchronized the stream before returning the
-  // error, so the first copy's pending write has completed.
+  // Verify the fallback loop synchronized the stream before returning the error.
   EXPECT_EQ(cudaStreamQuery(stream.get()), cudaSuccess);
 
-  // The first copy's bytes are observable without any further synchronization.
+  // Verify the first copy's bytes landed and the second slice stayed zeroed.
   ASSERT_EQ(cudaMemcpy(dst_host.data(), dst.data(), dst_host.size(), cudaMemcpyDefault),
             cudaSuccess);
   EXPECT_EQ(dst_host[0], 'b');
   EXPECT_EQ(dst_host[kLarge], '\0');
 
-  // A failed async copy leaves the error state sticky; clear it so later tests are unaffected.
-  cudaGetLastError();
+  // Clear any sticky error in the test binary's CUDA runtime state before later tests run.
+  static_cast<void>(cudaGetLastError());
 }
 
 TEST_F(CudaMemcpyTests, SingleBufferHostDestinationIsNotDeferred)
 {
-  // memcpy_async into a plain pageable host destination: the copy must complete and leave
-  // the stream idle, so syncing before freeing the destination is sufficient for safe
-  // destruction. The success path routes through cudaMemcpyBatchAsync, which may still
-  // defer the write under the hood — the sync (not enqueue-time semantics) is what makes
-  // freeing safe here; memcheck under compute-sanitizer guards this contract.
+  // memcpy_async routes through cudaMemcpyBatchAsync, which may defer writes to a pageable host
+  // destination; syncing before destroying dst_host (not enqueue-time semantics) is what makes
+  // freeing safe, guarded by compute-sanitizer memcheck.
   auto const stream = cudf::get_default_stream();
 
   std::vector<char> src_host(kBlock + 123, 'q');
@@ -395,10 +464,135 @@ TEST_F(CudaMemcpyTests, SingleBufferHostDestinationIsNotDeferred)
   {
     std::vector<char> dst_host(src_host.size(), '\0');
     ASSERT_EQ(memcpy_async(dst_host.data(), src.data(), src_host.size(), stream), cudaSuccess);
-    // The sync is what makes the free below safe regardless of any internal deferral.
     stream.sync();
     EXPECT_EQ(dst_host, src_host);
   }
-  // The stream is idle; nothing may write into the freed destination after this point.
+  // Confirm the stream stays idle after dst_host is destroyed.
   EXPECT_EQ(cudaStreamQuery(stream.get()), cudaSuccess);
+}
+
+TEST_F(CudaMemcpyTests, SyncOnThrowDrainsOnException)
+{
+  rmm::cuda_stream stream;
+  auto const stream_ref = cuda::stream_ref{stream.value()};
+  std::atomic<bool> done{false};
+  stream_drain_cleanup const drain_cleanup{stream_ref};
+  ASSERT_EQ(cudaLaunchHostFunc(
+              stream_ref.get(),
+              [](void* arg) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                static_cast<std::atomic<bool>*>(arg)->store(true, std::memory_order_release);
+              },
+              &done),
+            cudaSuccess);
+
+  bool caught = false;
+  try {
+    sync_on_throw(stream_ref, [] { throw std::runtime_error("test unwind"); });
+  } catch (std::runtime_error const&) {
+    caught = true;
+    EXPECT_TRUE(done.load(std::memory_order_acquire));
+  }
+  EXPECT_TRUE(caught);
+  EXPECT_EQ(cudaStreamQuery(stream_ref.get()), cudaSuccess);
+}
+
+TEST_F(CudaMemcpyTests, SyncOnThrowIsNoOpOnNormalExit)
+{
+  rmm::cuda_stream stream;
+  auto const stream_ref = cuda::stream_ref{stream.value()};
+  callback_gate gate;
+  // Arm release/drain cleanup before enqueuing so thread-creation failure leaves nothing queued
+  // and any exit after enqueue drains before `gate` is destroyed.
+  watchdog_cleanup cleanup{gate, stream_ref, start_gate_watchdog(gate)};
+  ASSERT_EQ(launch_gated_host_callback(stream_ref, gate), cudaSuccess);
+
+  bool ran = false;
+  sync_on_throw(stream_ref, [&] { ran = true; });
+  {
+    std::lock_guard<std::mutex> lock{gate.mu};
+    gate.work_exited = true;
+  }
+  gate.cv.notify_all();
+
+  EXPECT_TRUE(ran);
+  EXPECT_FALSE(gate.timed_out.load(std::memory_order_acquire));
+  EXPECT_FALSE(gate.done.load(std::memory_order_acquire));
+
+  {
+    std::lock_guard<std::mutex> lock{gate.mu};
+    gate.release = true;
+  }
+  gate.cv.notify_all();
+  cleanup.watchdog.join();
+  stream.synchronize();
+  EXPECT_TRUE(gate.done.load(std::memory_order_acquire));
+}
+
+TEST_F(CudaMemcpyTests, SyncOnThrowForwardsReturnValue)
+{
+  rmm::cuda_stream stream;
+  auto const stream_ref = cuda::stream_ref{stream.value()};
+
+  auto const value = sync_on_throw(stream_ref, [] { return 42; });
+  EXPECT_EQ(value, 42);
+
+  auto ptr = sync_on_throw(stream_ref, [] { return std::make_unique<int>(7); });
+  ASSERT_NE(ptr, nullptr);
+  EXPECT_EQ(*ptr, 7);
+
+  int target = 11;
+  int& ref   = sync_on_throw(stream_ref, [ptr = &target]() -> int& { return *ptr; });
+  EXPECT_EQ(&ref, &target);
+  ref = 99;
+  EXPECT_EQ(target, 99);
+}
+
+TEST_F(CudaMemcpyTests, SyncOnThrowPreservesPrimaryExceptionWhenDrainFails)
+{
+  rmm::cuda_stream stream;
+  auto const stream_ref = cuda::stream_ref{stream.value()};
+
+  struct capture_cleanup {
+    cuda::stream_ref stream;
+    bool active{false};
+
+    ~capture_cleanup() noexcept
+    {
+      if (active) {
+        cudaGraph_t graph = nullptr;
+        static_cast<void>(cudaStreamEndCapture(stream.get(), &graph));
+        if (graph != nullptr) { static_cast<void>(cudaGraphDestroy(graph)); }
+        static_cast<void>(cudaGetLastError());
+      }
+    }
+  } cleanup{stream_ref, false};
+
+  ASSERT_EQ(cudaStreamBeginCapture(stream_ref.get(), cudaStreamCaptureModeThreadLocal),
+            cudaSuccess);
+  cleanup.active = true;
+
+  // Synchronizing a capturing stream fails and invalidates capture without poisoning the CUDA
+  // context. sync_on_throw must swallow the drain error and propagate the primary exception.
+  bool caught_primary = false;
+  try {
+    sync_on_throw(stream_ref, [] { throw std::runtime_error("primary unwind error"); });
+  } catch (std::runtime_error const& e) {
+    caught_primary = std::string_view{e.what()} == "primary unwind error";
+  }
+  EXPECT_TRUE(caught_primary);
+
+  cudaStreamCaptureStatus capture_status = cudaStreamCaptureStatusNone;
+  ASSERT_EQ(cudaStreamIsCapturing(stream_ref.get(), &capture_status), cudaSuccess);
+  EXPECT_EQ(capture_status, cudaStreamCaptureStatusInvalidated);
+
+  cudaGraph_t graph     = nullptr;
+  auto const end_status = cudaStreamEndCapture(stream_ref.get(), &graph);
+  cleanup.active        = false;
+  EXPECT_NE(end_status, cudaSuccess);
+  EXPECT_EQ(graph, nullptr);
+  if (graph != nullptr) { static_cast<void>(cudaGraphDestroy(graph)); }
+  static_cast<void>(cudaGetLastError());
+
+  ASSERT_EQ(cudaStreamSynchronize(stream_ref.get()), cudaSuccess);
 }
