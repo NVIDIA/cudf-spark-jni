@@ -210,6 +210,39 @@ public class IpcMemUtilsTest {
   }
 
   @Test
+  void closeWakesAThreadInAcceptFd() throws Exception {
+    IpcMemUtils.FdReceiver listener =
+        IpcMemUtils.listenFdReceiver(dir.resolve("recv.sock").toString(), 1);
+    AtomicReference<Throwable> thrown = new AtomicReference<>();
+    Thread receiver = new Thread(() -> {
+      try {
+        IpcMemUtils.ReceivedFd got = IpcMemUtils.acceptFd(listener.fd, -1);
+        IpcMemUtils.closeFd(got.fd);
+        thrown.set(new AssertionError("acceptFd returned an fd"));
+      } catch (Throwable t) {
+        thrown.set(t);
+      }
+    });
+    // A receiver that never wakes does not keep the JVM alive.
+    receiver.setDaemon(true);
+    receiver.start();
+    try {
+      // Time for the receiver to block in poll, with no timeout.
+      Thread.sleep(500);
+      assertTrue(receiver.isAlive(), "acceptFd returned before closeFdReceiver: " + thrown.get());
+      long start = System.nanoTime();
+      IpcMemUtils.closeFdReceiver(listener);
+      receiver.join(10_000);
+      long ms = (System.nanoTime() - start) / 1_000_000;
+      assertFalse(receiver.isAlive(), "acceptFd still waiting 10 s after closeFdReceiver");
+      assertTrue(thrown.get() instanceof IOException,
+          "acceptFd ended with " + thrown.get() + " after " + ms + " ms");
+    } finally {
+      listener.close();
+    }
+  }
+
+  @Test
   void acceptTimesOutWhenNoSenderConnects() throws Exception {
     String path = dir.resolve("recv.sock").toString();
     IpcMemUtils.FdReceiver listener = IpcMemUtils.listenFdReceiver(path, 1);
