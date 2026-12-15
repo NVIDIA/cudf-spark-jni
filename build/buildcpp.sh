@@ -80,6 +80,12 @@ if [[ -n "${CMAKE_NETRC:-}" || -n "${CMAKE_NETRC_FILE:-}" ]]; then
   optional_netrc_args=("${netrc_args[@]}")
 fi
 
+link_pool_args=()
+if [[ -n "${CMAKE_LINK_POOL_SIZE:-}" ]]; then
+  link_pool_args=("-DCMAKE_JOB_POOLS=link=${CMAKE_LINK_POOL_SIZE}"
+                  "-DCMAKE_JOB_POOL_LINK=link")
+fi
+
 if [[ "$GPU_ARCHS" != "DEPRECATED" ]]; then
     CMAKE_CUDA_ARCHITECTURES="$GPU_ARCHS"    
     echo "==========================================================================================
@@ -111,7 +117,7 @@ cd "$LIBCUDF_BUILD_PATH"
 # Skip explicit cudf cmake configuration if it appears it has already configured
 if [[ $LIBCUDF_BUILD_CONFIGURE == true || ! -f $LIBCUDF_BUILD_PATH/CMakeCache.txt ]]; then
   echo "Configuring cudf native libs"
-  cmake "$CUDF_PATH/cpp" \
+  SCCACHE_NO_DIST_COMPILE=1 cmake "$CUDF_PATH/cpp" \
     -DBUILD_BENCHMARKS="$BUILD_CUDF_BENCHMARKS" \
     -DCMAKE_EXPORT_COMPILE_COMMANDS="$CMAKE_EXPORT_COMPILE_COMMANDS" \
     -DBUILD_SHARED_LIBS=OFF \
@@ -120,6 +126,7 @@ if [[ $LIBCUDF_BUILD_CONFIGURE == true || ! -f $LIBCUDF_BUILD_PATH/CMakeCache.tx
     -DCMAKE_CUDA_ARCHITECTURES="$CMAKE_CUDA_ARCHITECTURES" \
     -DCMAKE_INSTALL_PREFIX="$LIBCUDF_INSTALL_PATH" \
     "${optional_netrc_args[@]}" \
+    "${link_pool_args[@]}" \
     -DCUDF_DEPENDENCY_PIN_MODE="$LIBCUDF_DEPENDENCY_MODE" \
     -DCUDA_STATIC_CUFILE=ON \
     -DCUDA_STATIC_RUNTIME=ON \
@@ -144,7 +151,7 @@ cmake --build "$LIBCUDF_BUILD_PATH" --target install "-j$CPP_PARALLEL_LEVEL"
 mkdir -p "$LIBCUDFJNI_BUILD_PATH"
 cd "$LIBCUDFJNI_BUILD_PATH"
 echo "Configuring cudfjni native libs"
-CUDF_INSTALL_DIR="$LIBCUDF_INSTALL_PATH" cmake \
+SCCACHE_NO_DIST_COMPILE=1 CUDF_INSTALL_DIR="$LIBCUDF_INSTALL_PATH" cmake \
   "$CUDF_PATH/java/src/main/native" \
   -DBUILD_SHARED_LIBS=OFF \
   -DCMAKE_EXPORT_COMPILE_COMMANDS="$CMAKE_EXPORT_COMPILE_COMMANDS" \
@@ -155,6 +162,7 @@ CUDF_INSTALL_DIR="$LIBCUDF_INSTALL_PATH" cmake \
   -DCUDF_USE_PER_THREAD_DEFAULT_STREAM="$CUDF_USE_PER_THREAD_DEFAULT_STREAM" \
   -DCMAKE_CUDA_ARCHITECTURES="$CMAKE_CUDA_ARCHITECTURES" \
   "${netrc_args[@]}" \
+  "${link_pool_args[@]}" \
   -DRMM_LOGGING_LEVEL="$RMM_LOGGING_LEVEL" \
   -DUSE_GDS="$USE_GDS" \
   -C="$CUDF_PIN_PATH/setup.cmake"
@@ -170,7 +178,7 @@ cmake --build "$LIBCUDFJNI_BUILD_PATH" "-j$CPP_PARALLEL_LEVEL"
 mkdir -p "$SPARK_JNI_BUILD_PATH"
 cd "$SPARK_JNI_BUILD_PATH"
 echo "Configuring cudf-spark-jni native libs"
-CUDF_ROOT="$CUDF_PATH" \
+SCCACHE_NO_DIST_COMPILE=1 CUDF_ROOT="$CUDF_PATH" \
   CUDF_INSTALL_DIR="$LIBCUDF_INSTALL_PATH" \
   CUDFJNI_BUILD_DIR="$LIBCUDFJNI_BUILD_PATH" \
   cmake \
@@ -179,6 +187,7 @@ CUDF_ROOT="$CUDF_PATH" \
     -DCMAKE_EXPORT_COMPILE_COMMANDS="$CMAKE_EXPORT_COMPILE_COMMANDS" \
     -DBUILD_FAULTINJ="$BUILD_FAULTINJ" \
     "${optional_netrc_args[@]}" \
+    "${link_pool_args[@]}" \
     -DBUILD_PROFILER="$BUILD_PROFILER" \
     -DBUILD_TESTS="$BUILD_TESTS" \
     -DCUDF_DEPENDENCY_PIN_MODE=pinned \

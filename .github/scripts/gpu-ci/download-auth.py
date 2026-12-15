@@ -6,6 +6,7 @@
 
 import argparse
 import base64
+import configparser
 import netrc
 from pathlib import Path
 import shutil
@@ -28,6 +29,27 @@ def credentials(path):
         return ()
     username, _, password = values
     return (base64.b64encode(f"{username}:{password}".encode()), password.encode())
+
+
+def aws_credentials(path):
+    text = Path(path).read_text(encoding="utf-8")
+    if not text.strip():
+        return ()
+    parser = configparser.ConfigParser(interpolation=None)
+    parser.read_string(text)
+    keys = ("aws_access_key_id", "aws_secret_access_key", "aws_session_token")
+    found = [
+        parser[section][key].strip().encode()
+        for section in parser.sections()
+        for key in keys
+        if key in parser[section] and parser[section][key].strip()
+    ]
+    return tuple(found)
+
+
+def token_credentials(path):
+    token = Path(path).read_bytes().strip()
+    return (token,) if token else ()
 
 
 def redact(source, destination, secrets, flush=False):
@@ -69,10 +91,17 @@ def stage(workspace, destination, secrets):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("netrc_file")
+    parser.add_argument("--aws-credentials", metavar="FILE")
+    parser.add_argument("--token-file", metavar="FILE")
     parser.add_argument("--stage", metavar="DIRECTORY")
     args = parser.parse_args()
     try:
-        secrets = credentials(args.netrc_file)
+        all_secrets = list(credentials(args.netrc_file))
+        if args.aws_credentials:
+            all_secrets.extend(aws_credentials(args.aws_credentials))
+        if args.token_file:
+            all_secrets.extend(token_credentials(args.token_file))
+        secrets = tuple(sorted({s for s in all_secrets if s}, key=len, reverse=True))
         if args.stage:
             stage(Path.cwd(), args.stage, secrets)
         else:
