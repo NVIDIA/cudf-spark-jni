@@ -36,6 +36,8 @@ jobs:
       suites: ${{ steps.select.outputs.suites || '[]' }}
       required-jobs: ${{ steps.select.outputs.required-jobs || '["select"]' }}
       base-branch: ${{ steps.target.outputs.base-branch }}
+      merge-sha: ${{ steps.merge.outputs.merge-sha }}
+      base-sha: ${{ steps.merge.outputs.base-sha }}
     steps:
       - name: Resolve approved PR target
         id: target
@@ -47,12 +49,12 @@ jobs:
             const {data: pr} = await github.rest.pulls.get({
               ...context.repo, pull_number: Number(match[1]),
             });
-            if (pr.state !== 'open' || pr.head.sha !== context.sha) {
+            if (pr.state !== 'open' || pr.head?.sha !== context.sha) {
               throw new Error('Copied branch no longer matches the open PR head');
             }
-            const base = pr.base.ref;
-            const skip = /\[skip ci\]/.test(pr.title);
-            if (base !== 'main' && !/^release\/[0-9]{2}\.[0-9]{2}$/.test(base)) {
+            const base = pr.base?.ref;
+            const skip = /\[skip ci\]/.test(pr.title || '');
+            if (base !== 'main' && !/^release\/[0-9]{2}\.[0-9]{2}$/.test(base || '')) {
               throw new Error(`Unsupported JNI target branch: ${base}`);
             }
             core.setOutput('base-branch', base);
@@ -71,6 +73,59 @@ jobs:
           catalog-path: .github/gpu-ci-suites.json
           base-branch: ${{ steps.target.outputs.base-branch }}
           selector-job: select
+      - name: Resolve approved PR merge
+        if: steps.target.outputs.skip-ci != 'true' && contains(fromJSON(steps.select.outputs.suites || '[]'), 'jni')
+        id: merge
+        env:
+          BASE_BRANCH: ${{ steps.target.outputs.base-branch }}
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const match = /^refs\/heads\/pull-request\/([1-9][0-9]*)$/.exec(context.ref);
+            if (!match) throw new Error('Expected an approved copied PR');
+            const pull_number = Number(match[1]);
+            const base = process.env.BASE_BRANCH;
+            const shaRe = /^[0-9a-f]{40}$/;
+            const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+            for (const delay of [0, 2000, 5000, 10000]) {
+              if (delay) await sleep(delay);
+              const {data: pr} = await github.rest.pulls.get({...context.repo, pull_number});
+              if (pr.state !== 'open' || pr.head?.sha !== context.sha || pr.base?.ref !== base) {
+                throw new Error('PR head or target changed during suite selection');
+              }
+              if (!shaRe.test(pr.base?.sha || '')) throw new Error('Invalid PR base SHA');
+              if (pr.mergeable === false) {
+                throw new Error(`PR #${pull_number} has merge conflicts against ${base}`);
+              }
+              if (pr.mergeable !== true || !shaRe.test(pr.merge_commit_sha || '')) continue;
+              let commit;
+              try {
+                ({data: commit} = await github.rest.git.getCommit({
+                  ...context.repo, commit_sha: pr.merge_commit_sha,
+                }));
+              } catch (err) {
+                if (err?.status === 404) continue;
+                throw err;
+              }
+              const parents = (commit.parents || []).map(p => p.sha);
+              if (commit.sha !== pr.merge_commit_sha || parents.length !== 2 || parents[1] !== context.sha) {
+                continue;
+              }
+              let baseSha = pr.base.sha;
+              if (parents[0] !== baseSha) {
+                const {data: ref} = await github.rest.git.getRef({...context.repo, ref: `heads/${base}`});
+                if (ref.ref === `refs/heads/${base}` && ref.object?.type === 'commit' &&
+                    shaRe.test(ref.object.sha) && parents[0] === ref.object.sha) {
+                  baseSha = ref.object.sha;
+                } else {
+                  continue;
+                }
+              }
+              core.setOutput('merge-sha', pr.merge_commit_sha);
+              core.setOutput('base-sha', baseSha);
+              return;
+            }
+            throw new Error(`PR #${pull_number} test merge commit is not ready; rerun CI`);
   gpu-test:
     name: JNI ${{ matrix.classifier }} ${{ matrix.architecture }} tests
     needs: select
@@ -96,7 +151,7 @@ jobs:
           workflow-ref: ${{ github.ref_name }}
           source-ref: ${{ github.ref }}
           source-sha: ${{ github.sha }}
-          workload: '{"classifier":"${{ matrix.classifier }}","architecture":"${{ matrix.architecture }}","base-branch":"${{ needs.select.outputs.base-branch }}"}'
+          workload: '{"classifier":"${{ matrix.classifier }}","architecture":"${{ matrix.architecture }}","base-branch":"${{ needs.select.outputs.base-branch }}","merge-sha":"${{ needs.select.outputs.merge-sha }}","base-sha":"${{ needs.select.outputs.base-sha }}"}'
           runner-type: gpu-${{ matrix.architecture }}
           queue-policy: standard
           queue-timeout-minutes: '15'
