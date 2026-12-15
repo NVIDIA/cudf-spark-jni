@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "utilities/iterator.cuh"
 #include "zorder.hpp"
 
@@ -141,12 +142,12 @@ std::unique_ptr<cudf::column> interleave_bits(cudf::table_view const& tbl,
                                               cuda::mr::device_resource_ref mr)
 {
   auto num_columns = tbl.num_columns();
-  CUDF_EXPECTS(num_columns > 0, "The input table must have at least one column.");
-  CUDF_EXPECTS(is_fixed_width(tbl.begin()->type()), "Only fixed width columns can be used");
+  JNI_EXPECTS(num_columns > 0, "The input table must have at least one column.");
+  JNI_EXPECTS(is_fixed_width(tbl.begin()->type()), "Only fixed width columns can be used");
 
   auto const type_id        = tbl.begin()->type().id();
   auto const data_type_size = cudf::size_of(tbl.begin()->type());
-  CUDF_EXPECTS(
+  JNI_EXPECTS(
     std::all_of(tbl.begin(),
                 tbl.end(),
                 [type_id](cudf::column_view const& col) { return col.type().id() == type_id; }),
@@ -158,7 +159,7 @@ std::unique_ptr<cudf::column> interleave_bits(cudf::table_view const& tbl,
   cudf::size_type const max_bytes_allowed = std::numeric_limits<cudf::size_type>::max();
 
   int64_t total_output_size = static_cast<int64_t>(num_rows) * data_type_size * num_columns;
-  CUDF_EXPECTS(total_output_size <= max_bytes_allowed, "Input is too large to process");
+  JNI_EXPECTS(total_output_size <= max_bytes_allowed, "Input is too large to process");
 
   cudf::size_type output_size = static_cast<cudf::size_type>(total_output_size);
 
@@ -230,18 +231,18 @@ std::unique_ptr<cudf::column> hilbert_index(int32_t const num_bits_per_entry,
   auto const num_rows    = tbl.num_rows();
   auto const num_columns = tbl.num_columns();
 
-  CUDF_EXPECTS(num_bits_per_entry > 0 && num_bits_per_entry <= 32,
-               "the number of bits must be >0 and <= 32.");
-  CUDF_EXPECTS(num_bits_per_entry * num_columns <= 64,
-               "we only support up to 64 bits of output right now.");
-  CUDF_EXPECTS(num_columns > 0, "at least one column is required.");
+  JNI_EXPECTS(num_bits_per_entry > 0 && num_bits_per_entry <= 32,
+              "the number of bits must be >0 and <= 32.");
+  JNI_EXPECTS(num_bits_per_entry * num_columns <= 64,
+              "we only support up to 64 bits of output right now.");
+  JNI_EXPECTS(num_columns > 0, "at least one column is required.");
 
-  CUDF_EXPECTS(std::all_of(tbl.begin(),
-                           tbl.end(),
-                           [](cudf::column_view const& col) {
-                             return col.type().id() == cudf::type_id::INT32;
-                           }),
-               "All columns of the input table must be INT32.");
+  JNI_EXPECTS(std::all_of(tbl.begin(),
+                          tbl.end(),
+                          [](cudf::column_view const& col) {
+                            return col.type().id() == cudf::type_id::INT32;
+                          }),
+              "All columns of the input table must be INT32.");
 
   auto const input_dv =
     cudf::table_device_view::create(tbl, stream, cudf::get_current_device_resource_ref());

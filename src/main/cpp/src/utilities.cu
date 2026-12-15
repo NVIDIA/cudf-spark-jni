@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
+
 #include <cudf/detail/utilities/vector_factories.hpp>
 #include <cudf/null_mask.hpp>
 #include <cudf/types.hpp>
@@ -43,9 +45,9 @@ std::unique_ptr<cuda::device_buffer<cudf::bitmask_type>> bitmask_bitwise_or(
   cuda::stream_ref stream,
   cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(input.size() > 0, "Empty input");
+  JNI_EXPECTS(input.size() > 0, "Empty input");
   auto const mask_size = (*input.begin()).size();
-  CUDF_EXPECTS(
+  JNI_EXPECTS(
     std::all_of(
       input.begin(), input.end(), [mask_size](auto mask) { return mask.size() == mask_size; }),
     "Encountered size mismatch in inputs");

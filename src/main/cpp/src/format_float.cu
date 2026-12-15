@@ -15,6 +15,7 @@
  */
 
 #include "cast_string.hpp"
+#include "definitions.hpp"
 #include "ftos_converter.cuh"
 #include "nvtx_ranges.hpp"
 
@@ -109,7 +110,7 @@ struct dispatch_format_float_fn {
                                            cuda::stream_ref,
                                            cuda::mr::device_resource_ref) const
   {
-    CUDF_FAIL("Values for format_float function must be a float type.");
+    JNI_FAIL("Values for format_float function must be a float type.");
   }
 };
 

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "join_primitives.hpp"
 #include "nvtx_ranges.hpp"
 
@@ -191,8 +192,8 @@ sort_merge_inner_join(cudf::table_view const& left_keys,
   SRJ_FUNC_RANGE();
 
   // Validate inputs
-  CUDF_EXPECTS(left_keys.num_columns() > 0, "Left keys table must have at least one column");
-  CUDF_EXPECTS(right_keys.num_columns() > 0, "Right keys table must have at least one column");
+  JNI_EXPECTS(left_keys.num_columns() > 0, "Left keys table must have at least one column");
+  JNI_EXPECTS(right_keys.num_columns() > 0, "Right keys table must have at least one column");
 
   // Handle empty table cases
   if (left_keys.num_rows() == 0 || right_keys.num_rows() == 0) {
@@ -216,8 +217,8 @@ hash_inner_join(cudf::table_view const& left_keys,
   SRJ_FUNC_RANGE();
 
   // Validate inputs
-  CUDF_EXPECTS(left_keys.num_columns() > 0, "Left keys table must have at least one column");
-  CUDF_EXPECTS(right_keys.num_columns() > 0, "Right keys table must have at least one column");
+  JNI_EXPECTS(left_keys.num_columns() > 0, "Left keys table must have at least one column");
+  JNI_EXPECTS(right_keys.num_columns() > 0, "Right keys table must have at least one column");
 
   // Handle empty table cases
   if (left_keys.num_rows() == 0 || right_keys.num_rows() == 0) {
@@ -247,8 +248,8 @@ filter_gather_maps_by_ast(cudf::device_span<cudf::size_type const> left_indices,
 {
   SRJ_FUNC_RANGE();
 
-  CUDF_EXPECTS(left_indices.size() == right_indices.size(),
-               "Left and right gather maps must have the same size");
+  JNI_EXPECTS(left_indices.size() == right_indices.size(),
+              "Left and right gather maps must have the same size");
 
   if (left_indices.size() == 0) {
     return {cuda::device_buffer<cudf::size_type>(stream, mr, 0, cuda::no_init),
@@ -265,8 +266,8 @@ filter_gather_maps_by_ast(cudf::device_span<cudf::size_type const> left_indices,
                                                            has_nulls,
                                                            stream,
                                                            cudf::get_current_device_resource_ref()};
-  CUDF_EXPECTS(parser.output_type().id() == cudf::type_id::BOOL8,
-               "The expression must produce a boolean output.");
+  JNI_EXPECTS(parser.output_type().id() == cudf::type_id::BOOL8,
+              "The expression must produce a boolean output.");
 
   // Create device views of tables
   auto left_table_view =
@@ -376,9 +377,9 @@ make_left_outer(cudf::device_span<cudf::size_type const> left_indices,
 {
   SRJ_FUNC_RANGE();
 
-  CUDF_EXPECTS(left_indices.size() == right_indices.size(),
-               "Left and right gather maps must have the same size");
-  CUDF_EXPECTS(left_table_size >= 0 && right_table_size >= 0, "Table sizes must be non-negative");
+  JNI_EXPECTS(left_indices.size() == right_indices.size(),
+              "Left and right gather maps must have the same size");
+  JNI_EXPECTS(left_table_size >= 0 && right_table_size >= 0, "Table sizes must be non-negative");
 
   // Process left side to get match info
   auto [left_has_match, num_left_unmatched] =
@@ -423,9 +424,9 @@ make_full_outer(cudf::device_span<cudf::size_type const> left_indices,
 {
   SRJ_FUNC_RANGE();
 
-  CUDF_EXPECTS(left_indices.size() == right_indices.size(),
-               "Left and right gather maps must have the same size");
-  CUDF_EXPECTS(left_table_size >= 0 && right_table_size >= 0, "Table sizes must be non-negative");
+  JNI_EXPECTS(left_indices.size() == right_indices.size(),
+              "Left and right gather maps must have the same size");
+  JNI_EXPECTS(left_table_size >= 0 && right_table_size >= 0, "Table sizes must be non-negative");
 
   // Process both sides to get match info
   auto [left_has_match, num_left_unmatched] =

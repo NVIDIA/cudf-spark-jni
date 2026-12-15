@@ -15,6 +15,7 @@
  */
 
 #include "cast_string.hpp"
+#include "definitions.hpp"
 #include "json_utils.hpp"
 #include "nvtx_ranges.hpp"
 #include "utilities/iterator.cuh"
@@ -95,8 +96,8 @@ void initialize_decimal_digit_table(std::vector<int> const& types,
   });
   if (!has_decimal) { return; }
 
-  CUDF_EXPECTS(decimal_digit_values.size() == decimal_digit_value_count,
-               "Expected one decimal digit value for each UTF-16 code unit.");
+  JNI_EXPECTS(decimal_digit_values.size() == decimal_digit_value_count,
+              "Expected one decimal digit value for each UTF-16 code unit.");
 
   std::call_once(decimal_digit_table_init_flag, [decimal_digit_values, stream] {
     std::vector<uint8_t> packed_values(packed_decimal_digit_table_size);
@@ -161,9 +162,9 @@ std::pair<cudf::io::schema_element, schema_element_with_precision> parse_schema_
       child_names[i] = name;
     }
   } else {
-    CUDF_EXPECTS(col_num_children == 0,
-                 "Found children for a non-nested type that should have none.",
-                 std::invalid_argument);
+    JNI_EXPECTS(col_num_children == 0,
+                "Found children for a non-nested type that should have none.",
+                std::invalid_argument);
   }
 
   // Note that if the first schema element does not has type STRUCT/LIST then it always has type
@@ -217,9 +218,9 @@ std::unique_ptr<cudf::column> make_empty_column_from_schema(
   cuda::mr::device_resource_ref mr)
 {
   if (schema.type.id() == cudf::type_id::LIST) {
-    CUDF_EXPECTS(schema.child_types.size() == 1,
-                 "A list schema must have exactly one child.",
-                 std::invalid_argument);
+    JNI_EXPECTS(schema.child_types.size() == 1,
+                "A list schema must have exactly one child.",
+                std::invalid_argument);
     return cudf::make_lists_column(
       0,
       cudf::make_empty_column(cudf::data_type{cudf::type_id::INT32}),
@@ -632,7 +633,7 @@ std::unique_ptr<cudf::column> cast_strings_to_decimals(cudf::column_view const& 
   auto const string_count = input.size();
   if (string_count == 0) { return cudf::make_empty_column(output_type); }
 
-  CUDF_EXPECTS(is_us_locale, "String to decimal conversion is only supported in US locale.");
+  JNI_EXPECTS(is_us_locale, "String to decimal conversion is only supported in US locale.");
 
   auto const input_sv = cudf::strings_column_view{input};
   auto const in_offsets =
@@ -910,7 +911,7 @@ std::unique_ptr<cudf::column> convert_data_type(InputType&& input,
       if constexpr (input_is_column_ptr) {
         return std::move(input);
       } else {
-        CUDF_FAIL("Cannot convert data type to a chrono (date/time) type.");
+        JNI_FAIL("Cannot convert data type to a chrono (date/time) type.");
         return nullptr;
       }
     }
@@ -963,13 +964,13 @@ std::unique_ptr<cudf::column> convert_data_type(InputType&& input,
       }
     }
 
-    CUDF_FAIL("Unexpected column type for conversion.");
+    JNI_FAIL("Unexpected column type for conversion.");
     return nullptr;
   }  // d_type == cudf::type_id::STRING
 
   // From here, the input column should have type either LIST or STRUCT.
 
-  CUDF_EXPECTS(schema.type.id() == d_type, "Mismatched data type for nested columns.");
+  JNI_EXPECTS(schema.type.id() == d_type, "Mismatched data type for nested columns.");
 
   if constexpr (input_is_column_ptr) {
     auto const null_count   = input->null_count();
@@ -981,8 +982,8 @@ std::unique_ptr<cudf::column> convert_data_type(InputType&& input,
       auto& child = input_content.children[cudf::lists_column_view::child_column_index];
 
       if (cudf::is_nested(child_schema.type)) {
-        CUDF_EXPECTS(child_schema.type.id() == child->type().id(),
-                     "Mismatched data type for nested child column of a lists column.");
+        JNI_EXPECTS(child_schema.type.id() == child->type().id(),
+                    "Mismatched data type for nested child column of a lists column.");
       }
 
       std::vector<std::unique_ptr<cudf::column>> new_children;
@@ -1037,8 +1038,8 @@ std::unique_ptr<cudf::column> convert_data_type(InputType&& input,
       auto const child         = input.child(cudf::lists_column_view::child_column_index);
 
       if (cudf::is_nested(child_schema.type)) {
-        CUDF_EXPECTS(child_schema.type.id() == child.type().id(),
-                     "Mismatched data type for nested child column of a lists column.");
+        JNI_EXPECTS(child_schema.type.id() == child.type().id(),
+                    "Mismatched data type for nested child column of a lists column.");
       }
 
       std::vector<std::unique_ptr<cudf::column>> new_children;
@@ -1086,7 +1087,7 @@ std::unique_ptr<cudf::column> convert_data_type(InputType&& input,
     }
   }
 
-  CUDF_FAIL("Unexpected column type for conversion.");
+  JNI_FAIL("Unexpected column type for conversion.");
   return nullptr;
 }
 
@@ -1139,8 +1140,8 @@ std::unique_ptr<cudf::column> from_json_to_structs(cudf::strings_column_view con
   auto const& parsed_meta = parsed_result.data.metadata;
   auto parsed_columns     = parsed_result.data.tbl->release();
 
-  CUDF_EXPECTS(parsed_columns.size() == schema.child_types.size(),
-               "Numbers of output columns is different from schema size.");
+  JNI_EXPECTS(parsed_columns.size() == schema.child_types.size(),
+              "Numbers of output columns is different from schema size.");
 
   auto const& mismatch_diagnostics =
     parsed_result.diagnostics.top_level_columns_with_schema_mismatch_rows;
@@ -1154,12 +1155,12 @@ std::unique_ptr<cudf::column> from_json_to_structs(cudf::strings_column_view con
   converted_cols.reserve(parsed_columns.size());
   for (std::size_t i = 0; i < parsed_columns.size(); ++i) {
     auto const d_type = parsed_columns[i]->type().id();
-    CUDF_EXPECTS(d_type == cudf::type_id::LIST || d_type == cudf::type_id::STRUCT ||
-                   d_type == cudf::type_id::STRING,
-                 "Parsed JSON columns should be STRING or nested.");
+    JNI_EXPECTS(d_type == cudf::type_id::LIST || d_type == cudf::type_id::STRUCT ||
+                  d_type == cudf::type_id::STRING,
+                "Parsed JSON columns should be STRING or nested.");
 
     auto const& [col_name, col_schema] = schema_with_precision.child_types[i];
-    CUDF_EXPECTS(parsed_meta.schema_info[i].name == col_name, "Mismatched column name.");
+    JNI_EXPECTS(parsed_meta.schema_info[i].name == col_name, "Mismatched column name.");
     auto const mismatch_rows = mismatch_rows_by_column.find(col_name);
     auto const did_nullify_schema_mismatch_rows =
       mismatch_rows != mismatch_rows_by_column.end() && !mismatch_rows->second.empty();
@@ -1246,8 +1247,8 @@ std::unique_ptr<cudf::column> convert_from_strings(cudf::strings_column_view con
     types,
     scales,
     precisions);
-  CUDF_EXPECTS(schema_with_precision.child_types.size() == 1,
-               "The input schema to convert must have exactly one column.");
+  JNI_EXPECTS(schema_with_precision.child_types.size() == 1,
+              "The input schema to convert must have exactly one column.");
   auto const& output_schema = schema_with_precision.child_types.front().second;
 
   detail::initialize_decimal_digit_table(types, decimal_digit_values, stream);

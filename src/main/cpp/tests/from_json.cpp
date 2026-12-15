@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "json_utils.hpp"
 
 #include <cudf_test/base_fixture.hpp>
@@ -207,8 +208,8 @@ using kv = std::pair<std::string, std::optional<std::string>>;
 std::unique_ptr<cudf::column> make_expected_raw_map(std::vector<std::vector<kv>> const& rows,
                                                     std::vector<bool> const& row_valid)
 {
-  CUDF_EXPECTS(rows.size() == row_valid.size(),
-               "make_expected_raw_map: rows and row_valid size mismatch");
+  JNI_EXPECTS(rows.size() == row_valid.size(),
+              "make_expected_raw_map: rows and row_valid size mismatch");
 
   auto const num_rows = rows.size();
 
@@ -796,8 +797,8 @@ using kva         = std::pair<std::string, array_value>;
 std::unique_ptr<cudf::column> make_expected_raw_map_array(std::vector<std::vector<kva>> const& rows,
                                                           std::vector<bool> const& row_valid)
 {
-  CUDF_EXPECTS(rows.size() == row_valid.size(),
-               "make_expected_raw_map_array: rows and row_valid size mismatch");
+  JNI_EXPECTS(rows.size() == row_valid.size(),
+              "make_expected_raw_map_array: rows and row_valid size mismatch");
 
   auto const num_rows = rows.size();
 

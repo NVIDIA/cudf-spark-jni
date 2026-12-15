@@ -15,6 +15,7 @@
  */
 
 #include "aggregation64_utils.hpp"
+#include "definitions.hpp"
 
 #include <cudf/column/column_factories.hpp>
 #include <cudf/null_mask.hpp>
@@ -80,13 +81,13 @@ std::unique_ptr<cudf::column> extract_chunk32_from_64bit(cudf::column_view const
                                                          cuda::stream_ref stream,
                                                          cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(
+  JNI_EXPECTS(
     in_col.type().id() == cudf::type_id::INT64 || in_col.type().id() == cudf::type_id::UINT64,
     "Input column must be a 64-bit type (INT64 or UINT64).");
-  CUDF_EXPECTS(chunk_idx >= 0 && chunk_idx < 2,
-               "Invalid chunk index. Must be 0 (lower 32-bits) or 1 (upper 32-bits).");
-  CUDF_EXPECTS(type.id() == cudf::type_id::INT32 || type.id() == cudf::type_id::UINT32,
-               "Output type must be a 32-bit integer type (INT32 or UINT32).");
+  JNI_EXPECTS(chunk_idx >= 0 && chunk_idx < 2,
+              "Invalid chunk index. Must be 0 (lower 32-bits) or 1 (upper 32-bits).");
+  JNI_EXPECTS(type.id() == cudf::type_id::INT32 || type.id() == cudf::type_id::UINT32,
+              "Output type must be a 32-bit integer type (INT32 or UINT32).");
 
   auto const num_rows = in_col.size();
   auto out_col        = cudf::make_fixed_width_column(
@@ -117,17 +118,16 @@ std::unique_ptr<cudf::table> assemble64_from_sum(cudf::table_view const& chunks_
                                                  cuda::stream_ref stream,
                                                  cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(
-    output_type.id() == cudf::type_id::INT64 || output_type.id() == cudf::type_id::UINT64,
-    "Output type must be a 64-bit integer type (INT64 or UINT64).");
-  CUDF_EXPECTS(chunks_table.num_columns() == 2, "Input table must contain exactly 2 columns.");
+  JNI_EXPECTS(output_type.id() == cudf::type_id::INT64 || output_type.id() == cudf::type_id::UINT64,
+              "Output type must be a 64-bit integer type (INT64 or UINT64).");
+  JNI_EXPECTS(chunks_table.num_columns() == 2, "Input table must contain exactly 2 columns.");
 
   auto const num_rows = chunks_table.num_rows();
   auto const chunks0  = chunks_table.column(0);
   auto const chunks1  = chunks_table.column(1);
 
-  CUDF_EXPECTS(cudf::size_of(chunks0.type()) == 8 && chunks1.type().id() == cudf::type_id::INT64,
-               "Input chunk columns must be 64-bit types.");
+  JNI_EXPECTS(cudf::size_of(chunks0.type()) == 8 && chunks1.type().id() == cudf::type_id::INT64,
+              "Input chunk columns must be 64-bit types.");
 
   std::vector<std::unique_ptr<cudf::column>> columns;
   columns.push_back(cudf::make_fixed_width_column(cudf::data_type{cudf::type_id::BOOL8},

@@ -16,6 +16,7 @@
 
 #include "cast_string_to_timestamp_common.hpp"
 #include "datetime_utils.cuh"
+#include "definitions.hpp"
 #include "integer_utils.cuh"
 #include "nvtx_ranges.hpp"
 #include "timezones.hpp"
@@ -213,10 +214,10 @@ std::unique_ptr<column> convert_to_utc_with_multiple_timezones(
   cuda::stream_ref stream,
   cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(input_seconds.type().id() == cudf::type_id::INT64,
-               "seconds column must be of type INT64");
-  CUDF_EXPECTS(input_microseconds.type().id() == cudf::type_id::INT32,
-               "microseconds column must be of type INT32");
+  JNI_EXPECTS(input_seconds.type().id() == cudf::type_id::INT64,
+              "seconds column must be of type INT64");
+  JNI_EXPECTS(input_microseconds.type().id() == cudf::type_id::INT32,
+              "microseconds column must be of type INT32");
 
   // get the fixed transitions
   auto const ft_cdv_ptr = column_device_view::create(
@@ -628,12 +629,12 @@ void validate_timezone_table(cudf::table_view const* table)
 {
   if (table == nullptr) { return; }
 
-  CUDF_EXPECTS(table->num_columns() == 2, "Timezone table must have exactly 2 columns");
-  CUDF_EXPECTS(table->column(0).type().id() == cudf::type_id::INT64 &&
-                 table->column(1).type().id() == cudf::type_id::INT32,
-               "Timezone table columns must be INT64 transitions and INT32 offsets");
-  CUDF_EXPECTS(table->column(0).size() == table->column(1).size(),
-               "Transition and offset columns must have the same size");
+  JNI_EXPECTS(table->num_columns() == 2, "Timezone table must have exactly 2 columns");
+  JNI_EXPECTS(table->column(0).type().id() == cudf::type_id::INT64 &&
+                table->column(1).type().id() == cudf::type_id::INT32,
+              "Timezone table columns must be INT64 transitions and INT32 offsets");
+  JNI_EXPECTS(table->column(0).size() == table->column(1).size(),
+              "Transition and offset columns must have the same size");
 }
 
 // Stage one side's transition table into shared memory (if it fits) and resolve the
@@ -669,7 +670,7 @@ __device__ static void stage_side_transitions(int64_t const* __restrict__ g_tran
   offsets_begin = g_trans ? (fits ? s_offsets : g_offsets) : nullptr;
 }
 
-CUDF_KERNEL void __launch_bounds__(CONVERT_TZ_BLOCK_SIZE)
+JNI_KERNEL void __launch_bounds__(CONVERT_TZ_BLOCK_SIZE)
   convert_timezones_kernel(cudf::timestamp_us const* __restrict__ input,
                            cudf::bitmask_type const* __restrict__ null_mask,
                            cudf::timestamp_us* __restrict__ output,
@@ -742,8 +743,8 @@ std::unique_ptr<column> convert_timezones(cudf::column_view const& input,
 {
   SRJ_FUNC_RANGE();
 
-  CUDF_EXPECTS(input.type().id() == cudf::type_id::TIMESTAMP_MICROSECONDS,
-               "Input column must be of type TIMESTAMP_MICROSECONDS");
+  JNI_EXPECTS(input.type().id() == cudf::type_id::TIMESTAMP_MICROSECONDS,
+              "Input column must be of type TIMESTAMP_MICROSECONDS");
   validate_timezone_table(writer.tz_info_table);
   validate_timezone_table(reader.tz_info_table);
 
@@ -933,7 +934,7 @@ __device__ static cudf::timestamp_us convert_historical_orc_instant_to_spark(
 }
 
 template <typename T>
-CUDF_KERNEL void __launch_bounds__(CONVERT_TZ_BLOCK_SIZE)
+JNI_KERNEL void __launch_bounds__(CONVERT_TZ_BLOCK_SIZE)
   convert_orc_from_utc_kernel(T const* __restrict__ input,
                               cudf::bitmask_type const* __restrict__ null_mask,
                               T* __restrict__ output,
@@ -1006,17 +1007,17 @@ std::unique_ptr<column> convert_orc_from_utc_typed(cudf::column_view const& inpu
 
 void validate_java_time_table(cudf::table_view const* table, cudf::size_type tz_index)
 {
-  CUDF_EXPECTS(table != nullptr, "java.time timezone table is required for historical rebasing");
-  CUDF_EXPECTS(table->num_columns() == 2, "java.time timezone table must have exactly 2 columns");
-  CUDF_EXPECTS(table->column(0).type().id() == cudf::type_id::LIST &&
-                 table->column(1).type().id() == cudf::type_id::LIST,
-               "java.time timezone table columns must be LIST columns");
-  CUDF_EXPECTS(tz_index >= 0 && tz_index < table->num_rows(),
-               "java.time timezone index is out of range");
+  JNI_EXPECTS(table != nullptr, "java.time timezone table is required for historical rebasing");
+  JNI_EXPECTS(table->num_columns() == 2, "java.time timezone table must have exactly 2 columns");
+  JNI_EXPECTS(table->column(0).type().id() == cudf::type_id::LIST &&
+                table->column(1).type().id() == cudf::type_id::LIST,
+              "java.time timezone table columns must be LIST columns");
+  JNI_EXPECTS(tz_index >= 0 && tz_index < table->num_rows(),
+              "java.time timezone index is out of range");
 }
 
 template <orc_timestamp_kind input_kind>
-CUDF_KERNEL void __launch_bounds__(CONVERT_TZ_BLOCK_SIZE)
+JNI_KERNEL void __launch_bounds__(CONVERT_TZ_BLOCK_SIZE)
   convert_orc_to_spark_kernel(cudf::timestamp_us const* __restrict__ input,
                               cudf::bitmask_type const* __restrict__ null_mask,
                               cudf::timestamp_us* __restrict__ output,
@@ -1215,7 +1216,7 @@ std::unique_ptr<column> convert_timestamp(column_view const& input,
       // Spark TimestampType).
       return convert_timestamp_tz<cudf::timestamp_ns>(
         input, transitions, tz_index, to_utc, stream, mr);
-    default: CUDF_FAIL("Unsupported timestamp unit for timezone conversion");
+    default: JNI_FAIL("Unsupported timestamp unit for timezone conversion");
   }
 }
 
@@ -1290,8 +1291,7 @@ std::unique_ptr<cudf::column> convert_orc_from_utc(cudf::column_view const& inpu
     case cudf::type_id::TIMESTAMP_MICROSECONDS:
       return convert_orc_from_utc_typed<cudf::timestamp_us>(input, reader, stream, mr);
     default:
-      CUDF_FAIL(
-        "ORC convertFromUtc input must be TIMESTAMP_MILLISECONDS or TIMESTAMP_MICROSECONDS");
+      JNI_FAIL("ORC convertFromUtc input must be TIMESTAMP_MILLISECONDS or TIMESTAMP_MICROSECONDS");
   }
 }
 
@@ -1305,8 +1305,8 @@ std::unique_ptr<cudf::column> convert_orc_to_spark(cudf::column_view const& inpu
                                                    cuda::stream_ref stream,
                                                    cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(input.type().id() == cudf::type_id::TIMESTAMP_MICROSECONDS,
-               "ORC-to-Spark input must be TIMESTAMP_MICROSECONDS");
+  JNI_EXPECTS(input.type().id() == cudf::type_id::TIMESTAMP_MICROSECONDS,
+              "ORC-to-Spark input must be TIMESTAMP_MICROSECONDS");
   validate_timezone_table(writer.tz_info_table);
   validate_timezone_table(reader.tz_info_table);
 
@@ -1352,7 +1352,7 @@ std::unique_ptr<cudf::column> convert_orc_to_spark(cudf::column_view const& inpu
       return dispatch.template operator()<orc_timestamp_kind::LOCAL>();
     case orc_timestamp_kind::INSTANT:
       return dispatch.template operator()<orc_timestamp_kind::INSTANT>();
-    default: CUDF_FAIL("Invalid ORC timestamp input kind");
+    default: JNI_FAIL("Invalid ORC timestamp input kind");
   }
 }
 

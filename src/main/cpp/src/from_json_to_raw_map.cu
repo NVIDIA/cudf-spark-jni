@@ -15,6 +15,7 @@
  */
 
 #include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 #include "dto_java.cuh"
 #include "from_json_to_raw_map_debug.cuh"
 #include "ftos_converter.cuh"
@@ -158,7 +159,7 @@ std::unique_ptr<cudf::column> make_empty_map_from_value(std::unique_ptr<cudf::co
                                                         cuda::stream_ref stream,
                                                         cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(value_child->size() == 0, "value_child must be an empty column.");
+  JNI_EXPECTS(value_child->size() == 0, "value_child must be an empty column.");
   auto keys = cudf::make_empty_column(cudf::data_type{cudf::type_id::STRING});
   std::vector<std::unique_ptr<cudf::column>> out_keys_vals;
   out_keys_vals.emplace_back(std::move(keys));
@@ -280,8 +281,8 @@ rmm::device_uvector<TreeDepthT> compute_node_levels(std::size_t num_nodes,
                                 node_levels.begin(),
                                 is_node{},
                                 stream);
-  CUDF_EXPECTS(cuda::std::distance(node_levels.begin(), copy_end) == num_nodes,
-               "Node level count mismatch.");
+  JNI_EXPECTS(cuda::std::distance(node_levels.begin(), copy_end) == static_cast<int64_t>(num_nodes),
+              "Node level count mismatch.");
 
   if (debug_from_json) { print_debug(node_levels, "Node levels", ", ", stream); }
   return node_levels;
@@ -299,8 +300,9 @@ rmm::device_uvector<NodeIndexT> compute_node_to_token_index_map(
                                 node_token_ids.begin(),
                                 is_node{},
                                 stream);
-  CUDF_EXPECTS(cuda::std::distance(node_token_ids.begin(), copy_end) == num_nodes,
-               "Invalid computation for node-to-token-index map.");
+  JNI_EXPECTS(
+    cuda::std::distance(node_token_ids.begin(), copy_end) == static_cast<int64_t>(num_nodes),
+    "Invalid computation for node-to-token-index map.");
 
   if (debug_from_json) { print_map_debug(node_token_ids, "Node-to-token-index map", stream); }
   return node_token_ids;
@@ -1688,9 +1690,9 @@ conversion_gates compute_transform_gates(extraction_spec first,
                                          cuda::stream_ref stream)
 {
   auto const num_nodes = first.selector.size();
-  CUDF_EXPECTS(first.categories.size() == num_nodes && second.selector.size() == num_nodes &&
-                 second.categories.size() == num_nodes,
-               "Transform gates require equally sized node metadata.");
+  JNI_EXPECTS(first.categories.size() == num_nodes && second.selector.size() == num_nodes &&
+                second.categories.size() == num_nodes,
+              "Transform gates require equally sized node metadata.");
   static constexpr int num_gates = 4;
   auto gates                     = rmm::device_uvector<int32_t>(num_gates, stream);
   CUDF_CUDA_TRY(cudaMemsetAsync(gates.data(), 0, num_gates * sizeof(int32_t), stream.get()));
@@ -1746,10 +1748,10 @@ std::unique_ptr<cudf::column> extract_keys_or_values(
   cuda::mr::device_resource_ref mr)
 {
   auto const& spec = extraction.spec;
-  CUDF_EXPECTS(spec.selector.size() == node_ranges.size() &&
-                 spec.categories.size() == node_ranges.size() &&
-                 node_token_ids.size() == node_ranges.size(),
-               "Extraction requires equally sized node metadata.");
+  JNI_EXPECTS(spec.selector.size() == node_ranges.size() &&
+                spec.categories.size() == node_ranges.size() &&
+                node_token_ids.size() == node_ranges.size(),
+              "Extraction requires equally sized node metadata.");
   auto const is_key_or_value = cuda::proclaim_return_type<bool>(
     [selector = spec.selector, sentinel = spec.sentinel] __device__(auto const node_id) {
       return selector[node_id] == sentinel;
@@ -1885,8 +1887,8 @@ std::unique_ptr<cudf::column> compute_list_offsets(
     list_offsets.begin(),
     cuda::proclaim_return_type<bool>([] __device__(auto const count) { return count >= 0; }),
     stream);
-  CUDF_EXPECTS(cuda::std::distance(list_offsets.begin(), copy_end) == static_cast<int64_t>(n_lists),
-               "Invalid list size computation.");
+  JNI_EXPECTS(cuda::std::distance(list_offsets.begin(), copy_end) == static_cast<int64_t>(n_lists),
+              "Invalid list size computation.");
   if (debug_from_json) {
     print_debug(list_offsets, "Output list sizes (except the last one)", ", ", stream);
   }
@@ -2005,7 +2007,7 @@ std::pair<cuda::device_buffer<cudf::bitmask_type>, cudf::size_type> create_null_
                 stream);
       auto const num_line_begin =
         cuda::std::distance(computed_line_begin.begin(), line_begin_copy_end);
-      CUDF_EXPECTS(num_line_begin == num_rows, "Incorrect count of JSON objects.");
+      JNI_EXPECTS(num_line_begin == num_rows, "Incorrect count of JSON objects.");
       line_begin_indices = computed_line_begin.data();
       if (debug_from_json) {
         print_debug(
@@ -2178,8 +2180,8 @@ std::unique_ptr<cudf::column> from_json_to_raw_map(cudf::strings_column_view con
                                                  values_have_null_value,
                                                  stream,
                                                  mr);
-  CUDF_EXPECTS(extracted_keys->size() == extracted_values->size(),
-               "Invalid key-value pair extraction.");
+  JNI_EXPECTS(extracted_keys->size() == extracted_values->size(),
+              "Invalid key-value pair extraction.");
 
   // Compute the offsets of the final output lists column.
   auto list_offsets =
@@ -2231,7 +2233,7 @@ std::unique_ptr<cudf::column> from_json_to_raw_map(cudf::strings_column_view con
                                              stream);
     auto const num_line_begin =
       cuda::std::distance(line_begin_indices.begin(), line_begin_copy_end);
-    CUDF_EXPECTS(num_line_begin == input.size(), "Incorrect count of JSON objects.");
+    JNI_EXPECTS(num_line_begin == input.size(), "Incorrect count of JSON objects.");
     line_begin_span = cudf::device_span<NodeIndexT const>{line_begin_indices.data(),
                                                           static_cast<std::size_t>(input.size())};
 
@@ -2351,7 +2353,7 @@ std::unique_ptr<cudf::column> from_json_to_raw_map_array_values(
   // `element_classify_fn` records a `null` element in `element_valid` and leaves its category
   // `verbatim`, so the element categories carry no `null_value` and mask #2 below is the only
   // element validity source.
-  CUDF_EXPECTS(!elements_have_null_value, "Unexpected null-value category on the element path.");
+  JNI_EXPECTS(!elements_have_null_value, "Unexpected null-value category on the element path.");
 
   auto extracted_keys = extract_keys_or_values(keys,
                                                node_ranges,
@@ -2388,8 +2390,7 @@ std::unique_ptr<cudf::column> from_json_to_raw_map_array_values(
                                    is_element,
                                    stream);
     auto const num_elements = cuda::std::distance(element_validity.begin(), valid_end);
-    CUDF_EXPECTS(num_elements == extracted_elements->size(),
-                 "Invalid element validity extraction.");
+    JNI_EXPECTS(num_elements == extracted_elements->size(), "Invalid element validity extraction.");
     if (num_elements > 0) {
       auto [el_mask, el_null_count] = cudf::bools_to_mask(
         cudf::device_span<bool const>(element_validity.data(), num_elements), stream, mr);
@@ -2415,8 +2416,8 @@ std::unique_ptr<cudf::column> from_json_to_raw_map_array_values(
                      is_key_or_value_node.end(),
                      cuda::proclaim_return_type<bool>(
                        [] __device__(node_kind const kv) { return is_value_node(kv); })));
-  CUDF_EXPECTS(num_value_nodes == num_values,
-               "Invalid key-value pair extraction for map of arrays.");
+  JNI_EXPECTS(num_value_nodes == num_values,
+              "Invalid key-value pair extraction for map of arrays.");
 #endif
 
   // Value-node ordinal map: exclusive scan of the value-tagged flag over nodes. A value node's
@@ -2535,7 +2536,7 @@ std::unique_ptr<cudf::column> from_json_to_raw_map_array_values(
                                              stream);
     auto const num_line_begin =
       cuda::std::distance(line_begin_indices.begin(), line_begin_copy_end);
-    CUDF_EXPECTS(num_line_begin == input.size(), "Incorrect count of JSON objects.");
+    JNI_EXPECTS(num_line_begin == input.size(), "Incorrect count of JSON objects.");
   }
 
   // Row-level bad-record semantics (Spark `from_json`): a row is nullified if any of its value

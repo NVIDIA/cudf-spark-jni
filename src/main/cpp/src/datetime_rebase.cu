@@ -15,6 +15,7 @@
  */
 
 #include "datetime_utils.hpp"
+#include "definitions.hpp"
 #include "nvtx_ranges.hpp"
 
 #include <cudf/column/column.hpp>
@@ -57,9 +58,9 @@ std::unique_ptr<cudf::column> gregorian_to_julian_days(cudf::column_view const& 
                                                        cuda::stream_ref stream,
                                                        cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(input.type().id() == cudf::type_id::TIMESTAMP_DAYS,
-               "The input column type must be microsecond timestamp.",
-               std::invalid_argument);
+  JNI_EXPECTS(input.type().id() == cudf::type_id::TIMESTAMP_DAYS,
+              "The input column type must be microsecond timestamp.",
+              std::invalid_argument);
 
   auto output = cudf::make_timestamp_column(input.type(),
                                             input.size(),
@@ -128,9 +129,9 @@ std::unique_ptr<cudf::column> julian_to_gregorian_days(cudf::column_view const& 
                                                        cuda::stream_ref stream,
                                                        cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(input.type().id() == cudf::type_id::TIMESTAMP_DAYS,
-               "The input column type must be microsecond timestamp.",
-               std::invalid_argument);
+  JNI_EXPECTS(input.type().id() == cudf::type_id::TIMESTAMP_DAYS,
+              "The input column type must be microsecond timestamp.",
+              std::invalid_argument);
 
   auto output = cudf::make_timestamp_column(input.type(),
                                             input.size(),
@@ -228,9 +229,9 @@ std::unique_ptr<cudf::column> gregorian_to_julian_micros(cudf::column_view const
                                                          cuda::stream_ref stream,
                                                          cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(input.type().id() == cudf::type_id::TIMESTAMP_MICROSECONDS,
-               "The input column type must be microsecond timestamp.",
-               std::invalid_argument);
+  JNI_EXPECTS(input.type().id() == cudf::type_id::TIMESTAMP_MICROSECONDS,
+              "The input column type must be microsecond timestamp.",
+              std::invalid_argument);
 
   auto output = cudf::make_timestamp_column(input.type(),
                                             input.size(),
@@ -291,9 +292,9 @@ std::unique_ptr<cudf::column> julian_to_gregorian_micros(cudf::column_view const
                                                          cuda::stream_ref stream,
                                                          cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(input.type().id() == cudf::type_id::TIMESTAMP_MICROSECONDS,
-               "The input column type must be microsecond timestamp.",
-               std::invalid_argument);
+  JNI_EXPECTS(input.type().id() == cudf::type_id::TIMESTAMP_MICROSECONDS,
+              "The input column type must be microsecond timestamp.",
+              std::invalid_argument);
 
   auto output = cudf::make_timestamp_column(input.type(),
                                             input.size(),
@@ -348,7 +349,7 @@ std::unique_ptr<cudf::column> rebase_gregorian_to_julian(cudf::column_view const
   SRJ_FUNC_RANGE();
 
   auto const type = input.type().id();
-  CUDF_EXPECTS(
+  JNI_EXPECTS(
     type == cudf::type_id::TIMESTAMP_DAYS || type == cudf::type_id::TIMESTAMP_MICROSECONDS,
     "The input must be either day or microsecond timestamps to rebase.");
 
@@ -364,7 +365,7 @@ std::unique_ptr<cudf::column> rebase_julian_to_gregorian(cudf::column_view const
   SRJ_FUNC_RANGE();
 
   auto const type = input.type().id();
-  CUDF_EXPECTS(
+  JNI_EXPECTS(
     type == cudf::type_id::TIMESTAMP_DAYS || type == cudf::type_id::TIMESTAMP_MICROSECONDS,
     "The input must be either day or microsecond timestamps to rebase.");
 

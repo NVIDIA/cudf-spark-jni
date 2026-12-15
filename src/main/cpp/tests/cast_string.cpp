@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
+
 #include <cudf_test/base_fixture.hpp>
 #include <cudf_test/column_wrapper.hpp>
 #include <cudf_test/iterator_utilities.hpp>
@@ -1458,7 +1460,7 @@ TYPED_TEST(StringToIntegerTests, Ansi)
   try {
     cudf_spark_jni::string_to_integer(
       data_type{type_to_id<TypeParam>()}, scv, true, true, cudf::get_default_stream());
-    CUDF_EXPECTS(false, "expected exception!");
+    JNI_EXPECTS(false, "expected exception!");
   } catch (cudf_spark_jni::cast_error& e) {
     auto const row = [&]() {
       if constexpr (is_signed_type) {
@@ -2223,7 +2225,7 @@ TYPED_TEST(StringToFloatTests, ANSIInvalids)
                                                           strings_column_view{col},
                                                           true,
                                                           cudf::get_default_stream());
-      CUDF_EXPECTS(false, "expected exception!");
+      JNI_EXPECTS(false, "expected exception!");
     } catch (cudf_spark_jni::cast_error& e) {
       EXPECT_EQ(e.get_row_number(), 0);
     }

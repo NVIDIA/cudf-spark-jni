@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include "definitions.hpp"
+
 #include <cudf/strings/strings_column_view.hpp>
 #include <cudf/types.hpp>
 #include <cudf/utilities/default_stream.hpp>
@@ -47,7 +49,7 @@ namespace detail {
  * @param size The accumulated render size in 64 bits (non-negative).
  * @return The true count if representable, else the saturation value.
  */
-CUDF_HOST_DEVICE constexpr cudf::size_type clamp_render_size(int64_t const size)
+JNI_HOST_DEVICE constexpr cudf::size_type clamp_render_size(int64_t const size)
 {
   return size >= static_cast<int64_t>(cuda::std::numeric_limits<cudf::size_type>::max())
            ? cuda::std::numeric_limits<cudf::size_type>::max()

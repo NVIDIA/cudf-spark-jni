@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "hash.cuh"
 #include "hash.hpp"
 
@@ -66,7 +67,7 @@ struct hive_hash_function {
 
   [[nodiscard]] hive_hash_value_t __device__ inline operator()(Key const& key) const
   {
-    CUDF_UNREACHABLE("Unsupported type for hive hash");
+    JNI_UNREACHABLE("Unsupported type for hive hash");
   }
 };  // struct hive_hash_function
 
@@ -163,7 +164,7 @@ hive_hash_value_t __device__ inline hive_hash_function<cudf::timestamp_us>::oper
 template <template <typename> class hash_function, typename Nullate>
 class hive_device_row_hasher {
  public:
-  CUDF_HOST_DEVICE hive_device_row_hasher(Nullate check_nulls, cudf::table_device_view t) noexcept
+  JNI_HOST_DEVICE hive_device_row_hasher(Nullate check_nulls, cudf::table_device_view t) noexcept
     : _check_nulls{check_nulls}, _table{t}
   {
     // Error out if passed an unsupported hash_function
@@ -463,11 +464,11 @@ void check_nested_depth(cudf::table_view const& input)
 
   for (auto i = 0; i < input.num_columns(); i++) {
     cudf::column_view const& col = input.column(i);
-    CUDF_EXPECTS(get_nested_depth(col) <= MAX_STACK_DEPTH,
-                 "The " + std::to_string(i) +
-                   "-th column exceeds the maximum allowed nested depth. " +
-                   "Current depth: " + std::to_string(get_nested_depth(col)) + ", " +
-                   "Maximum allowed depth: " + std::to_string(MAX_STACK_DEPTH));
+    JNI_EXPECTS(get_nested_depth(col) <= MAX_STACK_DEPTH,
+                "The " + std::to_string(i) +
+                  "-th column exceeds the maximum allowed nested depth. " +
+                  "Current depth: " + std::to_string(get_nested_depth(col)) + ", " +
+                  "Maximum allowed depth: " + std::to_string(MAX_STACK_DEPTH));
   }
 }
 

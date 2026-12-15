@@ -15,6 +15,7 @@
  */
 
 #include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 #include "protobuf/protobuf.hpp"
 #include "protobuf/protobuf_host_helpers.hpp"
 #include "protobuf/protobuf_kernels.cuh"
@@ -249,10 +250,10 @@ struct row_location_accessor {
 };
 
 template <typename Accessor, typename Provider, typename Output, typename... Args>
-CUDF_KERNEL void invoke_provider_kernel(Provider const* providers,
-                                        int num_probes,
-                                        Output* output,
-                                        Args... args)
+JNI_KERNEL void invoke_provider_kernel(Provider const* providers,
+                                       int num_probes,
+                                       Output* output,
+                                       Args... args)
 {
   auto const idx = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
   if (idx < num_probes) { output[idx] = Accessor{}(providers[idx], args...); }
@@ -280,9 +281,9 @@ struct rebase_probe {
   protobuf_detail::protobuf_error* error;
 };
 
-CUDF_KERNEL void rebase_locations_kernel(rebase_probe const* probes,
-                                         int num_probes,
-                                         field_location* output)
+JNI_KERNEL void rebase_locations_kernel(rebase_probe const* probes,
+                                        int num_probes,
+                                        field_location* output)
 {
   auto const idx = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
   if (idx >= num_probes) return;

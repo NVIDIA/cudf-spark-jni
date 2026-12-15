@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "map_zip_with_utils.hpp"
 #include "nvtx_ranges.hpp"
 
@@ -208,8 +209,8 @@ std::unique_ptr<column> indices_of(
   * local_idx + search_values.offsets_begin()[row].
   *
   */
-  CUDF_EXPECTS(search_keys.size() == search_values.size(),
-               "Number of search keys lists must match search values lists.");
+  JNI_EXPECTS(search_keys.size() == search_values.size(),
+              "Number of search keys lists must match search values lists.");
 
   // Get the number of lists (rows) in the input columns
   auto const num_lists = search_values.size();
@@ -255,9 +256,9 @@ std::unique_ptr<column> indices_of(
                    total_compares_per_row,
                    total_compares_per_row + num_lists,
                    int64_t{0});
-  CUDF_EXPECTS(total_compares_64 <= std::numeric_limits<size_type>::max(),
-               "Input Maps are too large to process",
-               std::overflow_error);
+  JNI_EXPECTS(total_compares_64 <= std::numeric_limits<size_type>::max(),
+              "Input Maps are too large to process",
+              std::overflow_error);
   auto const total_compares = static_cast<size_type>(total_compares_64);
 
   // Results are pre-filled with an out-of-bounds index; any valid match
@@ -289,9 +290,9 @@ std::unique_ptr<column> indices_of(
       return values_sizes[keys_label];
     }));
 
-  CUDF_EXPECTS(num_keys < std::numeric_limits<size_type>::max(),
-               "Input Maps are too large to process",
-               std::overflow_error);
+  JNI_EXPECTS(num_keys < std::numeric_limits<size_type>::max(),
+              "Input Maps are too large to process",
+              std::overflow_error);
 
   // Calculate cumulative offsets for the associated list sizes
   // This gives us the starting position for each key's value comparisons
@@ -379,17 +380,17 @@ std::unique_ptr<cudf::column> map_zip(
   cuda::mr::device_resource_ref mr)     // Memory resource for allocations
 {
   SRJ_FUNC_RANGE();
-  CUDF_EXPECTS(col1.child().type().id() == cudf::type_id::STRUCT,
-               "col1 must have exactly 1 child (STRUCT) column.");
-  CUDF_EXPECTS(col1.child().num_children() == 2,
-               "col1 key-value struct must have exactly 2 children.");
-  CUDF_EXPECTS(col2.child().type().id() == cudf::type_id::STRUCT,
-               "col2 must have exactly 1 child (STRUCT) column.");
-  CUDF_EXPECTS(col2.child().num_children() == 2,
-               "col2 key-value struct must have exactly 2 children.");
-  CUDF_EXPECTS(col1.size() == col2.size(), "Input columns must have the same number of rows.");
-  CUDF_EXPECTS(cudf::have_same_types(col1.child().child(0), col2.child().child(0)),
-               "Input map columns must have the same key type.");
+  JNI_EXPECTS(col1.child().type().id() == cudf::type_id::STRUCT,
+              "col1 must have exactly 1 child (STRUCT) column.");
+  JNI_EXPECTS(col1.child().num_children() == 2,
+              "col1 key-value struct must have exactly 2 children.");
+  JNI_EXPECTS(col2.child().type().id() == cudf::type_id::STRUCT,
+              "col2 must have exactly 1 child (STRUCT) column.");
+  JNI_EXPECTS(col2.child().num_children() == 2,
+              "col2 key-value struct must have exactly 2 children.");
+  JNI_EXPECTS(col1.size() == col2.size(), "Input columns must have the same number of rows.");
+  JNI_EXPECTS(cudf::have_same_types(col1.child().child(0), col2.child().child(0)),
+              "Input map columns must have the same key type.");
 
   if (col1.is_empty()) {
     std::vector<std::unique_ptr<column>> value_pair_children;
