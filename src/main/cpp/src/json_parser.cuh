@@ -239,7 +239,9 @@ class json_parser_impl {
   }
 
   // Whether the UTF-16 code unit `cu` continues a Java identifier, i.e. matches
-  // `Character.isJavaIdentifierPart(char)`. The ranges are generated from the JDK rather than
+  // `Character.isJavaIdentifierPart(char)`. The ranges are generated from the JDK (OpenJDK
+  // 25.0.4: run `Character.isJavaIdentifierPart(char)` over all UTF-16 code units
+  // 0x0080..0xFFFF and collect the inclusive true-ranges, sorted, as lo-hi pairs) rather than
   // derived from Unicode categories, because the predicate also accepts identifier-ignorable
   // controls that no single category covers.
   static __device__ inline bool is_java_identifier_part(unsigned int cu)
