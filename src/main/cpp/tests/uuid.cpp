@@ -26,6 +26,7 @@
 
 #include <rmm/aligned.hpp>
 #include <rmm/cuda_stream.hpp>
+#include <rmm/mr/callback_memory_resource.hpp>
 #include <rmm/mr/cuda_async_memory_resource.hpp>
 #include <rmm/mr/limiting_resource_adaptor.hpp>
 
@@ -122,7 +123,24 @@ TEST_F(UuidTests, CustomStreamAndMemoryResource)
     rmm::align_up(static_cast<std::size_t>(count + 1) * sizeof(cudf::size_type),
                   rmm::CUDA_ALLOCATION_ALIGNMENT) +
     rmm::align_up(static_cast<std::size_t>(count) * 36u, rmm::CUDA_ALLOCATION_ALIGNMENT);
-  rmm::mr::limiting_resource_adaptor output_mr{rmm::mr::cuda_async_memory_resource{}, max_bytes};
+  rmm::mr::limiting_resource_adaptor bounded_mr{rmm::mr::cuda_async_memory_resource{}, max_bytes};
+  int alloc_count   = 0;
+  int dealloc_count = 0;
+  rmm::mr::callback_memory_resource output_mr{
+    [&](cuda::stream_ref allocation_stream, std::size_t bytes, std::size_t alignment, void*) {
+      EXPECT_EQ(allocation_stream.get(), stream.value());
+      ++alloc_count;
+      return bounded_mr.allocate(allocation_stream, bytes, alignment);
+    },
+    [&](cuda::stream_ref allocation_stream,
+        void* ptr,
+        std::size_t bytes,
+        std::size_t alignment,
+        void*) {
+      EXPECT_EQ(allocation_stream.get(), stream.value());
+      ++dealloc_count;
+      bounded_mr.deallocate(allocation_stream, ptr, bytes, alignment);
+    }};
   rmm::mr::limiting_resource_adaptor zero_mr{rmm::mr::cuda_async_memory_resource{}, 0};
 
   std::unique_ptr<cudf::column> actual;
@@ -131,13 +149,15 @@ TEST_F(UuidTests, CustomStreamAndMemoryResource)
     actual = cudf_spark_jni::random_uuids(count, seed, start_index, stream, output_mr);
   }
   stream.synchronize();
-  EXPECT_GE(output_mr.get_allocated_bytes(), min_bytes);
+  EXPECT_EQ(alloc_count, 2);
+  EXPECT_GE(bounded_mr.get_allocated_bytes(), min_bytes);
   EXPECT_EQ(zero_mr.get_allocated_bytes(), 0u);
   EXPECT_FALSE(actual->nullable());
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*expected, *actual);
 
   actual.reset();
   stream.synchronize();
-  EXPECT_EQ(output_mr.get_allocated_bytes(), 0u);
+  EXPECT_EQ(dealloc_count, 2);
+  EXPECT_EQ(bounded_mr.get_allocated_bytes(), 0u);
   EXPECT_EQ(zero_mr.get_allocated_bytes(), 0u);
 }

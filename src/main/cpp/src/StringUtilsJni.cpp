@@ -24,7 +24,7 @@
 
 extern "C" {
 
-JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_StringUtils_randomUUIDs(
+JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_StringUtils_randomUUIDsAtIndex(
   JNIEnv* env, jclass, jint row_count, jlong seed, jlong start_index)
 {
   JNI_TRY

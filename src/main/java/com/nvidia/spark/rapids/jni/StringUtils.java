@@ -76,7 +76,7 @@ public class StringUtils {
    */
   public static ColumnVector randomUUIDs(int rowCount) {
     long seed = randomSeed();
-    return new ColumnVector(randomUUIDs(rowCount, seed, 0L));
+    return randomUUIDsWithSeed(rowCount, seed, 0L);
   }
 
   /**
@@ -105,10 +105,11 @@ public class StringUtils {
    * @param rowCount Number of UUIDs to generate (must be positive)
    * @param seed Seed for UUID generation
    * @param startIndex Non-negative starting index in the deterministic UUID sequence
+   *                   (must satisfy {@code startIndex + rowCount - 1 <= Long.MAX_VALUE})
    * @return ColumnVector containing UUIDs
    */
   public static ColumnVector randomUUIDsWithSeed(int rowCount, long seed, long startIndex) {
-    return new ColumnVector(randomUUIDs(rowCount, seed, startIndex));
+    return new ColumnVector(randomUUIDsAtIndex(rowCount, seed, startIndex));
   }
 
   /**
@@ -152,7 +153,7 @@ public class StringUtils {
     }
   }
 
-  private static native long randomUUIDs(int rowCount, long seed, long startIndex);
+  private static native long randomUUIDsAtIndex(int rowCount, long seed, long startIndex);
 
   private static native long reverseStrings(long inputHandle) throws CudfException;
 

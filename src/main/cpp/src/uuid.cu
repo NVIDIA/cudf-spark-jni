@@ -132,7 +132,7 @@ std::unique_ptr<cudf::column> random_uuids(int row_count,
                "Row count exceeds the maximum limit for UUID generation.",
                std::overflow_error);
   CUDF_EXPECTS(start_index <= std::numeric_limits<long>::max() - static_cast<long>(row_count - 1),
-               "Start index + row count exceeds the maximum signed 64-bit index.");
+               "Start index + row count - 1 exceeds the maximum signed 64-bit index.");
 
   constexpr int block_size = 256;
   cuda::device_buffer<cudf::size_type> offsets(stream, mr, row_count + 1, cuda::no_init);

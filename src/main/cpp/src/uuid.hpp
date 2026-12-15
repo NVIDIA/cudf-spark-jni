@@ -30,7 +30,8 @@ namespace cudf_spark_jni {
  *
  * @param row_count Number of UUIDs to generate (must be positive)
  * @param seed Seed for random number generation
- * @param start_index Non-negative starting index in the deterministic UUID sequence
+ * @param start_index Non-negative starting index in the deterministic UUID sequence; must satisfy
+ *   `start_index + row_count - 1 <= std::numeric_limits<long>::max()`
  * @param stream CUDA stream used for device memory operations and kernel launches
  * @param mr Device memory resource used to allocate the returned column's device memory
  * @return Column containing UUIDs
