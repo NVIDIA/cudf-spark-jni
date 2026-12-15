@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2023-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -47,11 +47,13 @@ __device__ bool is_null(cudf::bitmask_type const* mask, cudf::size_type idx)
  */
 struct row_invalid_unary_fn {
   cudf::bitmask_type const* input_mask;
+  cudf::size_type input_offset;
   cudf::bitmask_type const* result_mask;
+  cudf::size_type result_offset;
 
   __device__ bool operator()(cudf::size_type idx) const
   {
-    return is_not_null(input_mask, idx) && is_null(result_mask, idx);
+    return is_not_null(input_mask, idx + input_offset) && is_null(result_mask, idx + result_offset);
   }
 };
 
@@ -61,13 +63,17 @@ struct row_invalid_unary_fn {
  */
 struct row_invalid_binary_fn {
   cudf::bitmask_type const* input_mask1;
+  cudf::size_type input_offset1;
   cudf::bitmask_type const* input_mask2;
+  cudf::size_type input_offset2;
   cudf::bitmask_type const* result_mask;
+  cudf::size_type result_offset;
 
   __device__ bool operator()(cudf::size_type idx) const
   {
-    return is_not_null(input_mask1, idx) && is_not_null(input_mask2, idx) &&
-           is_null(result_mask, idx);
+    return is_not_null(input_mask1, idx + input_offset1) &&
+           is_not_null(input_mask2, idx + input_offset2) &&
+           is_null(result_mask, idx + result_offset);
   }
 };
 
@@ -77,14 +83,20 @@ struct row_invalid_binary_fn {
  */
 struct row_invalid_ternary_fn {
   cudf::bitmask_type const* input_mask1;
+  cudf::size_type input_offset1;
   cudf::bitmask_type const* input_mask2;
+  cudf::size_type input_offset2;
   cudf::bitmask_type const* input_mask3;
+  cudf::size_type input_offset3;
   cudf::bitmask_type const* result_mask;
+  cudf::size_type result_offset;
 
   __device__ bool operator()(cudf::size_type idx) const
   {
-    return is_not_null(input_mask1, idx) && is_not_null(input_mask2, idx) &&
-           is_not_null(input_mask3, idx) && is_null(result_mask, idx);
+    return is_not_null(input_mask1, idx + input_offset1) &&
+           is_not_null(input_mask2, idx + input_offset2) &&
+           is_not_null(input_mask3, idx + input_offset3) &&
+           is_null(result_mask, idx + result_offset);
   }
 };
 
@@ -101,13 +113,13 @@ void throw_row_error_if_any(cudf::column_view const& input,
     return;
   }
   if (result.null_count() > input.null_count()) {
-    auto const itr_begin = thrust::make_counting_iterator(0);
-    auto const itr_end   = thrust::make_counting_iterator(result.size());
-    auto const first_row_idx_with_error =
-      thrust::find_if(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
-                      itr_begin,
-                      itr_end,
-                      row_invalid_unary_fn{input.null_mask(), result.null_mask()});
+    auto const itr_begin                = thrust::make_counting_iterator(0);
+    auto const itr_end                  = thrust::make_counting_iterator(result.size());
+    auto const first_row_idx_with_error = thrust::find_if(
+      rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
+      itr_begin,
+      itr_end,
+      row_invalid_unary_fn{input.null_mask(), input.offset(), result.null_mask(), result.offset()});
     auto const has_error = first_row_idx_with_error != itr_end;
     if (has_error) { throw cudf_spark_jni::exception_with_row_index(*first_row_idx_with_error); }
   }
@@ -124,13 +136,18 @@ void throw_row_error_if_any(cudf::column_view const& input1,
     // No rows to check, so no errors.
     return;
   }
-  auto const itr_begin                = thrust::make_counting_iterator(0);
-  auto const itr_end                  = thrust::make_counting_iterator(result.size());
-  auto const first_row_idx_with_error = thrust::find_if(
-    rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
-    itr_begin,
-    itr_end,
-    row_invalid_binary_fn{input1.null_mask(), input2.null_mask(), result.null_mask()});
+  auto const itr_begin = thrust::make_counting_iterator(0);
+  auto const itr_end   = thrust::make_counting_iterator(result.size());
+  auto const first_row_idx_with_error =
+    thrust::find_if(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
+                    itr_begin,
+                    itr_end,
+                    row_invalid_binary_fn{input1.null_mask(),
+                                          input1.offset(),
+                                          input2.null_mask(),
+                                          input2.offset(),
+                                          result.null_mask(),
+                                          result.offset()});
   auto const has_error = first_row_idx_with_error != itr_end;
   if (has_error) { throw cudf_spark_jni::exception_with_row_index(*first_row_idx_with_error); }
 }
@@ -148,14 +165,20 @@ void throw_row_error_if_any(cudf::column_view const& input1,
     // No rows to check, so no errors.
     return;
   }
-  auto const itr_begin                = thrust::make_counting_iterator(0);
-  auto const itr_end                  = thrust::make_counting_iterator(result.size());
-  auto const first_row_idx_with_error = thrust::find_if(
-    rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
-    itr_begin,
-    itr_end,
-    row_invalid_ternary_fn{
-      input1.null_mask(), input2.null_mask(), input3.null_mask(), result.null_mask()});
+  auto const itr_begin = thrust::make_counting_iterator(0);
+  auto const itr_end   = thrust::make_counting_iterator(result.size());
+  auto const first_row_idx_with_error =
+    thrust::find_if(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
+                    itr_begin,
+                    itr_end,
+                    row_invalid_ternary_fn{input1.null_mask(),
+                                           input1.offset(),
+                                           input2.null_mask(),
+                                           input2.offset(),
+                                           input3.null_mask(),
+                                           input3.offset(),
+                                           result.null_mask(),
+                                           result.offset()});
   auto const has_error = first_row_idx_with_error != itr_end;
   if (has_error) { throw cudf_spark_jni::exception_with_row_index(*first_row_idx_with_error); }
 }
