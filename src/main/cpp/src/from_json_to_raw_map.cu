@@ -187,8 +187,8 @@ std::unique_ptr<cudf::column> make_empty_map(cuda::stream_ref stream,
     cudf::make_empty_column(cudf::data_type{cudf::type_id::STRING}), stream, mr);
 }
 
-// Concatenating all input strings into one string, for which each input string is appended by a
-// delimiter character that does not exist in the input column.
+// Concatenate all input strings into one string, appending to each input string a delimiter
+// character that does not occur in the input column.
 std::tuple<cuda::device_buffer<char>, char, std::unique_ptr<cudf::column>> unify_json_strings(
   cudf::strings_column_view const& input, cuda::stream_ref stream)
 {
@@ -218,7 +218,7 @@ std::tuple<cuda::device_buffer<char>, char, std::unique_ptr<cudf::column>> unify
   return {std::move(unified_buff), delimiter, std::move(should_be_nullified)};
 }
 
-// Check if a token is a json node.
+// Check if a token is a JSON node.
 struct is_node {
   __host__ __device__ bool operator()(PdaTokenT token) const
   {
@@ -513,9 +513,9 @@ enum class token_category : int8_t {
 };
 
 // Per-token nesting weights for the nested-range balance scan. libcudf bounds JSON tree depth to
-// 127
-// (`TreeDepthT` is `int8_t`), so the list weight (256) keeps list nesting (+/-256) from colliding
-// with struct nesting (+/-struct_nesting_weight) when a running delta sum locates a matching close.
+// 127 (`TreeDepthT` is `int8_t`), so the list weight (256) keeps list nesting (+/-256) from
+// colliding with struct nesting (+/-struct_nesting_weight) when a running delta sum locates a
+// matching close.
 constexpr int32_t struct_nesting_weight{1};
 constexpr int32_t list_nesting_weight{1 << 8};
 
@@ -585,7 +585,7 @@ tokenized_input tokenize_and_classify(cudf::strings_column_view const& input,
   auto const preprocessed_input = cudf::device_span<char const>(
     reinterpret_cast<char const*>(concat_buff_wrapper.data()), concat_buff_wrapper.size());
 
-  // Tokenize the input json strings.
+  // Tokenize the input JSON strings.
   static_assert(sizeof(SymbolT) == sizeof(char),
                 "Invalid internal data for nested json tokenizer.");
   auto [tokens, token_positions] = cudf::io::json::detail::get_token_stream(
@@ -597,7 +597,6 @@ tokenized_input tokenize_and_classify(cudf::strings_column_view const& input,
       .mixed_types_as_string(true)
       .recovery_mode(cudf::io::json_recovery_mode_t::RECOVER_WITH_NULL)
       .strict_validation(true)
-      // specifying parameters
       .delimiter(delimiter)
       .numeric_leading_zeros(options.allow_leading_zeros)
       .nonnumeric_numbers(options.allow_nonnumeric_numbers)
@@ -1568,7 +1567,7 @@ struct node_classify_fn {
   cuda::std::pair<SymbolOffsetT, SymbolOffsetT>* node_ranges;
   token_category* node_categories;
 
-  // Whether the extracted string values from json map will have the quote character.
+  // Whether the extracted string values of the JSON map keep the quote character.
   static bool const include_quote_char{false};
 
   __device__ void operator()(cudf::size_type node_id) const
@@ -1643,9 +1642,8 @@ classified_nodes compute_node_ranges_and_categories(
   return {std::move(node_ranges), std::move(node_categories)};
 }
 
-// Function logic for substring API.
-// This both calculates the output size and executes the substring.
-// No bound check is performed, assuming that the substring bounds are all valid.
+// The substring operation: computes the output size and executes the substring in one pass.
+// No bound check is performed; the substring bounds are assumed valid.
 struct substring_fn {
   cudf::device_span<char const> d_string;
   cudf::device_span<cuda::std::pair<SymbolOffsetT, SymbolOffsetT> const> d_ranges;
@@ -1805,7 +1803,7 @@ conversion_gates compute_transform_gates(extraction_spec first,
           gates_host[3] != 0};
 }
 
-// Extract key-value string pairs from the input json string, rendered to match Spark. When every
+// Extract key-value string pairs from the input JSON string, rendered to match Spark. When every
 // selected node classified `verbatim` (`needs_transform == false`, precomputed by
 // `compute_transform_gates` and carried on the extraction itself), the extraction is exactly the
 // raw byte-range gather; otherwise the compaction additionally carries each node's category and
@@ -1923,12 +1921,12 @@ std::unique_ptr<cudf::column> compute_list_offsets(
   cuda::stream_ref stream,
   cuda::mr::device_resource_ref mr)
 {
-  // Count the number of children nodes for the json object nodes.
-  // These object nodes are given as one row of the input json strings column.
+  // Count the number of children nodes for the JSON object nodes.
+  // These object nodes are given as one row of the input JSON strings column.
   auto node_child_counts = rmm::device_uvector<NodeIndexT>(parent_node_ids.size(), stream);
 
-  // For the nodes having parent_id < 0 (they are json object given by one input row), set their
-  // child counts to zero. Otherwise, set child counts to a negative sentinel number.
+  // For nodes with parent_id < 0 (they are JSON objects given by one input row), set their child
+  // counts to zero. Otherwise, set the child counts to a negative sentinel number.
   thrust::transform(
     rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
     parent_node_ids.begin(),
@@ -1943,7 +1941,7 @@ std::unique_ptr<cudf::column> compute_list_offsets(
       return is_key_node(key_or_value[node_id]);
     });
 
-  // Count the number of keys for each json object using `atomicAdd`.
+  // Count the number of keys for each JSON object using `atomicAdd`.
   auto const transform_it = thrust::counting_iterator<int>(0);
   thrust::for_each(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
                    transform_it,
@@ -1994,7 +1992,7 @@ struct is_invalid_struct_begin {
     if (node_token != token_t::StructBegin) { return false; }
 
     // The next token in the token stream after node_token.
-    // Since the token stream has been post process, there should always be the more token.
+    // Since the token stream has been post-processed, there should always be one more token.
     auto const next_token = tokens[node_token_id + 1];
     if (next_token != token_t::StructEnd) { return false; }
 
@@ -2002,7 +2000,7 @@ struct is_invalid_struct_begin {
   }
 };
 
-// A line begin with a StructBegin token which does not have parent.
+// A line begins with a `StructBegin` token that has no parent.
 struct is_line_begin {
   cudf::device_span<PdaTokenT const> tokens;
   cudf::device_span<NodeIndexT const> node_token_ids;
@@ -2047,7 +2045,7 @@ std::pair<cuda::device_buffer<cudf::bitmask_type>, cudf::size_type> create_null_
 {
   auto const num_nodes = node_token_ids.size();
 
-  // To store indices of the StructBegin nodes that are detected as of invalid JSON objects.
+  // Store the indices of the StructBegin nodes detected as invalid JSON objects.
   rmm::device_uvector<NodeIndexT> invalid_indices(num_nodes, stream);
 
   auto const node_id_it = thrust::counting_iterator<NodeIndexT>(0);
@@ -2065,8 +2063,8 @@ std::pair<cuda::device_buffer<cudf::bitmask_type>, cudf::size_type> create_null_
                 stream);
   }
 
-  // In addition to `should_be_nullified` which identified the null and empty rows,
-  // we also need to identify the rows containing invalid JSON objects.
+  // In addition to `should_be_nullified`, which identifies the null and empty rows, the rows
+  // containing invalid JSON objects must also be identified.
   if (num_invalid > 0) {
     // The per-row line-begin StructBegin indices. A caller that already computed this identical
     // list (same predicate, same node range) passes it in to skip the redundant device scan;
@@ -2075,7 +2073,7 @@ std::pair<cuda::device_buffer<cudf::bitmask_type>, cudf::size_type> create_null_
     NodeIndexT const* line_begin_indices = precomputed_line_begin.data();
     if (precomputed_line_begin.empty()) {
       // Build a list of StructBegin tokens that start a line.
-      // We must have such list having size equal to the number of original input JSON strings.
+      // The list must have one entry per original input JSON string.
       computed_line_begin.resize(num_nodes, stream);
       auto const line_begin_copy_end =
         copy_if(node_id_it,
@@ -2205,7 +2203,7 @@ std::unique_ptr<cudf::column> from_json_to_raw_map(cudf::strings_column_view con
   SRJ_FUNC_RANGE();
   if (input.is_empty()) { return make_empty_map(stream, mr); }
 
-  // Concatenate, optionally normalize, tokenize, and classify the input json strings. The returned
+  // Concatenate, optionally normalize, tokenize, and classify the input JSON strings. The returned
   // struct owns the concatenated buffer that `preprocessed_input` points into, so it must stay
   // alive for the rest of this function. When testing/debugging, the output can be validated using
   // https://jsonformatter.curiousconcept.com.
@@ -2219,7 +2217,7 @@ std::unique_ptr<cudf::column> from_json_to_raw_map(cudf::strings_column_view con
   auto const& is_key_or_value_node = tok.is_key_or_value_node;
 
   // Compute the byte range and rendering category for each node. The ranges identify positions to
-  // extract nodes from the unified json string; the categories drive the Spark-render dispatch.
+  // extract nodes from the unified JSON string; the categories drive the Spark-render dispatch.
   auto const classified       = compute_node_ranges_and_categories(preprocessed_input,
                                                              tokens,
                                                              token_positions,
