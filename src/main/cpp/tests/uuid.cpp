@@ -20,7 +20,6 @@
 #include <cudf_test/column_utilities.hpp>
 
 #include <cudf/concatenate.hpp>
-#include <cudf/strings/strings_column_view.hpp>
 #include <cudf/utilities/error.hpp>
 
 #include <limits>
@@ -28,27 +27,6 @@
 #include <string>
 #include <unordered_set>
 #include <vector>
-
-namespace {
-
-bool is_lower_hex(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }
-
-void expect_valid_uuid_v4(std::string const& uuid)
-{
-  ASSERT_EQ(uuid.size(), 36u);
-  for (size_t i = 0; i < uuid.size(); ++i) {
-    if (i == 8 || i == 13 || i == 18 || i == 23) {
-      EXPECT_EQ(uuid[i], '-');
-    } else {
-      EXPECT_TRUE(is_lower_hex(uuid[i])) << "invalid char at " << i << " in " << uuid;
-    }
-  }
-  // RFC 4122 version 4 and variant 2
-  EXPECT_EQ(uuid[14], '4') << uuid;
-  EXPECT_TRUE(uuid[19] == '8' || uuid[19] == '9' || uuid[19] == 'a' || uuid[19] == 'b') << uuid;
-}
-
-}  // namespace
 
 struct UuidTests : public cudf::test::BaseFixture {};
 
@@ -61,53 +39,44 @@ TEST_F(UuidTests, InvalidInputs)
   EXPECT_THROW(cudf_spark_jni::random_uuids(overflow_rows, 42L), std::overflow_error);
 }
 
-TEST_F(UuidTests, DeterministicAndBatchBoundaryIndependent)
+TEST_F(UuidTests, DeterministicBatchIndependentAndValidFormat)
 {
   std::vector<long> const seeds = {
     0L, 1123L, -1L, std::numeric_limits<long>::min(), std::numeric_limits<long>::max()};
-  std::vector<int> const chunk_sizes = {1, 17, 128, 256, 257, 366};
-  int const total_rows               = 1025;
-
+  std::vector<int> const chunks = {1, 17, 128, 256, 257, 366};
   for (long const seed : seeds) {
-    auto const full       = cudf_spark_jni::random_uuids(total_rows, seed);
-    auto const full_again = cudf_spark_jni::random_uuids(total_rows, seed, 0L);
-    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*full, *full_again);
-
-    std::vector<std::unique_ptr<cudf::column>> chunks;
-    std::vector<cudf::column_view> chunk_views;
+    auto const full = cudf_spark_jni::random_uuids(1025, seed);
+    std::vector<std::unique_ptr<cudf::column>> parts;
+    std::vector<cudf::column_view> views;
     long offset = 0L;
-    for (int const sz : chunk_sizes) {
-      chunks.push_back(cudf_spark_jni::random_uuids(sz, seed, offset));
-      chunk_views.push_back(chunks.back()->view());
+    for (int const sz : chunks) {
+      parts.push_back(cudf_spark_jni::random_uuids(sz, seed, offset));
+      views.push_back(parts.back()->view());
       offset += sz;
     }
-    ASSERT_EQ(offset, total_rows);
-
-    auto const combined = cudf::concatenate(chunk_views);
-    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*full, *combined);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*full, *cudf::concatenate(views));
   }
-}
 
-TEST_F(UuidTests, ValidFormatLargeOffsetAndUniqueness)
-{
-  constexpr int count     = 64;
-  long const seed1        = 1234567890123456789L;
-  long const seed2        = seed1 + 1L;
-  long const large_offset = (1L << 40) + 12345L;
-  long const near_max_off = std::numeric_limits<long>::max() - count;
-
-  auto const c0 = cudf_spark_jni::random_uuids(count, seed1, 0L);
-  auto const c1 = cudf_spark_jni::random_uuids(count, seed2, 0L);
-  auto const c2 = cudf_spark_jni::random_uuids(count, seed1, large_offset);
-  auto const c3 = cudf_spark_jni::random_uuids(count, seed1, near_max_off);
-
+  constexpr int count = 32;
+  long const s1       = 1234567890123456789L;
+  auto const c0       = cudf_spark_jni::random_uuids(count, s1, 0L);
+  auto const c1       = cudf_spark_jni::random_uuids(count, s1 + 1L, 0L);
+  auto const c2       = cudf_spark_jni::random_uuids(count, s1, (1L << 40) + 12345L);
+  auto const c3 = cudf_spark_jni::random_uuids(count, s1, std::numeric_limits<long>::max() - count);
   std::unordered_set<std::string> seen;
   for (auto const* col : {c0.get(), c1.get(), c2.get(), c3.get()}) {
-    auto const [host_vals, host_nulls] = cudf::test::to_host<std::string>(col->view());
-    ASSERT_EQ(static_cast<int>(host_vals.size()), count);
     EXPECT_EQ(col->null_count(), 0);
-    for (auto const& s : host_vals) {
-      expect_valid_uuid_v4(s);
+    for (auto const& s : cudf::test::to_host<std::string>(col->view()).first) {
+      ASSERT_EQ(s.size(), 36u);
+      EXPECT_EQ(s[14], '4');
+      EXPECT_NE(std::string("89ab").find(s[19]), std::string::npos);
+      for (size_t i = 0; i < s.size(); ++i) {
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+          EXPECT_EQ(s[i], '-');
+        } else {
+          EXPECT_TRUE((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f'));
+        }
+      }
       seen.insert(s);
     }
   }

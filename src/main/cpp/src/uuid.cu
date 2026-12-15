@@ -116,14 +116,15 @@ __launch_bounds__(block_size) CUDF_KERNEL
   convert_uuid_to_chars(most_sig_bits, least_sig_bits, uuid_ptr);
 }
 
-std::unique_ptr<cudf::column> generate_uuids(cudf::size_type row_count,
-                                             long seed,
-                                             long row_offset,
-                                             cuda::stream_ref stream,
-                                             rmm::device_async_resource_ref mr)
+}  // namespace
+
+std::unique_ptr<cudf::column> random_uuids(int row_count,
+                                           long seed,
+                                           long row_offset,
+                                           cuda::stream_ref stream,
+                                           rmm::device_async_resource_ref mr)
 {
-  // Check if row_count is positive, row_offset is non-negative, and row_count does not exceed
-  // the maximum limit for a column.
+  SRJ_FUNC_RANGE();
   CUDF_EXPECTS(row_count > 0, "Row count must be positive.");
   CUDF_EXPECTS(row_offset >= 0, "Row offset must be non-negative.");
   CUDF_EXPECTS(row_count <= std::numeric_limits<cudf::size_type>::max() / CHAR_COUNT_PER_UUID,
@@ -154,18 +155,6 @@ std::unique_ptr<cudf::column> generate_uuids(cudf::size_type row_count,
     0,                                                        // null count
     cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED)  // all UUIDs are non-null
   );
-}
-
-}  // namespace
-
-std::unique_ptr<cudf::column> random_uuids(int row_count,
-                                           long seed,
-                                           long row_offset,
-                                           cuda::stream_ref stream,
-                                           rmm::device_async_resource_ref mr)
-{
-  SRJ_FUNC_RANGE();
-  return generate_uuids(row_count, seed, row_offset, stream, mr);
 }
 
 }  // namespace cudf_spark_jni

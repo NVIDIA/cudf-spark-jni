@@ -24,19 +24,13 @@
 namespace cudf_spark_jni {
 
 /**
- * @brief Generate a column of UUIDs (String type) with `row_count` rows.
- * Spark uses `Truly Random or Pseudo-Random` UUID type which is described in
- * the section 4.4 of [RFC4122](https://datatracker.ietf.org/doc/html/rfc4122),
- * The variant in UUID is 2 and the version in UUID is 4. This implementation
- * generates UUIDs in the same format, but does not generate the same UUIDs as
- * Spark. This function uses a stateless counter-based PRNG keyed by `(seed, row_offset + i)`,
- * so it is deterministic and independent of batch boundaries for the same seed and row offsets.
+ * @brief Generate a column of RFC 4122 v4 UUID strings with `row_count` rows.
+ * Uses a stateless counter-based PRNG keyed by `(seed, row_offset + i)`, so output is
+ * deterministic and independent of batch boundaries (does not match Spark CPU values).
  *
- * E.g.: "123e4567-e89b-12d3-a456-426614174000"
- *
- * @param row_count Number of UUIDs to generate
+ * @param row_count Number of UUIDs to generate (must be positive)
  * @param seed Seed for random number generation
- * @param row_offset Starting row offset within the sequence (must be non-negative)
+ * @param row_offset Non-negative starting row offset within the sequence
  * @param stream CUDA stream used for device memory operations and kernel launches
  * @param mr Device memory resource used to allocate the returned column's device memory
  * @return Column containing UUIDs
@@ -44,20 +38,8 @@ namespace cudf_spark_jni {
 std::unique_ptr<cudf::column> random_uuids(
   int row_count,
   long seed,
-  long row_offset,
+  long row_offset                   = 0L,
   cuda::stream_ref stream           = cudf::get_default_stream(),
   rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
-
-/**
- * @brief Overload of `random_uuids` starting at `row_offset = 0`.
- */
-inline std::unique_ptr<cudf::column> random_uuids(
-  int row_count,
-  long seed,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref())
-{
-  return random_uuids(row_count, seed, 0L, stream, mr);
-}
 
 }  // namespace cudf_spark_jni

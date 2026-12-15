@@ -80,7 +80,7 @@ public class StringUtils {
   }
 
   /**
-   * Generate a column of UUIDs (String type) with `rowCount` rows starting at row offset 0.
+   * Generate a column of UUIDs (String type) with `rowCount` rows.
    * The same `seed` will generate the same sequence of UUIDs.
    * Spark uses `Truly Random or Pseudo-Random` UUID type which is described in
    * the section 4.4 of [RFC4122](https://datatracker.ietf.org/doc/html/rfc4122),
@@ -99,21 +99,12 @@ public class StringUtils {
   }
 
   /**
-   * Generate a column of UUIDs (String type) with `rowCount` rows starting at `rowOffset`.
-   * Each row `i` in `[0, rowCount)` is generated deterministically from `(seed, rowOffset + i)`
-   * using a stateless counter-based PRNG, so splitting a sequence across multiple batches with
-   * advancing `rowOffset` produces the exact same UUIDs as generating a single batch.
-   * Spark uses `Truly Random or Pseudo-Random` UUID type which is described in
-   * the section 4.4 of [RFC4122](https://datatracker.ietf.org/doc/html/rfc4122),
-   * The variant in UUID is 2 and the version in UUID is 4. This implementation
-   * generates UUIDs in the same format, but does not generate the same UUIDs as
-   * Spark.
-   *
-   * E.g.: "123e4567-e89b-12d3-a456-426614174000"
+   * Same as {@link #randomUUIDsWithSeed(int, long)} starting at {@code rowOffset}.
+   * Each row {@code i} is generated deterministically from {@code (seed, rowOffset + i)}.
    *
    * @param rowCount Number of UUIDs to generate (must be positive)
    * @param seed Seed for UUID generation
-   * @param rowOffset Non-negative starting row offset within the deterministic sequence
+   * @param rowOffset Non-negative starting row offset within the sequence
    * @return ColumnVector containing UUIDs
    */
   public static ColumnVector randomUUIDsWithSeed(int rowCount, long seed, long rowOffset) {

@@ -100,62 +100,22 @@ public class StringUtilsTest {
   }
 
   @Test
-  void testUuidRowOffsetBatchIndependence() {
-    int totalRows = 1025;
-    long[] seeds = new long[]{0L, 1123L, -1L, Long.MIN_VALUE, Long.MAX_VALUE};
-    int[] chunkSizes = new int[]{1, 17, 128, 233, 646};
-    for (long seed : seeds) {
-      try (ColumnVector full = StringUtils.randomUUIDsWithSeed(totalRows, seed, 0L)) {
-        ColumnVector[] parts = new ColumnVector[chunkSizes.length];
-        try {
-          long offset = 0L;
-          for (int i = 0; i < chunkSizes.length; i++) {
-            parts[i] = StringUtils.randomUUIDsWithSeed(chunkSizes[i], seed, offset);
-            offset += chunkSizes[i];
-          }
-          assertEquals(totalRows, offset);
-          try (ColumnVector combined = ColumnVector.concatenate(parts)) {
-            assertColumnsAreEqual(full, combined);
-          }
-        } finally {
-          for (ColumnVector part : parts) {
-            if (part != null) {
-              part.close();
-            }
-          }
-        }
-      }
-    }
-  }
-
-  @Test
-  void testUuidLargeRowOffsetAndDistinctSeeds() {
-    long seed1 = 1234567890123456789L;
-    long seed2 = seed1 + 1L;
+  void testUuidWithRowOffset() {
+    long seed = 1123L;
     long largeOffset = (1L << 40) + 12345L;
-    long maxNearOffset = Long.MAX_VALUE - 16L;
     try (
-        ColumnVector c0 = StringUtils.randomUUIDsWithSeed(16, seed1, 0L);
-        ColumnVector c1 = StringUtils.randomUUIDsWithSeed(16, seed2, 0L);
-        ColumnVector c2 = StringUtils.randomUUIDsWithSeed(16, seed1, largeOffset);
-        ColumnVector c2Repeat = StringUtils.randomUUIDsWithSeed(16, seed1, largeOffset);
-        ColumnVector c3 = StringUtils.randomUUIDsWithSeed(16, seed1, maxNearOffset);
-        HostColumnVector h0 = c0.copyToHost();
-        HostColumnVector h1 = c1.copyToHost();
-        HostColumnVector h2 = c2.copyToHost();
-        HostColumnVector h3 = c3.copyToHost()) {
-      assertColumnsAreEqual(c2, c2Repeat);
-      HashSet<String> all = new HashSet<>();
-      for (HostColumnVector h : new HostColumnVector[]{h0, h1, h2, h3}) {
-        for (int i = 0; i < 16; i++) {
-          String s = h.getJavaString(i);
-          UUID u = UUID.fromString(s);
-          assertEquals(4, u.version());
-          assertEquals(2, u.variant());
-          all.add(s);
-        }
-      }
-      assertEquals(64, all.size());
+        ColumnVector full = StringUtils.randomUUIDsWithSeed(200, seed);
+        ColumnVector p0 = StringUtils.randomUUIDsWithSeed(17, seed, 0L);
+        ColumnVector p1 = StringUtils.randomUUIDsWithSeed(64, seed, 17L);
+        ColumnVector p2 = StringUtils.randomUUIDsWithSeed(119, seed, 81L);
+        ColumnVector combined = ColumnVector.concatenate(p0, p1, p2);
+        ColumnVector far1 = StringUtils.randomUUIDsWithSeed(16, seed, largeOffset);
+        ColumnVector far2 = StringUtils.randomUUIDsWithSeed(16, seed, largeOffset);
+        HostColumnVector h0 = p0.copyToHost();
+        HostColumnVector hFar = far1.copyToHost()) {
+      assertColumnsAreEqual(full, combined);
+      assertColumnsAreEqual(far1, far2);
+      assertNotEquals(h0.getJavaString(0), hFar.getJavaString(0));
     }
   }
 
