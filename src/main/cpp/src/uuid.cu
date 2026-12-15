@@ -81,7 +81,7 @@ template <int block_size>
 __launch_bounds__(block_size) CUDF_KERNEL
   void generate_uuids_kernel(cudf::size_type const row_count,
                              uint64_t const seed,
-                             uint64_t const row_offset,
+                             uint64_t const start_index,
                              cudf::size_type* offsets,
                              char* uuid_chars)
 {
@@ -92,13 +92,13 @@ __launch_bounds__(block_size) CUDF_KERNEL
   offsets[idx]   = idx * CHAR_COUNT_PER_UUID;
   if (idx == 0) { offsets[row_count] = row_count * CHAR_COUNT_PER_UUID; }
 
-  // Stateless counter-based Philox4x32-10 keyed by (seed, row_offset + idx) so
-  // each row's UUID depends only on its seed and logical row index, independent of
+  // Stateless counter-based Philox4x32-10 keyed by (seed, start_index + idx) so
+  // each row's UUID depends only on its seed and logical sequence index, independent of
   // batch boundaries or GPU SM count.
   uint2 const key = make_uint2(static_cast<uint32_t>(seed), static_cast<uint32_t>(seed >> 32));
-  uint64_t const row_id = row_offset + static_cast<uint64_t>(idx);
+  uint64_t const seq_idx = start_index + static_cast<uint64_t>(idx);
   uint4 const ctr =
-    make_uint4(static_cast<uint32_t>(row_id), static_cast<uint32_t>(row_id >> 32), 0u, 0u);
+    make_uint4(static_cast<uint32_t>(seq_idx), static_cast<uint32_t>(seq_idx >> 32), 0u, 0u);
   uint4 const rand_vals = curand_Philox4x32_10(ctr, key);
 
   uint64_t const most =
@@ -121,18 +121,18 @@ __launch_bounds__(block_size) CUDF_KERNEL
 
 std::unique_ptr<cudf::column> random_uuids(int row_count,
                                            long seed,
-                                           long row_offset,
+                                           long start_index,
                                            cuda::stream_ref stream,
                                            rmm::device_async_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   CUDF_EXPECTS(row_count > 0, "Row count must be positive.");
-  CUDF_EXPECTS(row_offset >= 0, "Row offset must be non-negative.");
+  CUDF_EXPECTS(start_index >= 0, "Start index must be non-negative.");
   CUDF_EXPECTS(row_count <= std::numeric_limits<cudf::size_type>::max() / CHAR_COUNT_PER_UUID,
                "Row count exceeds the maximum limit for UUID generation.",
                std::overflow_error);
-  CUDF_EXPECTS(row_offset <= std::numeric_limits<long>::max() - static_cast<long>(row_count - 1),
-               "Row offset + row count exceeds the maximum signed 64-bit offset.");
+  CUDF_EXPECTS(start_index <= std::numeric_limits<long>::max() - static_cast<long>(row_count - 1),
+               "Start index + row count exceeds the maximum signed 64-bit index.");
 
   constexpr int block_size = 256;
   cuda::device_buffer<cudf::size_type> offsets(stream, mr, row_count + 1, cuda::no_init);
@@ -145,7 +145,7 @@ std::unique_ptr<cudf::column> random_uuids(int row_count,
   generate_uuids_kernel<block_size>
     <<<num_blocks, block_size, 0, stream.get()>>>(row_count,
                                                   static_cast<uint64_t>(seed),
-                                                  static_cast<uint64_t>(row_offset),
+                                                  static_cast<uint64_t>(start_index),
                                                   offsets.data(),
                                                   chars.data());
   CUDF_CHECK_CUDA(stream.get());

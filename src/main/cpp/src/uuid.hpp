@@ -25,12 +25,12 @@ namespace cudf_spark_jni {
 
 /**
  * @brief Generate a column of RFC 4122 v4 UUID strings with `row_count` rows.
- * Uses a stateless counter-based PRNG keyed by `(seed, row_offset + i)`, so output is
+ * Uses a stateless counter-based PRNG keyed by `(seed, start_index + i)`, so output is
  * deterministic and independent of batch boundaries (does not match Spark CPU values).
  *
  * @param row_count Number of UUIDs to generate (must be positive)
  * @param seed Seed for random number generation
- * @param row_offset Non-negative starting row offset within the sequence
+ * @param start_index Non-negative starting index in the deterministic UUID sequence
  * @param stream CUDA stream used for device memory operations and kernel launches
  * @param mr Device memory resource used to allocate the returned column's device memory
  * @return Column containing UUIDs
@@ -38,7 +38,7 @@ namespace cudf_spark_jni {
 std::unique_ptr<cudf::column> random_uuids(
   int row_count,
   long seed,
-  long row_offset                   = 0L,
+  long start_index                  = 0L,
   cuda::stream_ref stream           = cudf::get_default_stream(),
   rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
 

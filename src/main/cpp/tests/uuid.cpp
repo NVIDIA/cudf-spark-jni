@@ -61,20 +61,20 @@ TEST_F(UuidTests, DeterministicBatchIndependentAndValidFormat)
     auto const full = cudf_spark_jni::random_uuids(1025, seed);
     std::vector<std::unique_ptr<cudf::column>> parts;
     std::vector<cudf::column_view> views;
-    long offset = 0L;
+    long start_index = 0L;
     for (int const sz : chunks) {
-      parts.push_back(cudf_spark_jni::random_uuids(sz, seed, offset));
+      parts.push_back(cudf_spark_jni::random_uuids(sz, seed, start_index));
       views.push_back(parts.back()->view());
-      offset += sz;
+      start_index += sz;
     }
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(*full, *cudf::concatenate(views));
   }
 
-  // Batch independence across a 32-bit carry boundary in row_offset + idx.
-  long const cross_32bit_offset = (1L << 32) - 4L;
-  auto const cross_full         = cudf_spark_jni::random_uuids(8, 1123L, cross_32bit_offset);
-  auto const cross_p0           = cudf_spark_jni::random_uuids(4, 1123L, cross_32bit_offset);
-  auto const cross_p1           = cudf_spark_jni::random_uuids(4, 1123L, 1L << 32);
+  // Batch independence across a 32-bit carry boundary in start_index + idx.
+  long const cross_32bit_start = (1L << 32) - 4L;
+  auto const cross_full        = cudf_spark_jni::random_uuids(8, 1123L, cross_32bit_start);
+  auto const cross_p0          = cudf_spark_jni::random_uuids(4, 1123L, cross_32bit_start);
+  auto const cross_p1          = cudf_spark_jni::random_uuids(4, 1123L, 1L << 32);
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(
     *cross_full,
     *cudf::concatenate(std::vector<cudf::column_view>{cross_p0->view(), cross_p1->view()}));
@@ -110,10 +110,10 @@ TEST_F(UuidTests, DeterministicBatchIndependentAndValidFormat)
 
 TEST_F(UuidTests, CustomStreamAndMemoryResource)
 {
-  constexpr int count = 300;
-  long const seed     = 1123L;
-  long const offset   = 1L << 32;
-  auto const expected = cudf_spark_jni::random_uuids(count, seed, offset);
+  constexpr int count    = 300;
+  long const seed        = 1123L;
+  long const start_index = 1L << 32;
+  auto const expected    = cudf_spark_jni::random_uuids(count, seed, start_index);
 
   rmm::cuda_stream stream{rmm::cuda_stream::flags::non_blocking};
   auto const min_bytes = static_cast<std::size_t>(count + 1) * sizeof(cudf::size_type) +
@@ -128,7 +128,7 @@ TEST_F(UuidTests, CustomStreamAndMemoryResource)
   std::unique_ptr<cudf::column> actual;
   {
     cudf::test::scoped_current_device_resource current_scope{zero_mr};
-    actual = cudf_spark_jni::random_uuids(count, seed, offset, stream, output_mr);
+    actual = cudf_spark_jni::random_uuids(count, seed, start_index, stream, output_mr);
   }
   stream.synchronize();
   EXPECT_GE(output_mr.get_allocated_bytes(), min_bytes);
