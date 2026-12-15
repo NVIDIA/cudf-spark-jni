@@ -36,6 +36,7 @@
 #include <new>
 #include <span>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -48,12 +49,12 @@ constexpr char const* IO_EXCEPTION_CLASS = "java/io/IOException";
  * not fit in sun_path. An empty path would name a socket in the abstract namespace instead of a
  * file.
  */
-bool to_sockaddr(std::string const& path, sockaddr_un& addr)
+bool to_sockaddr(std::string_view path, sockaddr_un& addr)
 {
   addr            = sockaddr_un{};
   addr.sun_family = AF_UNIX;
   if (path.empty() || path.size() >= sizeof(addr.sun_path) ||
-      path.find('\0') != std::string::npos) {
+      std::ranges::find(path, '\0') != path.end()) {
     return false;
   }
   std::memcpy(addr.sun_path, path.data(), path.size());
@@ -347,12 +348,12 @@ int receive_one_fd(JNIEnv* env,
                    ssize_t& len)
 {
   iovec iov{payload.data(), payload.size()};
-  alignas(cmsghdr) char ctrl[CMSG_SPACE(sizeof(int))];
+  alignas(cmsghdr) std::array<char, CMSG_SPACE(sizeof(int))> ctrl{};
   msghdr msg{};
   msg.msg_iov        = &iov;
   msg.msg_iovlen     = 1;
-  msg.msg_control    = ctrl;
-  msg.msg_controllen = sizeof(ctrl);
+  msg.msg_control    = ctrl.data();
+  msg.msg_controllen = ctrl.size();
   // conn is non-blocking: a wait that reports it readable is followed by a recvmsg that cannot
   // block, and the wait repeats if that recvmsg finds nothing.
   do {
