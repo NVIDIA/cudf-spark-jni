@@ -51,15 +51,35 @@ jobs:
         uses: NVIDIA/spark-rapids-common/checkout@main
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 2
           persist-credentials: false
-      - name: Select checks from the full PR diff
-        id: select
-        uses: NVIDIA/spark-rapids-common/workflow-suite-selector@main
+      - name: Checkout shared CI helpers
+        uses: NVIDIA/spark-rapids-common/checkout@main
         with:
-          catalog-path: .github/cpu-ci-suites.json
-          base-branch: ${{ github.base_ref }}
-          selector-job: select
-          allow-closed-pr: 'true'
+          repository: NVIDIA/spark-rapids-common
+          ref: main
+          path: .ci-common
+          persist-credentials: false
+      - name: Select checks from verified PR merge
+        id: select
+        env:
+          BASE_BRANCH: ${{ github.base_ref }}
+        uses: actions/github-script@v9
+        with:
+          retries: 2
+          retry-exempt-status-codes: 400,401,403,404,410,422,429,451
+          script: |
+            const {selectSuites} = require('./.ci-common/workflow-suite-selector/index.js');
+            const {selectPullRequestSuites} = require('./.github/scripts/gpu-ci/merge.js');
+            await selectPullRequestSuites({
+              github, context, core,
+              baseBranch: process.env.BASE_BRANCH,
+              catalogPath: '.github/cpu-ci-suites.json',
+              selectorJob: 'select',
+              selectSuites,
+              allowClosedPr: 'true',
+              runAttempt: process.env.GITHUB_RUN_ATTEMPT,
+            });
       - name: Read project version
         if: contains(fromJSON(steps.select.outputs.suites), 'jni-images')
         id: version
@@ -77,14 +97,6 @@ jobs:
         with:
           config: ci/toolchains.json
           version-key: ${{ fromJSON(steps.version.outputs.metadata).toolchain-key }}
-      - name: Checkout shared image metadata helper
-        if: contains(fromJSON(steps.select.outputs.suites), 'jni-images')
-        uses: NVIDIA/spark-rapids-common/checkout@main
-        with:
-          repository: NVIDIA/spark-rapids-common
-          ref: main
-          path: .ci-common
-          persist-credentials: false
       - name: Read the checked-out project's image catalog
         if: contains(fromJSON(steps.select.outputs.suites), 'jni-images')
         id: catalog

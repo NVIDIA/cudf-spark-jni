@@ -25,6 +25,7 @@
       "comment": "Validate Sonar selection with mocked GitHub responses; no scan or internal runner is needed.",
       "paths": [
         ".github/scripts/sonar-check/",
+        ".github/scripts/gpu-ci/merge.js",
         ".github/sonar-paths.json",
         ".github/workflows/sonar-check.yml"
       ],

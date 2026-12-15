@@ -29,60 +29,72 @@ jobs:
     name: Select GPU test suites
     if: >-
       github.repository == 'NVIDIA/cudf-spark-jni' &&
-      github.event_name == 'push' && startsWith(github.ref, 'refs/heads/pull-request/')
+      github.event_name == 'push' && !github.event.deleted &&
+      startsWith(github.ref, 'refs/heads/pull-request/')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       suites: ${{ steps.select.outputs.suites || '[]' }}
       required-jobs: ${{ steps.select.outputs.required-jobs || '["select"]' }}
-      base-branch: ${{ steps.target.outputs.base-branch }}
+      base-branch: ${{ steps.merge.outputs.base-branch }}
       merge-sha: ${{ steps.merge.outputs.merge-sha }}
       base-sha: ${{ steps.merge.outputs.base-sha }}
     steps:
-      - name: Resolve approved PR target
-        id: target
-        uses: actions/github-script@v9
-        with:
-          script: |
-            const match = /^refs\/heads\/pull-request\/([1-9][0-9]*)$/.exec(context.ref);
-            if (!match) throw new Error('Expected an approved copied PR');
-            const {data: pr} = await github.rest.pulls.get({
-              ...context.repo, pull_number: Number(match[1]),
-            });
-            if (pr.state !== 'open' || pr.head?.sha !== context.sha) {
-              throw new Error('Copied branch no longer matches the open PR head');
-            }
-            const base = pr.base?.ref;
-            const skip = /\[skip ci\]/.test(pr.title || '');
-            if (base !== 'main' && !/^release\/[0-9]{2}\.[0-9]{2}$/.test(base || '')) {
-              throw new Error(`Unsupported JNI target branch: ${base}`);
-            }
-            core.setOutput('base-branch', base);
-            core.setOutput('skip-ci', skip);
-            if (skip) core.notice('GPU tests skipped: PR title contains [skip ci]');
-      - uses: NVIDIA/spark-rapids-common/checkout@main
-        if: steps.target.outputs.skip-ci != 'true'
+      - name: Checkout approved merge helper
+        uses: NVIDIA/spark-rapids-common/checkout@main
         with:
           ref: ${{ github.sha }}
+          path: .ci-bootstrap
+          sparse-checkout: .github/scripts/gpu-ci
           persist-credentials: false
-      - name: Select suites from the full PR diff
-        if: steps.target.outputs.skip-ci != 'true'
-        id: select
-        uses: NVIDIA/spark-rapids-common/workflow-suite-selector@main
-        with:
-          catalog-path: .github/gpu-ci-suites.json
-          base-branch: ${{ steps.target.outputs.base-branch }}
-          selector-job: select
       - name: Resolve approved PR merge
-        if: steps.target.outputs.skip-ci != 'true' && contains(fromJSON(steps.select.outputs.suites || '[]'), 'jni')
         id: merge
-        env:
-          BASE_BRANCH: ${{ steps.target.outputs.base-branch }}
         uses: actions/github-script@v9
         with:
+          retries: 2
+          retry-exempt-status-codes: 400,401,403,404,410,422,429,451
           script: |
-            const {resolveMerge} = require('./.github/scripts/gpu-ci/merge.js');
-            await resolveMerge({github, context, core, baseBranch: process.env.BASE_BRANCH});
+            const {resolveMerge} = require('./.ci-bootstrap/.github/scripts/gpu-ci/merge.js');
+            await resolveMerge({github, context, core, honorSkipCi: true});
+      - name: Checkout approved PR merge
+        if: steps.merge.outputs.skip-ci != 'true'
+        uses: NVIDIA/spark-rapids-common/checkout@main
+        with:
+          ref: ${{ steps.merge.outputs.merge-sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Checkout shared suite selector
+        if: steps.merge.outputs.skip-ci != 'true'
+        uses: NVIDIA/spark-rapids-common/checkout@main
+        with:
+          repository: NVIDIA/spark-rapids-common
+          ref: main
+          path: .ci-common
+          sparse-checkout: workflow-suite-selector
+          persist-credentials: false
+      - name: Select suites from verified PR merge
+        if: steps.merge.outputs.skip-ci != 'true'
+        id: select
+        env:
+          BASE_BRANCH: ${{ steps.merge.outputs.base-branch }}
+          BASE_SHA: ${{ steps.merge.outputs.base-sha }}
+          MERGE_SHA: ${{ steps.merge.outputs.merge-sha }}
+        uses: actions/github-script@v9
+        with:
+          retries: 2
+          retry-exempt-status-codes: 400,401,403,404,410,422,429,451
+          script: |
+            const {selectSuites} = require('./.ci-common/workflow-suite-selector/index.js');
+            const {selectMergeSuites} = require('./.github/scripts/gpu-ci/merge.js');
+            await selectMergeSuites({
+              github, context, core,
+              baseBranch: process.env.BASE_BRANCH,
+              baseSha: process.env.BASE_SHA,
+              mergeSha: process.env.MERGE_SHA,
+              catalogPath: '.github/gpu-ci-suites.json',
+              selectorJob: 'select',
+              selectSuites,
+            });
   gpu-test:
     name: JNI ${{ matrix.classifier }} ${{ matrix.architecture }} tests
     needs: select

@@ -158,8 +158,8 @@ jobs:
           SOURCE_SHA: ${{ inputs.source-sha }}
         run: |
           set -euo pipefail
-          [[ "$(git rev-parse HEAD)" == "$MERGE_SHA" ]]
-          [[ "$(git show -s --format=%P HEAD)" == "$BASE_SHA $SOURCE_SHA" ]]
+          [[ "$(git --no-replace-objects rev-parse --verify 'HEAD^{commit}')" == "$MERGE_SHA" ]]
+          [[ "$(git --no-replace-objects show -s --format=%P HEAD)" == "$BASE_SHA $SOURCE_SHA" ]]
       - name: Checkout shared image metadata helper
         uses: NVIDIA/spark-rapids-common/checkout@main
         with:

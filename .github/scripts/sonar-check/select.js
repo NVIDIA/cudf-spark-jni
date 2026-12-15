@@ -1,16 +1,22 @@
 // Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+'use strict';
+
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
+const {
+  changedFilesFromMerge,
+  hasSkipCiTitle,
+  normalizeSha,
+  verifyMergeCheckout,
+  verifyMergeLineage,
+} = require('../gpu-ci/merge.js');
 
 const repository = 'NVIDIA/cudf-spark-jni';
 const supportedBases = new Set(['main', 'release/26.12']);
 const shaPattern = /^[0-9a-fA-F]{40}$/;
-const fileStatuses = new Set([
-  'added', 'removed', 'modified', 'renamed', 'copied', 'changed', 'unchanged',
-]);
 const approvedRoot = path.resolve(__dirname, '../../..');
 
 function requireValue(condition, message) {
@@ -58,8 +64,8 @@ function validatePR(pr, expected) {
   );
 }
 
-function pathMatcher() {
-  const filename = path.join(approvedRoot, '.github/sonar-paths.json');
+function pathMatcher(rootDir = approvedRoot) {
+  const filename = path.join(rootDir, '.github/sonar-paths.json');
   const catalog = JSON.parse(fs.readFileSync(filename, 'utf8'));
   const values = name => Object.hasOwn(catalog ?? {}, name) ? catalog[name] : [];
   const extensions = values('extensions');
@@ -104,48 +110,6 @@ function pathMatcher() {
   };
 }
 
-async function changedFiles(github, request, pr) {
-  requireValue(
-    Number.isSafeInteger(pr.changed_files) && pr.changed_files >= 0 && pr.changed_files <= 3000,
-    'The complete PR diff is unavailable: changed_files must be an integer from 0 to 3000.',
-  );
-  const files = [];
-  const seen = new Set();
-  for (let page = 1; page <= 30; page++) {
-    const { data } = await github.rest.pulls.listFiles({
-      owner: 'NVIDIA', repo: 'cudf-spark-jni', pull_number: pr.number,
-      per_page: 100, page, request: request(),
-    });
-    requireValue(Array.isArray(data) && data.length <= 100, 'GitHub returned an invalid PR file-list page.');
-    for (const file of data) {
-      requireValue(
-        file && validPath(file.filename) && fileStatuses.has(file.status) &&
-          (!Object.hasOwn(file, 'previous_filename') || validPath(file.previous_filename)) &&
-          (file.status !== 'renamed' || validPath(file.previous_filename)),
-        'GitHub returned an invalid filename, status, or previous path in the PR diff.',
-      );
-      requireValue(
-        !seen.has(file.filename),
-        'The PR file list contains duplicates; complete selection cannot be verified.',
-      );
-      seen.add(file.filename);
-      files.push(file);
-    }
-    requireValue(
-      files.length <= pr.changed_files,
-      'The PR file list exceeds changed_files; the diff changed during selection.',
-    );
-    if (files.length === pr.changed_files) {
-      return files;
-    }
-    requireValue(
-      data.length === 100,
-      'The PR file list is truncated; refusing to skip an incomplete diff.',
-    );
-  }
-  throw new Error('The complete PR diff was not available within GitHub\'s 3000-file limit.');
-}
-
 module.exports = async function select({ github, context, core, initial = false, env = process.env }) {
   // The copied-branch approval covers the whole revision, including its workflow
   // and helpers. These checks validate freshness; they do not grant approval.
@@ -161,6 +125,7 @@ module.exports = async function select({ github, context, core, initial = false,
       context.payload.after.toLowerCase() === context.sha.toLowerCase(),
     'Sonar requires a non-deleted push of an exact commit to NVIDIA/cudf-spark-jni pull-request/<number>.',
   );
+  const headSha = context.sha.toLowerCase();
   const deadline = Date.now() + 120000;
   const request = () => {
     const remaining = deadline - Date.now();
@@ -181,46 +146,74 @@ module.exports = async function select({ github, context, core, initial = false,
   );
   const expected = {
     number, base: { ref: baseRef },
-    head: { sha: context.sha, ref: pr?.head?.ref, repo: { full_name: pr?.head?.repo?.full_name } },
+    head: { sha: headSha, ref: pr?.head?.ref, repo: { full_name: pr?.head?.repo?.full_name } },
   };
   validatePR(pr, expected);
-  const titleSkip = /\[skip ci\]/.test(pr.title);
+  const titleSkip = hasSkipCiTitle(pr.title);
   if (!initial) {
     requireValue(
       typeof env.APPROVED_SHA === 'string' &&
-        env.APPROVED_SHA.toLowerCase() === context.sha.toLowerCase() && env.PR_NUMBER === String(number),
+        env.APPROVED_SHA.toLowerCase() === headSha && env.PR_NUMBER === String(number),
       'The queued scan does not match the selected PR revision and target.',
     );
-    requireValue(!titleSkip, 'The PR now requests CI to be skipped; the queued scan will not run.');
+    await verifyMergeLineage({
+      github,
+      repo: context.repo,
+      baseBranch: baseRef,
+      baseSha: env.BASE_SHA,
+      mergeSha: env.MERGE_SHA,
+      headSha,
+      prBaseSha: pr.base.sha,
+      request,
+    });
     return;
   }
   let runScan = false;
   let reason = 'title-skip';
+  let mergeSha = '';
+  let baseSha = '';
+  let trustedSha = '';
   if (!titleSkip) {
-    const matches = pathMatcher();
-    const files = await changedFiles(github, request, pr);
+    mergeSha = normalizeSha(env.MERGE_SHA) || '';
+    baseSha = normalizeSha(env.BASE_SHA) || '';
+    requireValue(
+      Boolean(mergeSha && baseSha),
+      'Sonar selection requires verified MERGE_SHA and BASE_SHA for the PR merge commit.',
+    );
+    const mergeDir = env.MERGE_DIR ? path.resolve(env.MERGE_DIR) : approvedRoot;
+    verifyMergeCheckout({ cwd: mergeDir, mergeSha, baseSha, headSha });
+    const matches = pathMatcher(mergeDir);
+    const files = changedFilesFromMerge({ cwd: mergeDir, baseSha, mergeSha });
+    for (const file of files) {
+      requireValue(validPath(file.filename), 'Git returned an invalid filename in the PR merge diff.');
+    }
     const current = await getPR();
     validatePR(current, expected);
-    requireValue(
-      current.base.sha === pr.base.sha &&
-        current.changed_files === pr.changed_files &&
-        current.title === pr.title,
-      'The PR diff or title changed during selection; use the workflow for the current revision.',
-    );
-    runScan = files.some(file => matches(file.filename) || matches(file.previous_filename));
+    runScan = files.some(file => matches(file.filename));
     reason = runScan ? 'code-changes' : 'no-code-changes';
+    trustedSha = mergeSha;
+  } else {
+    const approvedSha = execFileSync(
+      'git', ['--no-replace-objects', '-C', approvedRoot, 'rev-parse', '--verify', 'HEAD^{commit}'],
+      { encoding: 'utf8', timeout: 10000, maxBuffer: 1024 },
+    ).trim();
+    requireValue(
+      shaPattern.test(approvedSha) && approvedSha.toLowerCase() === headSha,
+      `The workflow helper checkout must match approved commit ${context.sha}; observed ${approvedSha}.`,
+    );
+    trustedSha = approvedSha.toLowerCase();
   }
-  const approvedSha = execFileSync('git', ['-C', approvedRoot, 'rev-parse', '--verify', 'HEAD^{commit}'], {
-    encoding: 'utf8', timeout: 10000, maxBuffer: 1024,
-  }).trim();
-  requireValue(
-    shaPattern.test(approvedSha) && approvedSha.toLowerCase() === context.sha.toLowerCase(),
-    `The workflow helper checkout must match approved commit ${context.sha}; observed ${approvedSha}.`,
-  );
   for (const [name, value] of Object.entries({
-    'pr-number': String(pr.number), sha: pr.head.sha.toLowerCase(), branch: pr.head.ref,
-    'base-ref': baseRef, 'run-scan': String(runScan), reason,
-    'title-skip': String(titleSkip), 'trusted-sha': approvedSha.toLowerCase(),
+    'pr-number': String(pr.number),
+    sha: pr.head.sha.toLowerCase(),
+    'merge-sha': mergeSha,
+    'base-sha': baseSha,
+    branch: pr.head.ref,
+    'base-ref': baseRef,
+    'run-scan': String(runScan),
+    reason,
+    'title-skip': String(titleSkip),
+    'trusted-sha': trustedSha,
   })) {
     core.setOutput(name, value);
   }
