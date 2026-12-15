@@ -34,6 +34,7 @@
 #include <cstring>
 #include <format>
 #include <new>
+#include <span>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -333,7 +334,7 @@ int take_first_fd(msghdr& msg, int& n_fds)
 
 /**
  * Waits, as accept_before does, for one message on the non-blocking {@code conn} and receives
- * it: its payload into {@code payload}, of {@code capacity} bytes, and its length into {@code len}.
+ * it: its payload into {@code payload} and its length into {@code len}.
  * Returns the one fd the message carried. Returns -1, with a Java exception pending and no received
  * fd left open, on timeout, if the receive fails, if the peer closed the connection, or if the
  * message does not carry exactly one fd and a payload that fits.
@@ -342,11 +343,10 @@ int receive_one_fd(JNIEnv* env,
                    int conn,
                    int timeout_ms,
                    std::chrono::steady_clock::time_point deadline,
-                   void* payload,
-                   size_t capacity,
+                   std::span<jbyte> payload,
                    ssize_t& len)
 {
-  iovec iov{payload, capacity};
+  iovec iov{payload.data(), payload.size()};
   alignas(cmsghdr) char ctrl[CMSG_SPACE(sizeof(int))];
   msghdr msg{};
   msg.msg_iov        = &iov;
@@ -521,8 +521,7 @@ JNIEXPORT jobject JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_acceptFd(
 
     std::array<jbyte, MAX_PAYLOAD> payload;
     ssize_t n;
-    int const fd =
-      receive_one_fd(env, conn.get(), timeout, deadline, payload.data(), payload.size(), n);
+    int const fd = receive_one_fd(env, conn.get(), timeout, deadline, payload, n);
     if (fd < 0) { return nullptr; }
 
     jbyteArray out_payload = env->NewByteArray(static_cast<jsize>(n));
