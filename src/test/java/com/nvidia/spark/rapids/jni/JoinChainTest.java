@@ -467,6 +467,99 @@ public class JoinChainTest {
   }
 
   @Test
+  void testFusedProbeAdvanceMatchesPerCrossingParity() {
+    // The fused probe+advance crossing must leave the chain byte-identical to the
+    // per-crossing path (separate probe + advance + size): same row space, same axes,
+    // same materialized values. One JNI crossing per link per batch replaces three.
+    try (ColumnVector factKeys = ColumnVector.fromInts(3, 1, 4, 1, 5);
+         ColumnVector dimAKeys = ColumnVector.fromInts(1, 5, 7);
+         ColumnVector dimBKeys = ColumnVector.fromInts(5, 9);
+         Table fact = new Table(factKeys);
+         Table dimA = new Table(dimAKeys);
+         Table dimB = new Table(dimBKeys)) {
+
+      // Per-crossing reference chain: INNER opener, then LEFT_OUTER dim.
+      try (JoinChain reference = JoinChain.createIdentity(5);
+           JoinChain.HashBuild refA = JoinChain.HashBuild.build(dimA, true)) {
+        try (JoinChain.ChainLink link = reference.probe(fact, refA, JoinChain.JOIN_INNER)) {
+          reference.advance(link, JoinChain.JOIN_INNER);
+        }
+        try (JoinChain.HashBuild refB = JoinChain.HashBuild.build(dimB, true)) {
+          try (JoinChain.ChainLink link = reference.probe(fact, refB,
+              JoinChain.JOIN_LEFT_OUTER)) {
+            reference.advance(link, JoinChain.JOIN_LEFT_OUTER);
+          }
+        }
+
+        // Fused chain: identical link sequence through the fused crossing.
+        try (JoinChain fused = JoinChain.createIdentity(5);
+             JoinChain.HashBuild fusedA = JoinChain.HashBuild.build(dimA, true);
+             JoinChain.HashBuild fusedB = JoinChain.HashBuild.build(dimB, true)) {
+          assertEquals(3, fused.probeAdvance(fact, fusedA, JoinChain.JOIN_INNER));
+          assertEquals(3, fused.probeAdvance(fact, fusedB, JoinChain.JOIN_LEFT_OUTER));
+          assertEquals(3, fused.size());
+
+          // Row-for-row parity against the reference chain's materialization.
+          try (Table refTable = reference.materialize(new Table[]{fact, dimA, dimB},
+              new int[]{0, 1, 2}, new int[]{0, 0, 0});
+               Table fusedTable = fused.materialize(new Table[]{fact, dimA, dimB},
+                   new int[]{0, 1, 2}, new int[]{0, 0, 0})) {
+            assertEquals(refTable.getRowCount(), fusedTable.getRowCount());
+            for (int col = 0; col < refTable.getNumberOfColumns(); col++) {
+              assertEquals(readColumn(refTable, col), readColumn(fusedTable, col));
+            }
+          }
+        }
+      }
+    }
+  }
+
+  @Test
+  void testFusedProbeAdvanceRejectsAfterChainFinal() {
+    // A fused LEFT_OUTER after a chain-final RIGHT_OUTER must fail loudly with the chain
+    // state untouched, exactly like the per-crossing path's finalize rejection.
+    try (ColumnVector factKeys = ColumnVector.fromInts(3, 1, 4);
+         ColumnVector dimKeys = ColumnVector.fromInts(1, 5, 7, 9);
+         Table fact = new Table(factKeys);
+         Table dim = new Table(dimKeys);
+         JoinChain chain = JoinChain.createIdentity(3);
+         JoinChain.HashBuild rightBuild = JoinChain.HashBuild.build(dim, true)) {
+
+      try (JoinChain.ChainLink link = chain.probe(fact, dim, JoinChain.JOIN_RIGHT_OUTER, true)) {
+        chain.advance(link, JoinChain.JOIN_RIGHT_OUTER);
+      }
+      assertEquals(4, chain.size());
+
+      try (JoinChain.HashBuild lateBuild = JoinChain.HashBuild.build(dim, true)) {
+        assertThrows(ai.rapids.cudf.CudfException.class,
+            () -> chain.probeAdvance(fact, lateBuild, JoinChain.JOIN_LEFT_OUTER));
+      }
+      // The rejected fused call leaves the finalized chain state readable and unchanged.
+      assertEquals(4, chain.size());
+    }
+  }
+
+  @Test
+  void testFusedProbeAdvanceZeroMatchReturnsZero() {
+    // A fused INNER with no matches must return the 0 row count as a real result, not the
+    // failure sentinel: the chain legitimately sits at 0 rows afterwards.
+    try (ColumnVector factKeys = ColumnVector.fromInts(3, 1, 4);
+         ColumnVector dimKeys = ColumnVector.fromInts(9, 8);
+         Table fact = new Table(factKeys);
+         Table dim = new Table(dimKeys);
+         JoinChain chain = JoinChain.createIdentity(3);
+         JoinChain.HashBuild build = JoinChain.HashBuild.build(dim, true)) {
+
+      assertEquals(0, chain.probeAdvance(fact, build, JoinChain.JOIN_INNER));
+      assertEquals(0, chain.size());
+      // The chain is still usable: a following fused LEFT_OUTER over a 0-row selection
+      // emits nothing and returns 0.
+      assertEquals(0, chain.probeAdvance(fact, build, JoinChain.JOIN_LEFT_OUTER));
+      assertEquals(0, chain.size());
+    }
+  }
+
+  @Test
   void testEmptyChainRightOuterOverZeroRowFact() {
     // RIGHT_OUTER over a 0-row fact via the unseeded chain: every build row is unmatched.
     try (ColumnVector emptyKeys = ColumnVector.fromInts();

@@ -203,6 +203,35 @@ public final class JoinChain implements AutoCloseable {
     link.markConsumed();
   }
 
+  /**
+   * Probes one join against a prebuilt hash table and advances the link into this chain in
+   * a single JNI crossing, returning the chain's new row count. The semantics are exactly
+   * {@link #probe(Table, HashBuild, int)} followed by {@link #advance(ChainLink, int)} —
+   * the probe output never surfaces as a {@link ChainLink}; on failure the probe's device
+   * buffers are freed natively and the chain state is left intact. A return value of
+   * {@code -1} means the native call failed without an exception.
+   * @param factKeys the join's probe-side key columns, over the chain's fact table
+   * @param build the prebuilt hash table over the join's build-side key columns
+   * @param joinKind one of {@link #JOIN_INNER}, {@link #JOIN_LEFT_OUTER},
+   *        {@link #JOIN_RIGHT_OUTER}, {@link #JOIN_FULL_OUTER}
+   * @return the chain's row count after the advance (a legit 0 is a real result)
+   */
+  public int probeAdvance(Table factKeys, HashBuild build, int joinKind) {
+    ensureOpen();
+    if (factKeys == null) {
+      throw new IllegalArgumentException("fact keys must not be null");
+    }
+    if (build == null) {
+      throw new IllegalArgumentException("hash build must not be null");
+    }
+    int rows = nativeChainProbeBuiltAdvance(nativeHandle, factKeys.getNativeView(),
+        build.nativeHandle, joinKind);
+    if (rows < 0) {
+      throw new IllegalStateException("native probe+advance failed without an exception");
+    }
+    return rows;
+  }
+
   /** Returns the number of output rows of the chain state. */
   public int size() {
     ensureOpen();
@@ -598,6 +627,9 @@ public final class JoinChain implements AutoCloseable {
 
   private static native void nativeChainAdvance(
       long chainHandle, long linkHandle, int joinKind);
+
+  private static native int nativeChainProbeBuiltAdvance(
+      long chainHandle, long factKeys, long hashBuild, int joinKind);
 
   private static native void nativeLinkDestroy(long linkHandle);
 

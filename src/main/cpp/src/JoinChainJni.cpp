@@ -388,6 +388,39 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_JoinChain_nativeChainPr
   JNI_CATCH(env, 0);
 }
 
+JNIEXPORT jint JNICALL Java_com_nvidia_spark_rapids_jni_JoinChain_nativeChainProbeBuiltAdvance(
+  JNIEnv* env, jclass, jlong j_chain, jlong j_left_keys, jlong j_build, jint j_join_kind)
+{
+  JNI_NULL_CHECK(env, j_chain, "chain is null", -1);
+  JNI_NULL_CHECK(env, j_left_keys, "left keys table is null", -1);
+  JNI_NULL_CHECK(env, j_build, "hash build is null", -1);
+  if (j_join_kind < JOIN_INNER || j_join_kind > JOIN_FULL_OUTER) {
+    JNI_THROW_NEW(env, cudf::jni::ILLEGAL_ARG_EXCEPTION_CLASS, "invalid chain join kind", -1);
+  }
+
+  JNI_TRY
+  {
+    cudf::jni::auto_set_device(env);
+    auto const left_keys = std::bit_cast<cudf::table_view const*>(j_left_keys);
+    auto& chain          = *std::bit_cast<chain_carrier*>(j_chain)->chain;
+    auto const& build    = *std::bit_cast<hash_build_carrier*>(j_build);
+
+    // One crossing fuses the per-call probe + advance + size trio: the probe output moves
+    // straight into advance on this stack frame, so no link carrier is allocated and no
+    // handle ever escapes to Java. A failed advance destroys the probe's device buffers
+    // here (the caller holds no handle to close) and leaves the chain state intact; the
+    // chain-final rejection still throws through JNI_CATCH exactly as the split path does.
+    auto const fact = probe_fact_view(chain, *left_keys);
+    auto output     = dispatch_chain_probe(*build.joiner, *left_keys, fact, j_join_kind);
+    chain.advance(static_cast<cudf::chain_join_type>(j_join_kind),
+                  std::move(output),
+                  cudf::get_default_stream(),
+                  cudf::get_current_device_resource_ref());
+    return static_cast<jint>(chain.size());
+  }
+  JNI_CATCH(env, -1);
+}
+
 JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_JoinChain_nativeChainAdvance(
   JNIEnv* env, jclass, jlong j_chain, jlong j_link, jint j_join_kind)
 {
