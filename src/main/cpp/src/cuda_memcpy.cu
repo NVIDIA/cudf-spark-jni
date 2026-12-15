@@ -16,6 +16,7 @@
 
 #include "cuda_memcpy.hpp"
 
+#include <cudf/logger.hpp>
 #include <cudf/utilities/default_stream.hpp>
 
 #include <algorithm>
@@ -40,7 +41,50 @@ bool is_default_stream(cuda::stream_ref stream)
 }
 #endif  // CUDART_VERSION >= 13000
 
-};  // namespace
+void drain_stream_on_error(cuda::stream_ref stream) noexcept
+{
+  auto const sync_status = cudaStreamSynchronize(stream.get());
+  // Clear unconditionally, even if synchronizing succeeds: this helper only runs immediately after
+  // a failed copy inside this library, which already recorded the error in this library's static
+  // libcudart thread-local error slot. Returning cudaError_t directly lets callers in another
+  // shared library handle the error without clearing this library's slot, which would poison later
+  // calls inside this library.
+  static_cast<void>(cudaGetLastError());
+  if (sync_status != cudaSuccess) {
+    // Guard against first-use logger initialization throwing inside noexcept cleanup.
+    try {
+      CUDF_LOG_ERROR("Failed to wait for copies after a copy error: %s",
+                     cudaGetErrorString(sync_status));
+    } catch (...) {
+      // Best-effort logging after a copy error; preserve the original copy status.
+    }
+  }
+}
+
+}  // namespace
+
+namespace detail {
+
+void drain_stream_on_unwind(cuda::stream_ref stream) noexcept
+{
+  auto const sync_status = cudaStreamSynchronize(stream.get());
+  if (sync_status != cudaSuccess) {
+    // Clear only when synchronizing fails: unlike drain_stream_on_error (which follows a failed
+    // copy inside the library), a successful sync here produced no CUDA error, and calling
+    // cudaGetLastError() unconditionally could silently discard an unrelated unchecked error in
+    // the caller's thread-local CUDA error slot.
+    static_cast<void>(cudaGetLastError());
+    // Guard against first-use logger initialization throwing inside noexcept cleanup.
+    try {
+      CUDF_LOG_ERROR("Failed to synchronize stream during exception unwind: %s",
+                     cudaGetErrorString(sync_status));
+    } catch (...) {
+      // Best-effort logging during unwind; never mask the original exception.
+    }
+  }
+}
+
+}  // namespace detail
 
 cudaError_t memcpy_batch_async(void* const* dsts,
                                void const* const* srcs,
@@ -97,7 +141,7 @@ cudaError_t memcpy_batch_async(void* const* dsts,
       // A failed batch submission can leave earlier copies of this batch pending while
       // the caller unwinds and frees the buffers; drain so no deferred access lands on
       // freed memory. (Vendoring delta: cudf upstream returns the status without this drain.)
-      static_cast<void>(cudaStreamSynchronize(stream.get()));
+      drain_stream_on_error(stream);
     }
     return status;
   }
@@ -107,8 +151,8 @@ cudaError_t memcpy_batch_async(void* const* dsts,
       cudaMemcpyAsync(dsts[i], srcs[i], sizes[i], cudaMemcpyDefault, stream.get());
     if (status != cudaSuccess) {
       // Earlier copies of this loop are still pending; drain so they cannot
-      // write into buffers the caller frees while unwinding.
-      static_cast<void>(cudaStreamSynchronize(stream.get()));
+      // access buffers the caller frees while unwinding.
+      drain_stream_on_error(stream);
       return status;
     }
   }
