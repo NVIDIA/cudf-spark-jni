@@ -65,7 +65,20 @@ function localSelectSuites(files, config) {
         matchesGlob(file, p.endsWith('/') ? `${p}**` : p))))).map(([name]) => name);
 }
 
-function makeTempMergeRepo({baseFiles = {}, prChanges = [], extraBaseChanges = []}) {
+function prepareFixtureCatalog(relPath, disabled = []) {
+  const catalog = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8'));
+  for (const suite of Object.values(catalog.suites || {})) {
+    suite.enabled = true;
+    delete suite.comment;
+  }
+  for (const name of disabled) {
+    catalog.suites[name].enabled = false;
+    catalog.suites[name].comment = 'Paused in test fixture';
+  }
+  return JSON.stringify(catalog, null, 2) + '\n';
+}
+
+function makeTempMergeRepo({baseFiles = {}, prChanges = [], extraBaseChanges = [], disableSuites = {}}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jni-merge-test-'));
   const runGit = (...args) => execFileSync('git', ['-C', dir, ...args], {encoding: 'utf8'}).trim();
   runGit('init', '-q', '-b', 'main');
@@ -82,8 +95,8 @@ function makeTempMergeRepo({baseFiles = {}, prChanges = [], extraBaseChanges = [
       }
     }
   };
-  const gpuCatalog = fs.readFileSync(path.join(REPO_ROOT, '.github/gpu-ci-suites.json'), 'utf8');
-  const cpuCatalog = fs.readFileSync(path.join(REPO_ROOT, '.github/cpu-ci-suites.json'), 'utf8');
+  const gpuCatalog = prepareFixtureCatalog('.github/gpu-ci-suites.json', disableSuites['.github/gpu-ci-suites.json']);
+  const cpuCatalog = prepareFixtureCatalog('.github/cpu-ci-suites.json', disableSuites['.github/cpu-ci-suites.json']);
   apply([
     ['.github/gpu-ci-suites.json', gpuCatalog],
     ['.github/cpu-ci-suites.json', cpuCatalog],
@@ -376,6 +389,34 @@ test('selectMergeSuites: diffs only PR changes on verified merge-sha and tolerat
     assert.equal(outputs.suites, '["jni"]');
     assert.equal(outputs['required-jobs'], '["select","gpu-test"]');
 
+    // Disabled GPU suite in catalog is skipped cleanly without breaking selection
+    const pausedGpuRepo = makeTempMergeRepo({
+      prChanges: [['.github/workflows/gpu-ci-worker.yml', '# edited\n']],
+      disableSuites: {'.github/gpu-ci-suites.json': ['jni']},
+    });
+    try {
+      const paused = makeCore();
+      await selectMergeSuites({
+        github: {rest: {pulls: {get: async () => ({data: {
+          number: 42, state: 'open', title: 'Paused GPU suite',
+          head: {sha: pausedGpuRepo.headSha}, base: {ref: 'main', sha: pausedGpuRepo.baseSha},
+        }})}}},
+        context: {repo: REPO, ref: 'refs/heads/pull-request/42', sha: pausedGpuRepo.headSha},
+        core: paused.core,
+        baseBranch: 'main',
+        baseSha: pausedGpuRepo.baseSha,
+        mergeSha: pausedGpuRepo.mergeSha,
+        catalogPath: '.github/gpu-ci-suites.json',
+        selectorJob: 'select',
+        selectSuites: localSelectSuites,
+        cwd: pausedGpuRepo.dir,
+      });
+      assert.equal(paused.outputs.suites, '[]');
+      assert.equal(paused.outputs['required-jobs'], '["select"]');
+    } finally {
+      pausedGpuRepo.cleanup();
+    }
+
     // Reject checkout verification mismatch and PR head change
     assert.throws(() => verifyMergeCheckout({
       cwd: renameRepo.dir, mergeSha: renameRepo.mergeSha,
@@ -448,6 +489,43 @@ test('selectPullRequestSuites (CPU CI): tolerates base advancement and preserves
     assert.equal(compareCalled, 1);
     assert.deepEqual(JSON.parse(outputs.suites), ['sonar-check', 'gpu-ci-scripts']);
     assert.deepEqual(JSON.parse(outputs['required-jobs']), ['select', 'sonar-check', 'gpu-ci-scripts']);
+
+    // Disabled suite in catalog is skipped cleanly without breaking selection
+    const pausedRepo = makeTempMergeRepo({
+      prChanges: [['.github/scripts/gpu-ci/merge.js', '// edited\n']],
+      disableSuites: {'.github/cpu-ci-suites.json': ['sonar-check']},
+    });
+    try {
+      const paused = makeCore();
+      await selectPullRequestSuites({
+        github: {rest: {pulls: {get: async () => ({data: {
+          number: 9, state: 'open', title: 'Paused suite',
+          head: {sha: pausedRepo.headSha, repo: {full_name: 'fork/cudf-spark-jni'}},
+          base: {ref: 'main', sha: pausedRepo.baseSha, repo: {full_name: 'NVIDIA/cudf-spark-jni'}},
+        }})}}},
+        context: {
+          eventName: 'pull_request',
+          ref: 'refs/pull/9/merge',
+          sha: pausedRepo.mergeSha,
+          repo: REPO,
+          payload: {pull_request: {
+            number: 9,
+            head: {sha: pausedRepo.headSha, repo: {full_name: 'fork/cudf-spark-jni'}},
+            base: {ref: 'main', sha: pausedRepo.baseSha, repo: {full_name: 'NVIDIA/cudf-spark-jni'}},
+          }},
+        },
+        core: paused.core,
+        baseBranch: 'main',
+        catalogPath: '.github/cpu-ci-suites.json',
+        selectorJob: 'select',
+        selectSuites: localSelectSuites,
+        cwd: pausedRepo.dir,
+      });
+      assert.deepEqual(JSON.parse(paused.outputs.suites), ['gpu-ci-scripts']);
+      assert.deepEqual(JSON.parse(paused.outputs['required-jobs']), ['select', 'gpu-ci-scripts']);
+    } finally {
+      pausedRepo.cleanup();
+    }
 
     // Closed PR on first attempt cleanly skips work when no open PR shares head
     const closed = makeCore();

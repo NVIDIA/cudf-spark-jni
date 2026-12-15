@@ -8,7 +8,6 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const {
   changedFilesFromMerge,
-  hasSkipCiTitle,
   normalizeSha,
   verifyMergeCheckout,
   verifyMergeLineage,
@@ -139,7 +138,7 @@ module.exports = async function select({ github, context, core, initial = false,
     return data;
   };
   const pr = await getPR();
-  const baseRef = initial ? pr?.base?.ref : env.APPROVED_BASE_REF;
+  const baseRef = env.APPROVED_BASE_REF;
   requireValue(
     supportedBases.has(baseRef),
     `Sonar only supports main or release/26.12; observed target ${JSON.stringify(baseRef)}.`,
@@ -149,7 +148,6 @@ module.exports = async function select({ github, context, core, initial = false,
     head: { sha: headSha, ref: pr?.head?.ref, repo: { full_name: pr?.head?.repo?.full_name } },
   };
   validatePR(pr, expected);
-  const titleSkip = hasSkipCiTitle(pr.title);
   if (!initial) {
     requireValue(
       typeof env.APPROVED_SHA === 'string' &&
@@ -168,6 +166,11 @@ module.exports = async function select({ github, context, core, initial = false,
     });
     return;
   }
+  requireValue(
+    env.TITLE_SKIP === 'true' || env.TITLE_SKIP === 'false',
+    `Sonar selection requires TITLE_SKIP to be 'true' or 'false'; observed ${JSON.stringify(env.TITLE_SKIP)}.`,
+  );
+  const titleSkip = env.TITLE_SKIP === 'true';
   let runScan = false;
   let reason = 'title-skip';
   let mergeSha = '';
@@ -193,8 +196,9 @@ module.exports = async function select({ github, context, core, initial = false,
     reason = runScan ? 'code-changes' : 'no-code-changes';
     trustedSha = mergeSha;
   } else {
+    const workflowDir = env.WORKFLOW_DIR ? path.resolve(env.WORKFLOW_DIR) : approvedRoot;
     const approvedSha = execFileSync(
-      'git', ['--no-replace-objects', '-C', approvedRoot, 'rev-parse', '--verify', 'HEAD^{commit}'],
+      'git', ['--no-replace-objects', '-C', workflowDir, 'rev-parse', '--verify', 'HEAD^{commit}'],
       { encoding: 'utf8', timeout: 10000, maxBuffer: 1024 },
     ).trim();
     requireValue(

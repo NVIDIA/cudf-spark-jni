@@ -80,14 +80,17 @@ jobs:
         id: select
         env:
           MERGE_DIR: source
+          WORKFLOW_DIR: workflow
           MERGE_SHA: ${{ steps.merge.outputs.merge-sha }}
           BASE_SHA: ${{ steps.merge.outputs.base-sha }}
+          APPROVED_BASE_REF: ${{ steps.merge.outputs.base-branch }}
+          TITLE_SKIP: ${{ steps.merge.outputs.skip-ci }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           retries: 2
           retry-exempt-status-codes: 400,401,403,404,410,422,429,451
           script: |
-            const root = process.env.MERGE_SHA ? './source' : './workflow';
+            const root = process.env.TITLE_SKIP === 'true' ? './workflow' : './source';
             const select = require(`${root}/.github/scripts/sonar-check/select.js`);
             await select({github, context, core, initial: true});
       - name: Mark the selected analysis pending

@@ -101,8 +101,10 @@ function fixture(files = [modified('src/Example.java')], { useRepoHead = false }
       APPROVED_BASE_REF: 'release/26.12',
       PR_NUMBER: '7',
       MERGE_DIR: tempDir,
+      WORKFLOW_DIR: root,
       MERGE_SHA: commits.mergeSha,
       BASE_SHA: commits.baseSha,
+      TITLE_SKIP: 'false',
     },
     context: {
       eventName: 'push', ref: 'refs/heads/pull-request/7', sha,
@@ -150,6 +152,7 @@ test('selects the verified PR merge commit for both supported targets', async t 
     await t.test(base, async () => {
       const f = fixture();
       f.pr.base.ref = base;
+      f.args.env.APPROVED_BASE_REF = base;
       await select(f.args);
       assert.deepEqual(f.outputs, {
         'pr-number': '7',
@@ -251,19 +254,37 @@ test('skips the Blossom retirement diff with documentation and unrelated CI chan
   assert.equal(f.outputs.reason, 'no-code-changes');
 });
 
-test('honors case-insensitive title skip before requiring a merge checkout', async () => {
-  for (const title of ['[skip ci] Update source', 'Update source [SKIP CI]']) {
-    const f = fixture([], { useRepoHead: true });
-    f.pr.title = title;
-    f.args.env.MERGE_SHA = '';
-    f.args.env.BASE_SHA = '';
-    await select(f.args);
-    assert.equal(f.outputs['run-scan'], 'false');
-    assert.equal(f.outputs.reason, 'title-skip');
-    assert.equal(f.outputs['title-skip'], 'true');
-    assert.equal(f.outputs['trusted-sha'], approvedSha);
-    assert.equal(f.calls.pr.length, 1);
+test('honors pinned bootstrap title skip even if title changes between resolve and select', async t => {
+  for (const [label, title] of [
+    ['title still has [skip ci]', '[skip ci] Update source'],
+    ['[skip ci] removed after resolve', 'Update source'],
+  ]) {
+    await t.test(label, async () => {
+      const f = fixture([], { useRepoHead: true });
+      f.pr.title = title;
+      f.args.env.TITLE_SKIP = 'true';
+      f.args.env.MERGE_SHA = '';
+      f.args.env.BASE_SHA = '';
+      await select(f.args);
+      assert.equal(f.outputs['run-scan'], 'false');
+      assert.equal(f.outputs.reason, 'title-skip');
+      assert.equal(f.outputs['title-skip'], 'true');
+      assert.equal(f.outputs['trusted-sha'], approvedSha);
+      assert.equal(f.calls.pr.length, 1);
+    });
   }
+
+  await t.test('[skip ci] added after resolve still completes verified merge selection', async () => {
+    const f = fixture([modified('src/Example.java')]);
+    f.pr.title = '[skip ci] Update source';
+    f.args.env.TITLE_SKIP = 'false';
+    await select(f.args);
+    assert.equal(f.outputs['run-scan'], 'true');
+    assert.equal(f.outputs.reason, 'code-changes');
+    assert.equal(f.outputs['title-skip'], 'false');
+    assert.equal(f.outputs['trusted-sha'], f.commits.mergeSha);
+    assert.equal(f.calls.pr.length, 2);
+  });
 });
 
 test('rejects unrelated events and inconsistent copied-push identities before API reads', async t => {
@@ -291,7 +312,11 @@ test('rejects stale or unsupported PR metadata and invalid merge checkout', asyn
   for (const [name, change, error] of [
     ['advanced head', f => { f.pr.head.sha = f.otherSha; }, /expected head=.*observed state=open, head=/],
     ['closed PR', f => { f.pr.state = 'closed'; }, /observed state=closed/],
-    ['unsupported base', f => { f.pr.base.ref = 'release/25.12'; }, /observed target "release\/25.12"/],
+    ['unsupported base', f => { f.pr.base.ref = 'release/25.12'; f.args.env.APPROVED_BASE_REF = 'release/25.12'; }, /observed target "release\/25.12"/],
+    ['retargeted between resolve and select', f => { f.pr.base.ref = 'main'; f.args.env.APPROVED_BASE_REF = 'release/26.12'; }, /expected head=.*target=release\/26.12.*target=main/],
+    ['missing bootstrap base', f => { delete f.args.env.APPROVED_BASE_REF; }, /observed target undefined/],
+    ['missing bootstrap skip decision', f => { delete f.args.env.TITLE_SKIP; }, /requires TITLE_SKIP/],
+    ['invalid bootstrap skip decision', f => { f.args.env.TITLE_SKIP = 'maybe'; }, /requires TITLE_SKIP/],
     ['foreign base repository', f => { f.pr.base.repo.full_name = 'contributor/cudf-spark-jni'; }, /invalid metadata/],
     ['missing title', f => { delete f.pr.title; }, /invalid metadata/],
     ['scanner substitution branch', f => { f.pr.head.ref = 'feature-${env.VALUE}'; }, /property expansion/],
