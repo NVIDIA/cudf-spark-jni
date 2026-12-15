@@ -128,8 +128,11 @@ void set_java_exception(JNIEnv* env, std::exception const& e)
 /** Largest payload sendFd sends and acceptFd receives with an fd. */
 constexpr int MAX_PAYLOAD = 4096;
 
-/** Most fds one message can carry. */
+/** Most fds sendFd sends in one message. */
 constexpr size_t MAX_SEND_FDS = 1;
+
+/** Most fds sendFdsForTest sends in one message, so tests can send more than a receiver takes. */
+constexpr size_t MAX_TEST_SEND_FDS = 3;
 
 /**
  * Removes {@code path} if it is a socket owned by this process's effective user, so a listener can
@@ -199,11 +202,16 @@ bool wait_readable(JNIEnv* env,
 /**
  * Connects to the listener at {@code j_path} and sends {@code j_payload} with {@code num_fds} fds
  * in one SCM_RIGHTS message, or with no control part when {@code num_fds} is 0. At most
- * MAX_SEND_FDS fds are sent. The fds are not closed. Returns false, with a Java exception pending,
- * if an argument is invalid or the connect or send fails.
+ * {@code max_fds} fds are sent; {@code max_fds} must not exceed MAX_TEST_SEND_FDS, the size of the
+ * control buffer. The fds are not closed. Returns false, with a Java exception pending, if an
+ * argument is invalid or the connect or send fails.
  */
-bool send_payload_and_fds(
-  JNIEnv* env, jstring j_path, jbyteArray j_payload, int const* fds, size_t num_fds)
+bool send_payload_and_fds(JNIEnv* env,
+                          jstring j_path,
+                          jbyteArray j_payload,
+                          int const* fds,
+                          size_t num_fds,
+                          size_t max_fds)
 {
   jsize const len = env->GetArrayLength(j_payload);
   if (len < 1 || len > MAX_PAYLOAD) {
@@ -214,11 +222,11 @@ bool send_payload_and_fds(
         .c_str());
     return false;
   }
-  if (num_fds > MAX_SEND_FDS) {
+  if (num_fds > max_fds) {
     cudf::jni::throw_java_exception(
       env,
       "java/lang/IllegalArgumentException",
-      std::format("at most {} fds can be sent: {}", MAX_SEND_FDS, num_fds).c_str());
+      std::format("at most {} fds can be sent: {}", max_fds, num_fds).c_str());
     return false;
   }
   // Checked before connecting, so an invalid fd does not reach the listener as a failed connection.
@@ -243,7 +251,7 @@ bool send_payload_and_fds(
   msghdr msg{};
   msg.msg_iov    = &iov;
   msg.msg_iovlen = 1;
-  alignas(cmsghdr) std::array<char, CMSG_SPACE(MAX_SEND_FDS * sizeof(int))> ctrl{};
+  alignas(cmsghdr) std::array<char, CMSG_SPACE(MAX_TEST_SEND_FDS * sizeof(int))> ctrl{};
   if (num_fds > 0) {
     msg.msg_control    = ctrl.data();
     msg.msg_controllen = CMSG_SPACE(num_fds * sizeof(int));
@@ -302,7 +310,8 @@ int accept_before(JNIEnv* env,
   do {
     if (!wait_readable(env, listen_fd, timeout_ms, deadline, "accept")) { return -1; }
     conn = ::accept4(listen_fd, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
-  } while (conn < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK));
+  } while (conn < 0 &&
+           (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNABORTED));
   if (conn < 0) { throw_io(env, "accept", errno); }
   return conn;
 }
@@ -442,7 +451,9 @@ JNIEXPORT jlongArray JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_listen
     // one a later listener created at the same path.
     struct stat st;
     if (::lstat(path.c_str(), &st) < 0) {
-      throw_io(env, "lstat(" + path + ")", errno);
+      int const err = errno;
+      ::unlink(path.c_str());
+      throw_io(env, "lstat(" + path + ")", err);
       return nullptr;
     }
     if (::listen(sock.get(), static_cast<int>(j_backlog)) < 0) {
@@ -472,6 +483,8 @@ JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_closeFdRecei
 {
   // The listening socket is closed on every return, after the socket file is handled.
   unique_fd const listen_fd(static_cast<int>(j_listen_fd));
+  // close alone does not reliably wake a thread blocked in poll on this socket; shutdown does.
+  ::shutdown(listen_fd.get(), SHUT_RDWR);
   JNI_NULL_CHECK(env, j_path, "path is null", );
   try {
     std::string const path = cudf::jni::native_jstring(env, j_path);
@@ -559,7 +572,7 @@ JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_sendFd(
   try {
     // fd is not closed: the caller owns it whether or not the send succeeds.
     auto const fd = static_cast<int>(j_fd);
-    send_payload_and_fds(env, j_path, j_payload, &fd, 1);
+    send_payload_and_fds(env, j_path, j_payload, &fd, 1, MAX_SEND_FDS);
   } catch (std::exception const& e) {
     set_java_exception(env, e);
   }
@@ -576,7 +589,7 @@ JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_sendFdsForTe
     if (!fds.empty()) {
       env->GetIntArrayRegion(j_fds, 0, static_cast<jsize>(fds.size()), fds.data());
     }
-    send_payload_and_fds(env, j_path, j_payload, fds.data(), fds.size());
+    send_payload_and_fds(env, j_path, j_payload, fds.data(), fds.size(), MAX_TEST_SEND_FDS);
   } catch (std::exception const& e) {
     set_java_exception(env, e);
   }
@@ -663,8 +676,8 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_getMemPoolA
 {
   JNI_ARG_CHECK(env, j_pool != 0, "memPoolHandle is 0", 0);
   if (!is_64_bit_pool_attr(j_attr)) {
-    auto const msg = std::format("not a 64-bit mem pool attribute: {}", j_attr);
-    JNI_THROW_NEW(env, cudf::jni::ILLEGAL_ARG_EXCEPTION_CLASS, msg.c_str(), 0);
+    JNI_THROW_NEW(
+      env, cudf::jni::ILLEGAL_ARG_EXCEPTION_CLASS, "not a 64-bit mem pool attribute", 0);
   }
   JNI_TRY
   {

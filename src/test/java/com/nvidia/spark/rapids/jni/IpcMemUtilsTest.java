@@ -40,6 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 public class IpcMemUtilsTest {
 
@@ -176,6 +177,36 @@ public class IpcMemUtilsTest {
   @Test
   void messageWithNoFdIsRejected() throws Exception {
     rejectedMessagesLeaveNoReceivedFdOpen(0);
+  }
+
+  @Test
+  void messageWithTwoFdsIsRejected() throws Exception {
+    rejectedMessagesLeaveNoReceivedFdOpen(2);
+  }
+
+  @Test
+  void messageWithThreeFdsIsRejected() throws Exception {
+    rejectedMessagesLeaveNoReceivedFdOpen(3);
+  }
+
+  @Test
+  void closeIsIdempotent() throws Exception {
+    IpcMemUtils.FdReceiver first =
+        IpcMemUtils.listenFdReceiver(dir.resolve("a.sock").toString(), 1);
+    IpcMemUtils.FdReceiver second = null;
+    try {
+      first.close();
+      // The kernel reuses the lowest free fd number, so a second close of first would close this.
+      second = IpcMemUtils.listenFdReceiver(dir.resolve("b.sock").toString(), 1);
+      assumeTrue(second.fd == first.fd, "another thread took the closed fd number");
+      first.close();
+      IpcMemUtils.closeFdReceiver(first);
+      assertTrue(isOpen(second.fd), "a repeated close closed an fd it no longer owned");
+    } finally {
+      if (second != null) {
+        second.close();
+      }
+    }
   }
 
   @Test
@@ -398,7 +429,7 @@ public class IpcMemUtilsTest {
     assertThrows(IllegalArgumentException.class,
         () -> IpcMemUtils.sendFd(path, new byte[IpcMemUtils.MAX_PAYLOAD + 1], 0));
     assertThrows(IllegalArgumentException.class,
-        () -> IpcMemUtils.sendFdsForTest(path, new byte[] {1}, new int[] {0, 0}));
+        () -> IpcMemUtils.sendFdsForTest(path, new byte[] {1}, new int[] {0, 0, 0, 0}));
   }
 
   @Test

@@ -19,6 +19,7 @@ package com.nvidia.spark.rapids.jni;
 import ai.rapids.cudf.NativeDepsLoader;
 
 import java.io.IOException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Utilities for sharing device memory between processes on the same host.
@@ -123,9 +124,10 @@ public final class IpcMemUtils {
 
   /**
    * A listening socket from {@link #listenFdReceiver} and the socket file it created. Pass
-   * {@link #fd} to {@link #acceptFd}, and release both with {@link #closeFdReceiver}.
+   * {@link #fd} to {@link #acceptFd}, and release both with {@link #close} or
+   * {@link #closeFdReceiver}.
    */
-  public static final class FdReceiver {
+  public static final class FdReceiver implements AutoCloseable {
     /** The listening socket's fd. */
     public final int fd;
     /** The path of the socket file. */
@@ -134,12 +136,25 @@ public final class IpcMemUtils {
     // removes only that file.
     final long dev;
     final long ino;
+    private final AtomicBoolean closed = new AtomicBoolean();
 
     FdReceiver(int fd, String path, long dev, long ino) {
       this.fd = fd;
       this.path = path;
       this.dev = dev;
       this.ino = ino;
+    }
+
+    /**
+     * Same as {@link IpcMemUtils#closeFdReceiver}. A second call does nothing.
+     *
+     * @throws IOException if the socket file cannot be checked or removed
+     */
+    @Override
+    public void close() throws IOException {
+      if (closed.compareAndSet(false, true)) {
+        closeFdReceiver0(fd, path, dev, ino);
+      }
     }
   }
 
@@ -163,7 +178,16 @@ public final class IpcMemUtils {
    */
   public static FdReceiver listenFdReceiver(String path, int backlog) throws IOException {
     long[] r = listenFdReceiver0(path, backlog);
-    return new FdReceiver((int) r[0], path, r[1], r[2]);
+    try {
+      return new FdReceiver((int) r[0], path, r[1], r[2]);
+    } catch (Throwable t) {
+      try {
+        closeFdReceiver0((int) r[0], path, r[1], r[2]);
+      } catch (Throwable suppressed) {
+        t.addSuppressed(suppressed);
+      }
+      throw t;
+    }
   }
 
   private static native long[] listenFdReceiver0(String path, int backlog)
@@ -176,14 +200,15 @@ public final class IpcMemUtils {
    * device and inode recorded when it was created, compared again just before it is removed. No
    * system call removes a file only if it is a given inode, so a file replaced between that
    * comparison and the removal is still removed. To rule this out, run at most one listener per
-   * path at a time. See the Security section of the class documentation.
+   * path at a time. A second call on the same receiver does nothing. See the Security section of
+   * the class documentation.
    *
    * @param receiver the listener to close
    * @throws java.io.IOException if the socket file cannot be checked or removed. The listening
    *     socket is closed regardless.
    */
   public static void closeFdReceiver(FdReceiver receiver) throws IOException {
-    closeFdReceiver0(receiver.fd, receiver.path, receiver.dev, receiver.ino);
+    receiver.close();
   }
 
   private static native void closeFdReceiver0(int listenFd, String path, long dev, long ino)
@@ -223,8 +248,8 @@ public final class IpcMemUtils {
 
   /**
    * Test-only: connect to the socket listening at {@code path} and send {@code payload} with all
-   * of {@code fds} in one message, or with no fd when {@code fds} is empty. At most one fd. The fds
-   * are not closed.
+   * of {@code fds} in one message, or with no fd when {@code fds} is empty. At most three fds, so a
+   * test can send more than {@link #acceptFd} takes. The fds are not closed.
    */
   static native void sendFdsForTest(String path, byte[] payload, int[] fds) throws IOException;
 
