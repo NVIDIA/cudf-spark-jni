@@ -22,19 +22,13 @@
 #include <cudf/utilities/error.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 
-#include <rmm/device_uvector.hpp>
-#include <rmm/exec_policy.hpp>
-
 #include <cuda/cmath>
-#include <cuda/devices>
 #include <cuda/hierarchy>
 #include <cuda/stream>
-#include <cuda_runtime_api.h>
-#include <thrust/iterator/counting_iterator.h>
-#include <thrust/sequence.h>
 
 #include <curand_kernel.h>
 
+#include <cstdint>
 #include <limits>
 
 namespace cudf_spark_jni {
@@ -43,16 +37,6 @@ namespace {
 
 // 36 chars per UUID, e.g.: 123e4567-e89b-12d3-a456-426614174000
 constexpr cudf::size_type CHAR_COUNT_PER_UUID = 36;
-
-struct init_curand_fn {
-  curandState* state;
-  long seed;
-
-  __device__ void operator()(cudf::size_type const idx) const
-  {
-    curand_init(seed, idx, 0, state + idx);
-  }
-};
 
 __device__ void byte_to_hex(uint8_t byte, char* hex)
 {
@@ -93,92 +77,74 @@ __device__ void convert_uuid_to_chars(uint64_t most_sig_bits,
 }
 
 template <int block_size>
-__launch_bounds__(block_size) CUDF_KERNEL void generate_uuids_kernel(
-  cudf::size_type const row_count, char* uuid_chars, curandState* state, int const num_states)
+__launch_bounds__(block_size) CUDF_KERNEL
+  void generate_uuids_kernel(cudf::size_type const row_count,
+                             uint64_t const seed,
+                             uint64_t const row_offset,
+                             cudf::size_type* offsets,
+                             char* uuid_chars)
 {
-  auto const start_idx = cuda::gpu_thread.index_as<cudf::thread_index_type>(cuda::grid).x;
-  auto const stride    = cuda::gpu_thread.dims_as<cudf::thread_index_type>(cuda::grid).x;
+  auto const row_idx = cuda::gpu_thread.index_as<cudf::thread_index_type>(cuda::grid).x;
+  if (row_idx >= row_count) { return; }
 
-  if (start_idx >= num_states) { return; }
+  auto const idx = static_cast<cudf::size_type>(row_idx);
+  offsets[idx]   = idx * CHAR_COUNT_PER_UUID;
+  if (idx == 0) { offsets[row_count] = row_count * CHAR_COUNT_PER_UUID; }
 
-  curandState local_state = state[start_idx];
+  // Stateless counter-based Philox4x32-10 keyed by (seed, row_offset + idx) so
+  // each row's UUID depends only on its seed and logical row index, independent of
+  // batch boundaries or GPU SM count.
+  uint2 const key = make_uint2(static_cast<uint32_t>(seed), static_cast<uint32_t>(seed >> 32));
+  uint64_t const row_id = row_offset + static_cast<uint64_t>(idx);
+  uint4 const ctr =
+    make_uint4(static_cast<uint32_t>(row_id), static_cast<uint32_t>(row_id >> 32), 0u, 0u);
+  uint4 const rand_vals = curand_Philox4x32_10(ctr, key);
 
-  for (cudf::thread_index_type row_idx = start_idx; row_idx < row_count; row_idx += stride) {
-    auto const idx = static_cast<cudf::size_type>(row_idx);
+  uint64_t const most =
+    (static_cast<uint64_t>(rand_vals.x) << 32) | static_cast<uint64_t>(rand_vals.y);
+  uint64_t const least =
+    (static_cast<uint64_t>(rand_vals.z) << 32) | static_cast<uint64_t>(rand_vals.w);
 
-    // curand gets 32-bits random number, cast to 64-bits
-    uint64_t i1 = static_cast<uint64_t>(curand(&local_state));
-    uint64_t i2 = static_cast<uint64_t>(curand(&local_state));
-    uint64_t i3 = static_cast<uint64_t>(curand(&local_state));
-    uint64_t i4 = static_cast<uint64_t>(curand(&local_state));
+  // set the version bits to 4 (UUID version 4): Truly Random or Pseudo-Random
+  uint64_t const most_sig_bits = (most & 0xFFFFFFFFFFFF0FFFULL) | 0x0000000000004000ULL;
 
-    uint64_t const most  = i1 << 32 | i2;
-    uint64_t const least = i3 << 32 | i4;
+  // set the variant bits to 2
+  uint64_t const least_sig_bits = (least | 0x8000000000000000ULL) & 0xBFFFFFFFFFFFFFFFULL;
 
-    // set the version bits to 4 (UUID version 4): Truly Random or Pseudo-Random
-    auto most_sig_bits = (most & 0xFFFFFFFFFFFF0FFFL) | 0x0000000000004000L;
-
-    // set the variant bits to 2
-    auto least_sig_bits = (least | 0x8000000000000000L) & 0xBFFFFFFFFFFFFFFFL;
-
-    // convert the most and least significant bits to a string format
-    char* uuid_ptr = uuid_chars + idx * CHAR_COUNT_PER_UUID;
-    convert_uuid_to_chars(most_sig_bits, least_sig_bits, uuid_ptr);
-  }
+  // convert the most and least significant bits to a string format
+  char* uuid_ptr = uuid_chars + static_cast<size_t>(idx) * CHAR_COUNT_PER_UUID;
+  convert_uuid_to_chars(most_sig_bits, least_sig_bits, uuid_ptr);
 }
 
 std::unique_ptr<cudf::column> generate_uuids(cudf::size_type row_count,
                                              long seed,
+                                             long row_offset,
                                              cuda::stream_ref stream,
                                              rmm::device_async_resource_ref mr)
-
 {
-  // Check if row_count is positive and does not exceed the maximum limit for a column.
+  // Check if row_count is positive, row_offset is non-negative, and row_count does not exceed
+  // the maximum limit for a column.
   CUDF_EXPECTS(row_count > 0, "Row count must be positive.");
+  CUDF_EXPECTS(row_offset >= 0, "Row offset must be non-negative.");
   CUDF_EXPECTS(row_count <= std::numeric_limits<cudf::size_type>::max() / CHAR_COUNT_PER_UUID,
                "Row count exceeds the maximum limit for UUID generation.",
                std::overflow_error);
 
-  constexpr int block_size = 128;
-  int current_device       = 0;
-  CUDF_CUDA_TRY(cudaGetDevice(&current_device));
-  auto const num_sms =
-    cuda::device_attributes::multiprocessor_count(cuda::device_ref{current_device});
-  int num_blocks_per_sm = -1;
-
-  // Calculate the maximum number of blocks per multiprocessor
-  CUDF_CUDA_TRY(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
-    &num_blocks_per_sm, generate_uuids_kernel<block_size>, block_size, 0));
-  auto num_states = num_sms * num_blocks_per_sm * block_size;
-
-  // Ensure num_states does not exceed row_count
-  if (num_states > row_count) { num_states = row_count; }
-
-  // initialize curand states
-  rmm::device_uvector<curandState> states(
-    num_states, stream, cudf::get_current_device_resource_ref());
-
-  thrust::for_each_n(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
-                     thrust::make_counting_iterator(0),
-                     num_states,
-                     init_curand_fn{states.data(), seed});
-
-  // generate offsets for the UUIDs
+  constexpr int block_size = 256;
   cuda::device_buffer<cudf::size_type> offsets(stream, mr, row_count + 1, cuda::no_init);
-  thrust::sequence(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
-                   offsets.begin(),
-                   offsets.end(),
-                   0,
-                   CHAR_COUNT_PER_UUID);
-
-  // generate chars for the UUIDs
   auto const num_chars = row_count * CHAR_COUNT_PER_UUID;
   cuda::device_buffer<char> chars(stream, mr, num_chars, cuda::no_init);
+
   auto const num_blocks =
-    cuda::ceil_div(static_cast<cudf::thread_index_type>(num_states), block_size);
+    cuda::ceil_div(static_cast<cudf::thread_index_type>(row_count), block_size);
   CUDF_EXPECTS(num_blocks > 0, "num_blocks must be > 0");
-  generate_uuids_kernel<block_size><<<num_blocks, block_size, 0, stream.get()>>>(
-    row_count, chars.data(), states.data(), num_states);
+  generate_uuids_kernel<block_size>
+    <<<num_blocks, block_size, 0, stream.get()>>>(row_count,
+                                                  static_cast<uint64_t>(seed),
+                                                  static_cast<uint64_t>(row_offset),
+                                                  offsets.data(),
+                                                  chars.data());
+  CUDF_CHECK_CUDA(stream.get());
 
   return cudf::make_strings_column(
     row_count,
@@ -194,12 +160,12 @@ std::unique_ptr<cudf::column> generate_uuids(cudf::size_type row_count,
 
 std::unique_ptr<cudf::column> random_uuids(int row_count,
                                            long seed,
+                                           long row_offset,
                                            cuda::stream_ref stream,
                                            rmm::device_async_resource_ref mr)
-
 {
   SRJ_FUNC_RANGE();
-  return generate_uuids(row_count, seed, stream, mr);
+  return generate_uuids(row_count, seed, row_offset, stream, mr);
 }
 
 }  // namespace cudf_spark_jni

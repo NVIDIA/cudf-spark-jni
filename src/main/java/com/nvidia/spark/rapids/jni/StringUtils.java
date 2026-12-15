@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -76,11 +76,11 @@ public class StringUtils {
    */
   public static ColumnVector randomUUIDs(int rowCount) {
     long seed = randomSeed();
-    return new ColumnVector(randomUUIDs(rowCount, seed));
+    return new ColumnVector(randomUUIDs(rowCount, seed, 0L));
   }
 
   /**
-   * Generate a column of UUIDs (String type) with `rowCount` rows.
+   * Generate a column of UUIDs (String type) with `rowCount` rows starting at row offset 0.
    * The same `seed` will generate the same sequence of UUIDs.
    * Spark uses `Truly Random or Pseudo-Random` UUID type which is described in
    * the section 4.4 of [RFC4122](https://datatracker.ietf.org/doc/html/rfc4122),
@@ -95,7 +95,29 @@ public class StringUtils {
    * @return ColumnVector containing UUIDs
    */
   public static ColumnVector randomUUIDsWithSeed(int rowCount, long seed) {
-    return new ColumnVector(randomUUIDs(rowCount, seed));
+    return randomUUIDsWithSeed(rowCount, seed, 0L);
+  }
+
+  /**
+   * Generate a column of UUIDs (String type) with `rowCount` rows starting at `rowOffset`.
+   * Each row `i` in `[0, rowCount)` is generated deterministically from `(seed, rowOffset + i)`
+   * using a stateless counter-based PRNG, so splitting a sequence across multiple batches with
+   * advancing `rowOffset` produces the exact same UUIDs as generating a single batch.
+   * Spark uses `Truly Random or Pseudo-Random` UUID type which is described in
+   * the section 4.4 of [RFC4122](https://datatracker.ietf.org/doc/html/rfc4122),
+   * The variant in UUID is 2 and the version in UUID is 4. This implementation
+   * generates UUIDs in the same format, but does not generate the same UUIDs as
+   * Spark.
+   *
+   * E.g.: "123e4567-e89b-12d3-a456-426614174000"
+   *
+   * @param rowCount Number of UUIDs to generate (must be positive)
+   * @param seed Seed for UUID generation
+   * @param rowOffset Non-negative starting row offset within the deterministic sequence
+   * @return ColumnVector containing UUIDs
+   */
+  public static ColumnVector randomUUIDsWithSeed(int rowCount, long seed, long rowOffset) {
+    return new ColumnVector(randomUUIDs(rowCount, seed, rowOffset));
   }
 
   /**
@@ -139,7 +161,7 @@ public class StringUtils {
     }
   }
 
-  private static native long randomUUIDs(int rowCount, long seed);
+  private static native long randomUUIDs(int rowCount, long seed, long rowOffset);
 
   private static native long reverseStrings(long inputHandle) throws CudfException;
 

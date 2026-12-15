@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -49,6 +49,11 @@ public class StringUtilsTest {
     assertThrows(CudfColumnSizeOverflowException.class, () -> {
       StringUtils.randomUUIDs(numRows);
     });
+
+    // row offset must be non-negative
+    assertThrows(CudfException.class, () -> {
+      StringUtils.randomUUIDsWithSeed(10, 42L, -1L);
+    });
   }
 
   /**
@@ -91,6 +96,66 @@ public class StringUtilsTest {
         ColumnVector round2 = StringUtils.randomUUIDsWithSeed(rowCount, seed)) {
       // Same seed should generate the same UUIDs.
       assertColumnsAreEqual(round1, round2);
+    }
+  }
+
+  @Test
+  void testUuidRowOffsetBatchIndependence() {
+    int totalRows = 1025;
+    long[] seeds = new long[]{0L, 1123L, -1L, Long.MIN_VALUE, Long.MAX_VALUE};
+    int[] chunkSizes = new int[]{1, 17, 128, 233, 646};
+    for (long seed : seeds) {
+      try (ColumnVector full = StringUtils.randomUUIDsWithSeed(totalRows, seed, 0L)) {
+        ColumnVector[] parts = new ColumnVector[chunkSizes.length];
+        try {
+          long offset = 0L;
+          for (int i = 0; i < chunkSizes.length; i++) {
+            parts[i] = StringUtils.randomUUIDsWithSeed(chunkSizes[i], seed, offset);
+            offset += chunkSizes[i];
+          }
+          assertEquals(totalRows, offset);
+          try (ColumnVector combined = ColumnVector.concatenate(parts)) {
+            assertColumnsAreEqual(full, combined);
+          }
+        } finally {
+          for (ColumnVector part : parts) {
+            if (part != null) {
+              part.close();
+            }
+          }
+        }
+      }
+    }
+  }
+
+  @Test
+  void testUuidLargeRowOffsetAndDistinctSeeds() {
+    long seed1 = 1234567890123456789L;
+    long seed2 = seed1 + 1L;
+    long largeOffset = (1L << 40) + 12345L;
+    long maxNearOffset = Long.MAX_VALUE - 16L;
+    try (
+        ColumnVector c0 = StringUtils.randomUUIDsWithSeed(16, seed1, 0L);
+        ColumnVector c1 = StringUtils.randomUUIDsWithSeed(16, seed2, 0L);
+        ColumnVector c2 = StringUtils.randomUUIDsWithSeed(16, seed1, largeOffset);
+        ColumnVector c2Repeat = StringUtils.randomUUIDsWithSeed(16, seed1, largeOffset);
+        ColumnVector c3 = StringUtils.randomUUIDsWithSeed(16, seed1, maxNearOffset);
+        HostColumnVector h0 = c0.copyToHost();
+        HostColumnVector h1 = c1.copyToHost();
+        HostColumnVector h2 = c2.copyToHost();
+        HostColumnVector h3 = c3.copyToHost()) {
+      assertColumnsAreEqual(c2, c2Repeat);
+      HashSet<String> all = new HashSet<>();
+      for (HostColumnVector h : new HostColumnVector[]{h0, h1, h2, h3}) {
+        for (int i = 0; i < 16; i++) {
+          String s = h.getJavaString(i);
+          UUID u = UUID.fromString(s);
+          assertEquals(4, u.version());
+          assertEquals(2, u.variant());
+          all.add(s);
+        }
+      }
+      assertEquals(64, all.size());
     }
   }
 

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -24,15 +24,13 @@
 
 extern "C" {
 
-JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_StringUtils_randomUUIDs(JNIEnv* env,
-                                                                                 jclass,
-                                                                                 jint row_count,
-                                                                                 jlong seed)
+JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_StringUtils_randomUUIDs(
+  JNIEnv* env, jclass, jint row_count, jlong seed, jlong row_offset)
 {
   JNI_TRY
   {
     cudf::jni::auto_set_device(env);
-    return cudf::jni::release_as_jlong(cudf_spark_jni::random_uuids(row_count, seed));
+    return cudf::jni::release_as_jlong(cudf_spark_jni::random_uuids(row_count, seed, row_offset));
   }
   JNI_CATCH(env, 0);
 }
