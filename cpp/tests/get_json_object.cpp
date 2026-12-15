@@ -14,8 +14,6 @@
  * limitations under the License.
  */
 
-#include "get_json_object.hpp"
-
 #include "get_json_object_detail.hpp"
 
 #include <cudf_test/base_fixture.hpp>
@@ -32,10 +30,14 @@
 #include <cudf/utilities/error.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 
+#include <rmm/cuda_device.hpp>
 #include <rmm/cuda_stream.hpp>
 #include <rmm/mr/statistics_resource_adaptor.hpp>
 
+#include <cuda/stream>
 #include <cuda_runtime_api.h>
+
+#include <cudf_spark/get_json_object.hpp>
 
 #include <algorithm>
 #include <array>
@@ -53,13 +55,13 @@ struct GetJsonObjectTest : public cudf::test::BaseFixture {};
 
 namespace {
 
-using instruction = std::tuple<cudf_spark_jni::path_instruction_type, std::string, int32_t>;
+using instruction = std::tuple<cudf_spark::path_instruction_type, std::string, int32_t>;
 
 [[nodiscard]] std::unique_ptr<cudf::column> run(std::vector<std::string> const& rows,
                                                 std::vector<instruction> const& path)
 {
   auto input = cudf::test::strings_column_wrapper(rows.begin(), rows.end());
-  return cudf_spark_jni::get_json_object(cudf::strings_column_view{input}, path);
+  return cudf_spark::get_json_object(cudf::strings_column_view{input}, path);
 }
 
 cudf::test::strings_column_wrapper expected_column(std::vector<std::string> const& values,
@@ -121,8 +123,7 @@ TEST_F(GetJsonObjectTest, RetryCorruption_InterleavedPairs)
 // re-escapes each literal newline to two bytes.
 TEST_F(GetJsonObjectTest, RetryCorruption_NamedPathValue)
 {
-  auto const path =
-    std::vector<instruction>{{cudf_spark_jni::path_instruction_type::NAMED, "big", 0}};
+  auto const path = std::vector<instruction>{{cudf_spark::path_instruction_type::NAMED, "big", 0}};
   auto const expand      = R"({"big":{"k":")" + std::string(64, '\n') + R"("}})";
   std::string expand_out = R"({"k":")";
   for (int i = 0; i < 64; ++i) {
@@ -153,9 +154,8 @@ TEST_F(GetJsonObjectTest, RetryCorruption_NamedPathValue)
 // Without an out-of-bound retry, a malformed row still nulls only itself.
 TEST_F(GetJsonObjectTest, MalformedRow_NullsOnlyItself)
 {
-  auto const path =
-    std::vector<instruction>{{cudf_spark_jni::path_instruction_type::NAMED, "k", 0}};
-  auto const result   = run({R"({"k":"v1"})", malformed, R"({"k":"v2"})"}, path);
+  auto const path   = std::vector<instruction>{{cudf_spark::path_instruction_type::NAMED, "k", 0}};
+  auto const result = run({R"({"k":"v1"})", malformed, R"({"k":"v2"})"}, path);
   auto const expected = expected_column({"v1", "", "v2"}, {true, false, true});
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
 }
@@ -166,8 +166,7 @@ TEST_F(GetJsonObjectTest, MalformedRow_NullsOnlyItself)
 // polluting the neighboring rows.
 TEST_F(GetJsonObjectTest, RetryCorruption_OverrunningMalformedRow)
 {
-  auto const path =
-    std::vector<instruction>{{cudf_spark_jni::path_instruction_type::NAMED, "k", 0}};
+  auto const path    = std::vector<instruction>{{cudf_spark::path_instruction_type::NAMED, "k", 0}};
   auto const overrun = R"({"k":{"j":")" + std::string(64, '\x01') + R"("}x})";
   for (int rep = 0; rep < 128; ++rep) {
     auto const result   = run({R"({"k":"v1"})", overrun, R"({"k":"v2"})", R"({"k":"v3"})"}, path);
@@ -179,7 +178,7 @@ TEST_F(GetJsonObjectTest, RetryCorruption_OverrunningMalformedRow)
 // Trailing garbage after the selected index element must not escape its slot.
 TEST_F(GetJsonObjectTest, RetryCorruption_TrailingGarbageAfterIndex)
 {
-  auto const path = std::vector<instruction>{{cudf_spark_jni::path_instruction_type::INDEX, "", 1}};
+  auto const path = std::vector<instruction>{{cudf_spark::path_instruction_type::INDEX, "", 1}};
   auto const malformed = R"([0,{"a":")" + std::string(64, '\x01') + R"("}x,2])";
   for (int rep = 0; rep < 128; ++rep) {
     auto const result   = run({R"([0,1])", malformed, R"([0,2])"}, path);
@@ -191,8 +190,7 @@ TEST_F(GetJsonObjectTest, RetryCorruption_TrailingGarbageAfterIndex)
 // A malformed field after the matched one must not corrupt the valid rows.
 TEST_F(GetJsonObjectTest, RetryCorruption_MalformedTrailingField)
 {
-  auto const path =
-    std::vector<instruction>{{cudf_spark_jni::path_instruction_type::NAMED, "k", 0}};
+  auto const path = std::vector<instruction>{{cudf_spark::path_instruction_type::NAMED, "k", 0}};
   auto const malformed_tail = R"({"k":{"j":")" + std::string(64, '\x01') + R"("},"m":x})";
   for (int rep = 0; rep < 128; ++rep) {
     auto const result   = run({R"({"k":"v1"})", malformed_tail, R"({"k":"v2"})"}, path);
@@ -222,9 +220,8 @@ TEST_F(GetJsonObjectTest, RetryCorruption_UnclosedStructureOverrun)
 // already written past this context's extent.
 TEST_F(GetJsonObjectTest, RetryCorruption_WildcardArrayOverrun)
 {
-  auto const path =
-    std::vector<instruction>{{cudf_spark_jni::path_instruction_type::NAMED, "k", 0},
-                             {cudf_spark_jni::path_instruction_type::WILDCARD, "", 0}};
+  auto const path = std::vector<instruction>{{cudf_spark::path_instruction_type::NAMED, "k", 0},
+                                             {cudf_spark::path_instruction_type::WILDCARD, "", 0}};
   auto const expand_row = R"({"k":[{"a":")" + std::string(64, '\x01') + R"("},x]})";
   auto const victim_row = R"({"k":[{"a":"c"}]})";
   for (int rep = 0; rep < 128; ++rep) {
@@ -238,15 +235,14 @@ TEST_F(GetJsonObjectTest, RetryCorruption_WildcardArrayOverrun)
 // Discarded wildcard child bytes must not leak into the output.
 TEST_F(GetJsonObjectTest, RetryCorruption_DiscardedWildcardBytes)
 {
-  auto const path =
-    std::vector<instruction>{{cudf_spark_jni::path_instruction_type::WILDCARD, "", 0},
-                             {cudf_spark_jni::path_instruction_type::WILDCARD, "", 0},
-                             {cudf_spark_jni::path_instruction_type::NAMED, "k", 0},
-                             {cudf_spark_jni::path_instruction_type::WILDCARD, "", 0},
-                             {cudf_spark_jni::path_instruction_type::NAMED, "z", 0},
-                             {cudf_spark_jni::path_instruction_type::WILDCARD, "", 0},
-                             {cudf_spark_jni::path_instruction_type::WILDCARD, "", 0},
-                             {cudf_spark_jni::path_instruction_type::NAMED, "t", 0}};
+  auto const path = std::vector<instruction>{{cudf_spark::path_instruction_type::WILDCARD, "", 0},
+                                             {cudf_spark::path_instruction_type::WILDCARD, "", 0},
+                                             {cudf_spark::path_instruction_type::NAMED, "k", 0},
+                                             {cudf_spark::path_instruction_type::WILDCARD, "", 0},
+                                             {cudf_spark::path_instruction_type::NAMED, "z", 0},
+                                             {cudf_spark::path_instruction_type::WILDCARD, "", 0},
+                                             {cudf_spark::path_instruction_type::WILDCARD, "", 0},
+                                             {cudf_spark::path_instruction_type::NAMED, "t", 0}};
   auto const expanding = R"([{"k":[{"z":[{"t":")" + std::string(200, '\x01') + R"("}]}]}])";
   auto const result =
     run({R"([{"k":[{"z":[{"t":1}]}]},{"k":[{"z":[{}]},{"z":[{}]}]}])", expanding}, path);
@@ -264,15 +260,14 @@ TEST_F(GetJsonObjectTest, RetryCorruption_DiscardedWildcardBytes)
 // Same-row expansion and abandoned shells must not corrupt the victims.
 TEST_F(GetJsonObjectTest, RetryCorruption_SameRowExpandAndAbandon)
 {
-  auto const path =
-    std::vector<instruction>{{cudf_spark_jni::path_instruction_type::WILDCARD, "", 0},
-                             {cudf_spark_jni::path_instruction_type::WILDCARD, "", 0},
-                             {cudf_spark_jni::path_instruction_type::NAMED, "k", 0},
-                             {cudf_spark_jni::path_instruction_type::WILDCARD, "", 0},
-                             {cudf_spark_jni::path_instruction_type::NAMED, "z", 0},
-                             {cudf_spark_jni::path_instruction_type::WILDCARD, "", 0},
-                             {cudf_spark_jni::path_instruction_type::WILDCARD, "", 0},
-                             {cudf_spark_jni::path_instruction_type::NAMED, "t", 0}};
+  auto const path = std::vector<instruction>{{cudf_spark::path_instruction_type::WILDCARD, "", 0},
+                                             {cudf_spark::path_instruction_type::WILDCARD, "", 0},
+                                             {cudf_spark::path_instruction_type::NAMED, "k", 0},
+                                             {cudf_spark::path_instruction_type::WILDCARD, "", 0},
+                                             {cudf_spark::path_instruction_type::NAMED, "z", 0},
+                                             {cudf_spark::path_instruction_type::WILDCARD, "", 0},
+                                             {cudf_spark::path_instruction_type::WILDCARD, "", 0},
+                                             {cudf_spark::path_instruction_type::NAMED, "t", 0}};
   auto const expand_row =
     R"([{"k":[{"z":[{"t":")" + std::string(64, '\x01') + R"("}]}]},{"k":[{"z":[{}]},{"z":[{}]}]}])";
   std::string expand_out = "[[\"";
@@ -295,14 +290,14 @@ TEST_F(GetJsonObjectTest, RetryCorruption_SameRowExpandAndAbandon)
 
 namespace {
 
-using path_spec = std::tuple<cudf_spark_jni::path_instruction_type, std::string, int32_t>;
+using path_spec = std::tuple<cudf_spark::path_instruction_type, std::string, int32_t>;
 
 path_spec named_path(std::string name)
 {
-  return {cudf_spark_jni::path_instruction_type::NAMED, std::move(name), 0};
+  return {cudf_spark::path_instruction_type::NAMED, std::move(name), 0};
 }
 
-path_spec wildcard_path() { return {cudf_spark_jni::path_instruction_type::WILDCARD, "", 0}; }
+path_spec wildcard_path() { return {cudf_spark::path_instruction_type::WILDCARD, "", 0}; }
 
 }  // namespace
 
@@ -312,28 +307,25 @@ TEST_F(GetJsonObjectTest, RejectsInvalidNamedFieldMatchContracts)
   auto const input     = cudf::strings_column_view{input_col};
 
   std::vector<std::vector<path_spec>> const named_paths{{named_path("a")}};
-  EXPECT_THROW(
-    cudf_spark_jni::get_json_object_multiple_paths(
-      input, named_paths, -1, -1, static_cast<cudf_spark_jni::named_field_match_policy>(2)),
-    cudf::logic_error);
+  EXPECT_THROW(cudf_spark::get_json_object_multiple_paths(
+                 input, named_paths, -1, -1, static_cast<cudf_spark::named_field_match_policy>(2)),
+               cudf::logic_error);
 
   std::vector<std::vector<path_spec>> const empty_paths{{}};
-  EXPECT_THROW(
-    cudf_spark_jni::get_json_object_multiple_paths(
-      input, empty_paths, -1, -1, cudf_spark_jni::named_field_match_policy::LAST_NON_NULL),
-    cudf::logic_error);
+  EXPECT_THROW(cudf_spark::get_json_object_multiple_paths(
+                 input, empty_paths, -1, -1, cudf_spark::named_field_match_policy::LAST_NON_NULL),
+               cudf::logic_error);
 
   std::vector<std::vector<path_spec>> const wildcard_paths{{wildcard_path()}};
   EXPECT_THROW(
-    cudf_spark_jni::get_json_object_multiple_paths(
-      input, wildcard_paths, -1, -1, cudf_spark_jni::named_field_match_policy::LAST_NON_NULL),
+    cudf_spark::get_json_object_multiple_paths(
+      input, wildcard_paths, -1, -1, cudf_spark::named_field_match_policy::LAST_NON_NULL),
     cudf::logic_error);
 
   std::vector<std::vector<path_spec>> const nested_paths{{named_path("a"), named_path("b")}};
-  EXPECT_THROW(
-    cudf_spark_jni::get_json_object_multiple_paths(
-      input, nested_paths, -1, -1, cudf_spark_jni::named_field_match_policy::LAST_NON_NULL),
-    cudf::logic_error);
+  EXPECT_THROW(cudf_spark::get_json_object_multiple_paths(
+                 input, nested_paths, -1, -1, cudf_spark::named_field_match_policy::LAST_NON_NULL),
+               cudf::logic_error);
 }
 
 TEST_F(GetJsonObjectTest, NonEmptyNulls)
@@ -369,15 +361,14 @@ TEST_F(GetJsonObjectTest, NonEmptyNulls)
     auto const first   = cudf::slice(first_expected, {offset, input_col->size()}).front();
     auto const last    = cudf::slice(last_expected, {offset, input_col->size()}).front();
     auto const missing = cudf::slice(missing_expected, {offset, input_col->size()}).front();
-    auto const single  = cudf_spark_jni::get_json_object(input, {named_path("k")});
+    auto const single  = cudf_spark::get_json_object(input, {named_path("k")});
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(first, *single);
 
     for (auto const budget : std::array<int64_t, 2>{-1, 1}) {
       SCOPED_TRACE(testing::Message() << "budget=" << budget);
-      auto const first_batch =
-        cudf_spark_jni::get_json_object_multiple_paths(input, paths, budget, -1);
-      auto const last_batch = cudf_spark_jni::get_json_object_multiple_paths(
-        input, paths, budget, -1, cudf_spark_jni::named_field_match_policy::LAST_NON_NULL);
+      auto const first_batch = cudf_spark::get_json_object_multiple_paths(input, paths, budget, -1);
+      auto const last_batch  = cudf_spark::get_json_object_multiple_paths(
+        input, paths, budget, -1, cudf_spark::named_field_match_policy::LAST_NON_NULL);
       ASSERT_EQ(first_batch.size(), paths.size());
       ASSERT_EQ(last_batch.size(), paths.size());
       for (std::size_t i = 0; i < paths.size(); ++i) {
@@ -396,19 +387,19 @@ TEST_F(GetJsonObjectTest, SlicedInputUsesRelativeScratchOffsets)
   auto const input    = cudf::strings_column_view{sliced};
   auto const expected = cudf::test::strings_column_wrapper{"ok"};
   auto const missing  = cudf::test::strings_column_wrapper({""}, {false});
-  auto const single   = cudf_spark_jni::get_json_object(input, {named_path("a")});
+  auto const single   = cudf_spark::get_json_object(input, {named_path("a")});
   ASSERT_EQ(single->size(), 1);
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *single);
 
   std::vector<std::vector<path_spec>> const paths{{named_path("missing")}, {named_path("a")}};
   for (auto const budget : std::array<int64_t, 2>{-1, 1}) {
-    auto const result = cudf_spark_jni::get_json_object_multiple_paths(input, paths, budget, -1);
+    auto const result = cudf_spark::get_json_object_multiple_paths(input, paths, budget, -1);
     ASSERT_EQ(result.size(), 2);
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(missing, *result[0]);
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *result[1]);
 
-    auto const last = cudf_spark_jni::get_json_object_multiple_paths(
-      input, paths, budget, -1, cudf_spark_jni::named_field_match_policy::LAST_NON_NULL);
+    auto const last = cudf_spark::get_json_object_multiple_paths(
+      input, paths, budget, -1, cudf_spark::named_field_match_policy::LAST_NON_NULL);
     ASSERT_EQ(last.size(), 2);
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(missing, *last[0]);
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *last[1]);
@@ -436,12 +427,12 @@ TEST_F(GetJsonObjectTest, SlicedInputRetriesExpandedObject)
   std::vector<std::vector<path_spec>> const paths{{named_path("a")}, {}};
 
   for (auto const& input : std::array{sliced, unsliced}) {
-    auto const single = cudf_spark_jni::get_json_object(input, {named_path("a")});
+    auto const single = cudf_spark::get_json_object(input, {named_path("a")});
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(strings, *single);
-    auto const root = cudf_spark_jni::get_json_object(input, {});
+    auto const root = cudf_spark::get_json_object(input, {});
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(objects, *root);
     for (auto const budget : std::array<int64_t, 2>{-1, 1}) {
-      auto const result = cudf_spark_jni::get_json_object_multiple_paths(input, paths, budget, -1);
+      auto const result = cudf_spark::get_json_object_multiple_paths(input, paths, budget, -1);
       ASSERT_EQ(result.size(), 2);
       ASSERT_EQ(result[0]->size(), 5);
       ASSERT_EQ(result[1]->size(), 5);
@@ -460,16 +451,16 @@ TEST_F(GetJsonObjectTest, SlicedEmptyAndAllNullInputs)
   auto const nulls          = cudf::strings_column_view{slices[1]};
   auto const expected_empty = cudf::test::strings_column_wrapper{};
   auto const expected_nulls = cudf::test::strings_column_wrapper({"", ""}, {false, false});
-  auto const empty_result   = cudf_spark_jni::get_json_object(empty, {named_path("a")});
-  auto const null_result    = cudf_spark_jni::get_json_object(nulls, {named_path("a")});
+  auto const empty_result   = cudf_spark::get_json_object(empty, {named_path("a")});
+  auto const null_result    = cudf_spark::get_json_object(nulls, {named_path("a")});
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected_empty, *empty_result);
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected_nulls, *null_result);
 
   std::vector<std::vector<path_spec>> const paths{{named_path("a")}, {named_path("missing")}};
-  auto const empty_batch = cudf_spark_jni::get_json_object_multiple_paths(
-    empty, paths, 1, -1, cudf_spark_jni::named_field_match_policy::LAST_NON_NULL);
-  auto const null_batch = cudf_spark_jni::get_json_object_multiple_paths(
-    nulls, paths, 1, -1, cudf_spark_jni::named_field_match_policy::LAST_NON_NULL);
+  auto const empty_batch = cudf_spark::get_json_object_multiple_paths(
+    empty, paths, 1, -1, cudf_spark::named_field_match_policy::LAST_NON_NULL);
+  auto const null_batch = cudf_spark::get_json_object_multiple_paths(
+    nulls, paths, 1, -1, cudf_spark::named_field_match_policy::LAST_NON_NULL);
   ASSERT_EQ(empty_batch.size(), 2);
   ASSERT_EQ(null_batch.size(), 2);
   for (auto const& result : empty_batch) {
@@ -481,7 +472,7 @@ TEST_F(GetJsonObjectTest, SlicedEmptyAndAllNullInputs)
 
   auto const zero_prefix = cudf::test::strings_column_wrapper{"", R"({"a":"ok"})"};
   auto const zero_slice  = cudf::strings_column_view{cudf::slice(zero_prefix, {1, 2}).front()};
-  auto const zero_result = cudf_spark_jni::get_json_object(zero_slice, {named_path("a")});
+  auto const zero_result = cudf_spark::get_json_object(zero_slice, {named_path("a")});
   auto const expected    = cudf::test::strings_column_wrapper{"ok"};
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *zero_result);
 }
@@ -527,8 +518,8 @@ TEST_P(GetJsonObjectBoundaryTest, StringAndQuotedObjectBoundaries)
         cudf::test::strings_column_wrapper({prefix + value.unescaped}, {value.valid});
       auto const expected_object = cudf::test::strings_column_wrapper(
         {R"({"a":")" + prefix + value.escaped + R"("})"}, {value.valid});
-      auto const extracted = cudf_spark_jni::get_json_object(input, {named_path("a")});
-      auto const object    = cudf_spark_jni::get_json_object(input, {});
+      auto const extracted = cudf_spark::get_json_object(input, {named_path("a")});
+      auto const object    = cudf_spark::get_json_object(input, {});
       // Nullability follows null presence, so all-valid inputs yield non-nullable outputs.
       CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(expected_string, *extracted);
       CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(expected_object, *object);
@@ -540,14 +531,14 @@ INSTANTIATE_TEST_SUITE_P(PaddingAndQuotes,
                          GetJsonObjectBoundaryTest,
                          testing::Combine(testing::Range(0, 9), testing::Values('"', '\'')));
 
-using cudf_spark_jni::path_instruction_type;
+using cudf_spark::path_instruction_type;
 
 namespace {
 
 using path_list     = std::vector<path_spec>;
 using multi_paths   = std::vector<path_list>;
 using multi_outputs = std::vector<std::unique_ptr<cudf::column>>;
-using cudf_spark_jni::detail::gjo_scan_mode;
+using cudf_spark::detail::gjo_scan_mode;
 
 path_list named(std::initializer_list<std::string> keys)
 {
@@ -567,7 +558,7 @@ auto same_rows(int n, std::string const& row) { return std::vector<std::string>(
 
 multi_outputs run_fused(cudf::strings_column_view const& input, multi_paths const& paths)
 {
-  return cudf_spark_jni::get_json_object_multiple_paths(input, paths, -1, -1);
+  return cudf_spark::get_json_object_multiple_paths(input, paths, -1, -1);
 }
 
 void expect_rows_eq(cudf::column const& col, std::string const& expected, bool all_valid)
@@ -592,7 +583,7 @@ multi_outputs routed(cudf::strings_column_view const& input,
   auto mode         = static_cast<gjo_scan_mode>(-1);
   auto const stream = cudf::get_default_stream();
   auto const mr     = cudf::get_current_device_resource_ref();
-  auto out          = cudf_spark_jni::detail::get_json_object(
+  auto out          = cudf_spark::detail::get_json_object(
     input, paths, budget, -1, last, stream, mr, &routes, &r_per_warp, &mode);
   EXPECT_EQ(routes, expected);
   EXPECT_EQ(mode, scan);
@@ -718,7 +709,7 @@ TEST_F(GetJsonObjectTest, MergedRouteValueKindParity)
   }
   paths.resize(16, named({"r", "sameA"}));
   auto const out    = routed(input, paths, std::vector<char>(16, 1));
-  auto const parent = cudf_spark_jni::get_json_object(input, paths.front());
+  auto const parent = cudf_spark::get_json_object(input, paths.front());
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*parent, *out.at(0));
   auto const nulls = expected_column(same_rows(32, ""), std::vector<bool>(32, false));
   for (std::size_t i = 1; i < out.size(); ++i) {
@@ -916,7 +907,7 @@ TEST_F(GetJsonObjectTest, MultiBatchTailNonDefaultStreamAndResources)
   multi_outputs out;
   {
     auto current = cudf::test::scoped_current_device_resource{temporary_mr};
-    out          = cudf_spark_jni::get_json_object_multiple_paths(
+    out          = cudf_spark::get_json_object_multiple_paths(
       cudf::strings_column_view{col}, paths, -1, 4, stream, output_mr);
     stream.synchronize();
   }
@@ -1071,7 +1062,7 @@ TEST_F(GetJsonObjectTest, MergedRouteCapSaturationDeniesDenseFlatUnsplitAndBatch
   auto mode           = static_cast<gjo_scan_mode>(-1);
   auto const stream   = cudf::get_default_stream();
   auto const mr       = cudf::get_current_device_resource_ref();
-  auto override_split = cudf_spark_jni::detail::get_json_object(
+  auto override_split = cudf_spark::detail::get_json_object(
     input, paths, -1, 4, false, stream, mr, &routes, nullptr, &mode);
   EXPECT_EQ(routes, std::vector<char>(768, 0));
   EXPECT_EQ(mode, gjo_scan_mode::sampled);
@@ -1097,7 +1088,7 @@ TEST_F(GetJsonObjectTest, MergedRouteCapSaturationClampedExactFallbackAdmitsLowM
   auto mode         = static_cast<gjo_scan_mode>(-1);
   auto const stream = cudf::get_default_stream();
   auto const mr     = cudf::get_current_device_resource_ref();
-  auto const out    = cudf_spark_jni::detail::get_json_object(
+  auto const out    = cudf_spark::detail::get_json_object(
     input, paths, -1, 16, false, stream, mr, &routes, nullptr, &mode);
   EXPECT_EQ(routes, std::vector<char>(768, 1));
   EXPECT_EQ(mode, gjo_scan_mode::exact);
@@ -1139,7 +1130,7 @@ TEST_F(GetJsonObjectTest, MergedRouteCapSaturationRootedBudgetSplitAdmitsWideAnd
   auto mode           = static_cast<gjo_scan_mode>(-1);
   auto const stream   = cudf::get_default_stream();
   auto const mr       = cudf::get_current_device_resource_ref();
-  auto override_split = cudf_spark_jni::detail::get_json_object(
+  auto override_split = cudf_spark::detail::get_json_object(
     input, paths, -1, 4, false, stream, mr, &routes, nullptr, &mode);
   EXPECT_EQ(routes, std::vector<char>(768, 0));
   EXPECT_EQ(mode, gjo_scan_mode::exact);
@@ -1259,7 +1250,7 @@ TEST_F(GetJsonObjectTest, MergedRouteEdgeCaseParity)
     auto const input  = cudf::strings_column_view{col};
     auto const merged = routed(input, paths, std::vector<char>(8, 1));
     for (std::size_t i = 0; i < paths.size(); ++i) {
-      auto const oracle = cudf_spark_jni::get_json_object(input, paths[i]);
+      auto const oracle = cudf_spark::get_json_object(input, paths[i]);
       CUDF_TEST_EXPECT_COLUMNS_EQUAL(*oracle, *merged[i]);
     }
   }
@@ -1291,7 +1282,7 @@ TEST_F(GetJsonObjectTest, MergedRouteCompactContainerRawEligibility)
     auto const col    = col_from(rows);
     auto const input  = cudf::strings_column_view{col};
     auto const merged = routed(input, paths, std::vector<char>(8, 1));
-    auto const oracle = cudf_spark_jni::get_json_object(input, paths.front());
+    auto const oracle = cudf_spark::get_json_object(input, paths.front());
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(*oracle, *merged[0]);
     // Sample rows keep the healthy container; the other rows carry the case container.
     std::vector<std::string> values(64, expected);
@@ -1333,8 +1324,7 @@ TEST_F(GetJsonObjectTest, MergedRouteDeepPairRowsParity)
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(expected_column(expected, valid_all), *merged[0]);
   // Misses at the deepest level agree with the single-path evaluator per path.
   for (std::size_t i = 1; i < merged.size(); ++i) {
-    CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*cudf_spark_jni::get_json_object(input, paths[i]),
-                                        *merged[i]);
+    CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*cudf_spark::get_json_object(input, paths[i]), *merged[i]);
   }
 }
 
@@ -1382,7 +1372,7 @@ TEST_F(GetJsonObjectTest, ParallelOverrideForcesBatchWidth)
   auto mode         = static_cast<gjo_scan_mode>(-1);
   auto const stream = cudf::get_default_stream();
   auto const mr     = cudf::get_current_device_resource_ref();
-  auto const out    = cudf_spark_jni::detail::get_json_object(
+  auto const out    = cudf_spark::detail::get_json_object(
     cudf::strings_column_view{col}, paths, -1, 4, false, stream, mr, &routes, &r_per_warp, &mode);
   EXPECT_EQ(routes, std::vector<char>(8, 1));
   EXPECT_EQ(r_per_warp, 1);
@@ -1422,7 +1412,7 @@ TEST_F(GetJsonObjectTest, MergedRouteBucketProbeAndPartitionedCapDeny)
     auto mode         = static_cast<gjo_scan_mode>(-1);
     auto const stream = cudf::get_default_stream();
     auto const mr     = cudf::get_current_device_resource_ref();
-    auto const split  = cudf_spark_jni::detail::get_json_object(
+    auto const split  = cudf_spark::detail::get_json_object(
       input, paths, -1, 37, false, stream, mr, &routes, nullptr, &mode);
     EXPECT_EQ(routes, std::vector<char>(768, 0));
     EXPECT_EQ(mode, gjo_scan_mode::sampled);
@@ -1471,8 +1461,8 @@ TEST_F(GetJsonObjectTest, MergedRouteBucketProbeAndPartitionedCapDeny)
         paths.push_back(named({k_name(p)}));
       }
       auto const out = routed(input, paths, std::vector<char>(p_count, 0), gjo_scan_mode::sampled);
-      auto const oracle_first = cudf_spark_jni::get_json_object(input, paths.front());
-      auto const oracle_last  = cudf_spark_jni::get_json_object(input, paths.back());
+      auto const oracle_first = cudf_spark::get_json_object(input, paths.front());
+      auto const oracle_last  = cudf_spark::get_json_object(input, paths.back());
       CUDF_TEST_EXPECT_COLUMNS_EQUAL(*oracle_first, *out.front());
       CUDF_TEST_EXPECT_COLUMNS_EQUAL(*oracle_last, *out.back());
     }
@@ -1844,7 +1834,7 @@ void verify_partitioned_cap_bucket_parity(int parents, int per_parent)
   for (int r = 0; r < parents; ++r) {
     int const base = r * per_parent;
     for (int off : {0, 1, per_parent / 2, per_parent - 2, per_parent - 1}) {
-      auto const oracle = cudf_spark_jni::get_json_object(input, paths[base + off]);
+      auto const oracle = cudf_spark::get_json_object(input, paths[base + off]);
       CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*oracle, *out[base + off]);
     }
   }
@@ -1890,7 +1880,7 @@ void verify_sig_collision_bucket_parity()
   for (int r = 0; r < 2; ++r) {
     int const base = r * 40;
     for (int idx : {0, 10, 15, 16, 31, 32, 39}) {
-      auto const oracle = cudf_spark_jni::get_json_object(input, paths[base + idx]);
+      auto const oracle = cudf_spark::get_json_object(input, paths[base + idx]);
       CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*oracle, *out[base + idx]);
     }
   }
@@ -1926,7 +1916,7 @@ void verify_half_warp_bucket_parity()
   auto const out =
     routed(input, paths, std::vector<char>(paths.size(), 1), gjo_scan_mode::sampled, -1, false, 2);
   for (int idx : {0, 1, 2, 3, 3 + 7, 3 + 15, 3 + 16, 3 + 31, 3 + 32, 3 + 39}) {
-    auto const oracle = cudf_spark_jni::get_json_object(input, paths[idx]);
+    auto const oracle = cudf_spark::get_json_object(input, paths[idx]);
     CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*oracle, *out[idx]);
   }
 }
@@ -1949,4 +1939,197 @@ TEST_F(GetJsonObjectTest, MergedRouteCooperativeBucketScanParity)
   // group_base=16 (odd rows) across both a small serial bucket (3) and a wide bucket (40, 3
   // chunks).
   verify_half_warp_bucket_parity();
+}
+
+TEST_F(GetJsonObjectTest, SparkJsonPathParserParity)
+{
+  using cudf_spark::inspect_json_path;
+  using cudf_spark::json_path_instruction;
+  using cudf_spark::json_path_parse_status;
+  using cudf_spark::parse_json_path;
+  using cudf_spark::path_instruction_type;
+
+  // Root
+  auto const root = parse_json_path("$");
+  ASSERT_TRUE(root.has_value());
+  EXPECT_TRUE(root->empty());
+
+  // Equivalence of dot and single-quoted bracket field names
+  std::vector<json_path_instruction> const expected_bicycle{
+    {path_instruction_type::NAMED, "store", -1}, {path_instruction_type::NAMED, "bicycle", -1}};
+  for (auto const* p :
+       {"$.store.bicycle", "$['store'].bicycle", "$.store['bicycle']", "$['store']['bicycle']"}) {
+    EXPECT_EQ(parse_json_path(p), std::optional{expected_bicycle}) << p;
+  }
+
+  // Spaces, colons, dots/brackets/backslashes inside quoted names, and leading '*' in ['*foo']
+  EXPECT_EQ(parse_json_path("$['key with spaces']"),
+            (std::optional<std::vector<json_path_instruction>>{
+              {{path_instruction_type::NAMED, "key with spaces", -1}}}));
+  EXPECT_EQ(parse_json_path("$.zip code"),
+            (std::optional<std::vector<json_path_instruction>>{
+              {{path_instruction_type::NAMED, "zip code", -1}}}));
+  EXPECT_EQ(parse_json_path("$.fb:testid"),
+            (std::optional<std::vector<json_path_instruction>>{
+              {{path_instruction_type::NAMED, "fb:testid", -1}}}));
+  EXPECT_EQ(parse_json_path(R"($['a.b[0]\\c'])"),
+            (std::optional<std::vector<json_path_instruction>>{
+              {{path_instruction_type::NAMED, R"(a.b[0]\\c)", -1}}}));
+  EXPECT_EQ(parse_json_path("$['*foo']"),
+            (std::optional<std::vector<json_path_instruction>>{
+              {{path_instruction_type::NAMED, "*foo", -1}}}));
+
+  // Subscripts, array wildcards, and RegexParsers token-boundary whitespace (`['` and `']` are
+  // atomic 2-char literals in Spark's JsonPathParser, while `[` / `*` / `]` are separate tokens).
+  std::vector<json_path_instruction> const expected_complex{
+    {path_instruction_type::NAMED, "store", -1},
+    {path_instruction_type::INDEX, "", 0},
+    {path_instruction_type::WILDCARD, "", -1},
+    {path_instruction_type::NAMED, "title", -1}};
+  EXPECT_EQ(parse_json_path("  $ . store[ 0 ][ * ] ['title']  "), std::optional{expected_complex});
+  EXPECT_FALSE(parse_json_path("$[ 'title' ]").has_value());
+
+  // SPARK-46761 question-mark toggle
+  EXPECT_TRUE(parse_json_path("$.?", /*allow_quoted_question_mark=*/true).has_value());
+  EXPECT_TRUE(parse_json_path("$.?", /*allow_quoted_question_mark=*/false).has_value());
+  EXPECT_TRUE(parse_json_path("$['?']", /*allow_quoted_question_mark=*/true).has_value());
+  EXPECT_FALSE(parse_json_path("$['?']", /*allow_quoted_question_mark=*/false).has_value());
+  EXPECT_TRUE(parse_json_path("$['a?b']", /*allow_quoted_question_mark=*/true).has_value());
+  EXPECT_FALSE(parse_json_path("$['a?b']", /*allow_quoted_question_mark=*/false).has_value());
+
+  // Malformed paths, object wildcards (`.*` / `['*']`), recursive descent, and oversized indices
+  auto const oversized = "$[" + std::string(100, '9') + "]";
+  for (std::string const& bad : std::vector<std::string>{"",
+                                                         "store",
+                                                         "$.",
+                                                         "$[",
+                                                         "$[]",
+                                                         "$[-1]",
+                                                         "$[abc]",
+                                                         "$['']",
+                                                         "$['unterminated]",
+                                                         "$['a'b']",
+                                                         "$..no_recursive",
+                                                         "$.*",
+                                                         "$['*']",
+                                                         "$.a.*",
+                                                         "$.a['*'].b",
+                                                         "$[2147483648]",
+                                                         oversized}) {
+    auto const inspected = inspect_json_path(bad);
+    EXPECT_EQ(inspected.status, json_path_parse_status::ALWAYS_NULL) << bad;
+    EXPECT_FALSE(parse_json_path(bad).has_value()) << bad;
+  }
+
+  // Depth boundary: 16 succeeds, 17 reports DEPTH_EXCEEDED / throws std::invalid_argument
+  std::string path16 = "$";
+  for (int i = 0; i < cudf_spark::MAX_JSON_PATH_DEPTH; ++i) {
+    path16 += ".f" + std::to_string(i);
+  }
+  auto const ok16 = inspect_json_path(path16);
+  EXPECT_EQ(ok16.status, json_path_parse_status::OK);
+  EXPECT_EQ(ok16.instructions.size(), static_cast<std::size_t>(cudf_spark::MAX_JSON_PATH_DEPTH));
+
+  std::string const path17 = path16 + ".extra";
+  auto const over17        = inspect_json_path(path17);
+  EXPECT_EQ(over17.status, json_path_parse_status::DEPTH_EXCEEDED);
+  EXPECT_EQ(over17.instructions.size(),
+            static_cast<std::size_t>(cudf_spark::MAX_JSON_PATH_DEPTH + 1));
+  EXPECT_THROW(parse_json_path(path17), std::invalid_argument);
+}
+
+TEST_F(GetJsonObjectTest, StringOverloadsAndJsonTupleParityAndMemoryResource)
+{
+  std::string const store_json =
+    R"({"store":{"fruit":[{"weight":8,"type":"apple"},{"weight":9,"type":"pear"}],)"
+    R"("basket":[[1,2,{"b":"y","a":"x"}],[3,4],[5,6]],"bicycle":{"price":19.95,"color":"red"}},)"
+    R"("zip code":"94025","fb:testid":"1234"})";
+
+  cudf::test::strings_column_wrapper store_col{store_json, R"({"zip code":null})"};
+  cudf::strings_column_view const store_view{store_col};
+
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(
+    *cudf_spark::get_json_object(store_view, "$.store['bicycle']"),
+    expected_column({R"({"price":19.95,"color":"red"})", ""}, {true, false}));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*cudf_spark::get_json_object(store_view, "$.store.fruit[*].type"),
+                                 expected_column({R"(["apple","pear"])", ""}, {true, false}));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(
+    *cudf_spark::get_json_object(store_view, "$.store.basket[*][*]"),
+    expected_column({R"([1,2,{"b":"y","a":"x"},3,4,5,6])", ""}, {true, false}));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*cudf_spark::get_json_object(store_view, "$.zip code"),
+                                 expected_column({"94025", ""}, {true, false}));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*cudf_spark::get_json_object(store_view, "$.*"),
+                                 expected_column({"", ""}, {false, false}));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*cudf_spark::get_json_object(store_view, "$..bad"),
+                                 expected_column({"", ""}, {false, false}));
+
+  // Multi-path string overload on sliced input with custom stream & mr + invalid/wildcard entries
+  cudf::test::strings_column_wrapper backing(
+    {"unused_prefix", R"({"f1":"v1","f1":"v1_last","b.c":[10,20],"f3":null})", R"([1,2,3])", ""},
+    {true, true, true, false});
+  auto const sliced      = cudf::slice(backing, {1, 4}).front();
+  auto const sliced_view = cudf::strings_column_view{sliced};
+
+  auto stream       = cuda::stream{cuda::device_ref{rmm::get_current_cuda_device().value()}};
+  auto output_mr    = rmm::mr::statistics_resource_adaptor{cudf::get_current_device_resource_ref()};
+  auto temporary_mr = rmm::mr::statistics_resource_adaptor{cudf::get_current_device_resource_ref()};
+  cudf::get_default_stream().sync();
+
+  std::vector<std::string> const multi_query{"$.f1", "$['b.c'][1]", "$.*", "$['unterminated"};
+  for (int64_t const budget : std::array<int64_t, 2>{-1, 1}) {
+    std::vector<std::unique_ptr<cudf::column>> multi_out;
+    {
+      auto scoped = cudf::test::scoped_current_device_resource{temporary_mr};
+      multi_out   = cudf_spark::get_json_object_multiple_paths(
+        sliced_view, multi_query, budget, -1, stream, output_mr);
+      stream.sync();
+    }
+    std::size_t expected_bytes = 0;
+    for (auto const& c : multi_out) {
+      expected_bytes += c->alloc_size();
+    }
+    EXPECT_EQ(output_mr.get_bytes_counter().value, expected_bytes);
+    EXPECT_EQ(temporary_mr.get_bytes_counter().value, 0);
+
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*multi_out[0],
+                                   expected_column({"v1", "", ""}, {true, false, false}));
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*multi_out[1],
+                                   expected_column({"20", "", ""}, {true, false, false}));
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*multi_out[2],
+                                   expected_column({"", "", ""}, {false, false, false}));
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*multi_out[3],
+                                   expected_column({"", "", ""}, {false, false, false}));
+    multi_out.clear();
+    stream.sync();
+    EXPECT_EQ(output_mr.get_bytes_counter().value, 0);
+  }
+
+  // json_tuple (LAST_NON_NULL duplicate handling, non-object rows -> all null, exact mr accounting)
+  std::vector<std::string> const tuple_fields{"f1", "b.c", "f3", "missing"};
+  for (int64_t const budget : std::array<int64_t, 2>{-1, 1}) {
+    std::vector<std::unique_ptr<cudf::column>> tuple_out;
+    {
+      auto scoped = cudf::test::scoped_current_device_resource{temporary_mr};
+      tuple_out = cudf_spark::json_tuple(sliced_view, tuple_fields, budget, -1, stream, output_mr);
+      stream.sync();
+    }
+    std::size_t expected_bytes = 0;
+    for (auto const& c : tuple_out) {
+      expected_bytes += c->alloc_size();
+    }
+    EXPECT_EQ(output_mr.get_bytes_counter().value, expected_bytes);
+    EXPECT_EQ(temporary_mr.get_bytes_counter().value, 0);
+
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*tuple_out[0],
+                                   expected_column({"v1_last", "", ""}, {true, false, false}));
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*tuple_out[1],
+                                   expected_column({"[10,20]", "", ""}, {true, false, false}));
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*tuple_out[2],
+                                   expected_column({"", "", ""}, {false, false, false}));
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*tuple_out[3],
+                                   expected_column({"", "", ""}, {false, false, false}));
+    tuple_out.clear();
+    stream.sync();
+    EXPECT_EQ(output_mr.get_bytes_counter().value, 0);
+  }
 }

@@ -162,6 +162,3 @@ ConfigureTest(FROM_JSON
 
 ConfigureTest(PAGEABLE_POOL
     pageable_pool.cpp)
-
-ConfigureTest(GET_JSON_OBJECT
-    get_json_object.cpp)

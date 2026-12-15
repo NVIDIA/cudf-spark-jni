@@ -243,6 +243,7 @@ add_library(
   cudf_spark_lib ${_cudf_spark_lib_type}
   src/decimal_utils.cu
   src/exception_with_row_index_utilities.cu
+  src/get_json_object.cu
   src/multiply.cu
   src/round_float.cu
   src/utilities.cu

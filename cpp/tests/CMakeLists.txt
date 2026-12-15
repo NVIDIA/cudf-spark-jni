@@ -14,6 +14,11 @@
 
 add_library(cudf_spark_lib_test_common OBJECT)
 
+target_include_directories(
+  cudf_spark_lib_test_common
+  PUBLIC "$<BUILD_INTERFACE:${CUDF_SPARK_LIB_SOURCE_DIR}/src>"
+)
+
 target_compile_options(
   cudf_spark_lib_test_common
   PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CUDF_CXX_FLAGS}>"
@@ -58,6 +63,7 @@ function(ConfigureNativeTest CMAKE_TEST_NAME)
 endfunction()
 
 ConfigureNativeTest(CUDF_SPARK_LIB cudf_spark_lib.cpp)
+ConfigureNativeTest(GET_JSON_OBJECT get_json_object.cpp)
 ConfigureNativeTest(MULTIPLY multiply.cpp)
 ConfigureNativeTest(ROUND round.cpp)
 ConfigureNativeTest(EXCEPTION_WITH_ROW_INDEX exception_with_row_index.cpp)

@@ -54,7 +54,7 @@ cmake --install target/native-lib-build
 |---|---|---|
 | `CUDF_SPARK_LIB_BUILD_SHARED` | `AUTO` | Library type for `cudf_spark_lib`: `AUTO` (matches `BUILD_SHARED_LIBS` if set, otherwise matches whether `cudf::cudf` is shared or static), `ON`/`TRUE`/`YES`/`1` (`SHARED`, requires shared `cudf::cudf`), or `OFF`/`FALSE`/`NO`/`0` (`STATIC`). |
 | `CUDF_USE_PER_THREAD_DEFAULT_STREAM` | Inherited from `cudf::cudf` | Per-thread default stream (PTDS) mode (`CUDA_API_PER_THREAD_DEFAULT_STREAM` and `CUDF_USE_PER_THREAD_DEFAULT_STREAM`) is inherited directly from `cudf::cudf`. Explicitly passing a value that disagrees with the installed `cudf::cudf` target fails CMake configuration (pass `-UCUDF_USE_PER_THREAD_DEFAULT_STREAM` to clear any cached value). |
-| `BUILD_TESTS` | `OFF` | Build standalone GoogleTest binaries (`CUDF_SPARK_LIB`, `MULTIPLY`, `ROUND`, `EXCEPTION_WITH_ROW_INDEX`, `UTILITIES_BITMASK`) and the installed-package external C++ consumer smoke test (`CUDF_SPARK_LIB_CONSUMER_SMOKE`). |
+| `BUILD_TESTS` | `OFF` | Build standalone GoogleTest binaries (`CUDF_SPARK_LIB`, `GET_JSON_OBJECT`, `MULTIPLY`, `ROUND`, `EXCEPTION_WITH_ROW_INDEX`, `UTILITIES_BITMASK`) and the installed-package external C++ consumer smoke test (`CUDF_SPARK_LIB_CONSUMER_SMOKE`). |
 | `CUDF_SPARK_LIB_INSTALL` | `ON` | Install `cudf_spark_lib`, `<cudf_spark/...>` headers, and `cudf_spark_lib-config.cmake`. |
 | `HIDE_PRIVATE_CUDA_SYMBOLS` | `ON` | Exclude private static CUDA toolkit archives from dynamic exports when building shared `libcudf_spark_lib.so`. |
 
@@ -100,6 +100,7 @@ Public headers are installed under `<cudf_spark/...>` in canonical `namespace cu
 | `<cudf_spark/multiply.hpp>` | `cudf_spark::multiply` (Column-Column, Column-Scalar, Scalar-Column for `INT8`, `INT16`, `INT32`, `INT64`, `FLOAT32`, `FLOAT64`) |
 | `<cudf_spark/decimal_utils.hpp>` | `cudf_spark::multiply_decimal128`, `divide_decimal128`, `integer_divide_decimal128`, `remainder_decimal128`, `add_decimal128`, `sub_decimal128`, `floating_point_to_decimal` |
 | `<cudf_spark/round_float.hpp>` | `cudf_spark::round` (`HALF_UP` for Spark `round`, `HALF_EVEN` for Spark `bround`, supporting integral, floating-point, and fixed-point columns with optional ANSI overflow checking) |
+| `<cudf_spark/get_json_object.hpp>` | `cudf_spark::inspect_json_path`, `parse_json_path`, `get_json_object` (raw JSONPath string or pre-parsed instructions), `get_json_object_multiple_paths` (bounded-memory multi-path extraction), `json_tuple` (`LAST_NON_NULL` duplicate-key semantics) |
 | `<cudf_spark/exception_with_row_index.hpp>` | `cudf_spark::exception_with_row_index` thrown in ANSI mode with the first offending row index |
 | `<cudf_spark/exception_with_row_index_utilities.hpp>` | `cudf_spark::throw_row_error_if_any` helper for ANSI overflow checks |
 | `<cudf_spark/utilities.hpp>` | `cudf_spark::is_basic_spark_numeric`, `cudf_spark::bitmask_bitwise_or` |
@@ -175,6 +176,26 @@ auto brounded = cudf_spark::round(
 ```
 
 > **Note (Kernel Primitive Scope)**: `cudf_spark::round` is a low-level kernel primitive and does not include every Spark-specific host edge case currently handled in `cudf-spark`'s Scala expression layer (`GpuRoundBase`)—for example, non-ANSI `INT64` `scale = -19` overflow wrapping (`6000000000000000000` rounds to `0` in `libcudf` vs. `-8446744073709551616` in Spark), floating-point `-0.0` normalization and extreme `decimal_places` handling, or Catalyst Decimal output precision/scale adjustments.
+
+### 4. `get_json_object` and `json_tuple`
+
+```cpp
+#include <cudf_spark/get_json_object.hpp>
+
+// Plan-time inspection without exceptions (OK, ALWAYS_NULL, or DEPTH_EXCEEDED > 16)
+auto inspected = cudf_spark::inspect_json_path("$.store.book[*]['title']");
+
+// Single-path extraction directly from a Spark JSONPath string (malformed paths -> all NULLs)
+auto col = cudf_spark::get_json_object(json_strings_view, "$.store.book[0].title", stream, mr);
+
+// Multi-path extraction sharing scan/trie work within a soft scratch-memory budget
+auto cols = cudf_spark::get_json_object_multiple_paths(
+  json_strings_view, {"$.a", "$['b.c']", "$.items[*].id"}, memory_budget_bytes, -1, stream, mr);
+
+// Spark json_tuple(json_col, "f1", "f2", ...) with LAST_NON_NULL duplicate-field semantics
+auto tuple_cols = cudf_spark::json_tuple(
+  json_strings_view, {"f1", "f2", "f3"}, memory_budget_bytes, -1, stream, mr);
+```
 
 ## Migrating Additional Kernel Modules into `cpp/`
 

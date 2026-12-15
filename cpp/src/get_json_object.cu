@@ -14,25 +14,20 @@
  * limitations under the License.
  */
 
-#include "get_json_object.hpp"
 #include "get_json_object_detail.hpp"
 #include "json_parser.cuh"
 #include "nvtx_ranges.hpp"
-#include "utilities/iterator.cuh"
 
 #include <cudf/column/column_device_view.cuh>
 #include <cudf/column/column_factories.hpp>
-#include <cudf/detail/offsets_iterator_factory.cuh>
-#include <cudf/detail/utilities/cuda.cuh>
-#include <cudf/detail/utilities/stream_pool.hpp>
-#include <cudf/detail/utilities/vector_factories.hpp>
-#include <cudf/strings/detail/strings_children.cuh>
+#include <cudf/null_mask.hpp>
 #include <cudf/strings/string_view.cuh>
 #include <cudf/strings/strings_column_view.hpp>
 #include <cudf/strings/utilities.hpp>
 #include <cudf/types.hpp>
 #include <cudf/utilities/error.hpp>
 #include <cudf/utilities/memory_resource.hpp>
+#include <cudf/utilities/pinned_memory.hpp>
 #include <cudf/utilities/span.hpp>
 
 #include <rmm/device_uvector.hpp>
@@ -40,6 +35,7 @@
 #include <cub/block/block_reduce.cuh>
 #include <cub/device/device_memcpy.cuh>
 #include <cub/device/device_scan.cuh>
+#include <cub/warp/warp_reduce.cuh>
 #include <cuda/atomic>
 #include <cuda/buffer>
 #include <cuda/cmath>
@@ -55,24 +51,172 @@
 #include <cuda/stream>
 #include <cuda_runtime_api.h>
 
+#include <cudf_spark/get_json_object.hpp>
+
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
-namespace cudf_spark_jni {
+namespace cudf_spark {
 
 inline constexpr std::size_t warp_size = 32;
 
 namespace detail {
+
+struct input_offsets {
+  std::byte const* data{nullptr};
+  uint8_t width{sizeof(int32_t)};
+
+  input_offsets() = default;
+  CUDF_HOST_DEVICE input_offsets(std::byte const* raw,
+                                 cudf::data_type dtype,
+                                 cudf::size_type offset = 0)
+    : data(raw + static_cast<int64_t>(offset) *
+                   (dtype.id() == cudf::type_id::INT32 ? int64_t{4} : int64_t{8})),
+      width(dtype.id() == cudf::type_id::INT32 ? uint8_t{4} : uint8_t{8})
+  {
+  }
+
+  static input_offsets from_column(cudf::column_view const& col, cudf::size_type offset = 0)
+  {
+    CUDF_EXPECTS(col.type().id() == cudf::type_id::INT32 || col.type().id() == cudf::type_id::INT64,
+                 "Unexpected offsets column type");
+    return input_offsets{col.head<std::byte>(), col.type(), offset};
+  }
+
+  __device__ inline int64_t operator[](cudf::size_type idx) const
+  {
+    auto const* p = data + static_cast<int64_t>(idx) * width;
+    return width == sizeof(int32_t) ? static_cast<int64_t>(*reinterpret_cast<int32_t const*>(p))
+                                    : *reinterpret_cast<int64_t const*>(p);
+  }
+};
+
+__device__ inline void write_offset(std::byte* base,
+                                    cudf::data_type dtype,
+                                    cudf::size_type idx,
+                                    int64_t value)
+{
+  if (dtype.id() == cudf::type_id::INT32) {
+    reinterpret_cast<int32_t*>(base)[idx] = static_cast<int32_t>(value);
+  } else {
+    reinterpret_cast<int64_t*>(base)[idx] = value;
+  }
+}
+
+template <typename T>
+class pinned_buffer {
+ public:
+  pinned_buffer() = default;
+  pinned_buffer(std::size_t count, cuda::stream_ref stream)
+    : mr_(cudf::get_pinned_memory_resource()), stream_(stream), count_(count)
+  {
+    if (count_ > 0) {
+      data_ = static_cast<T*>(mr_.allocate(stream_, count_ * sizeof(T), alignof(T)));
+    }
+  }
+  pinned_buffer(pinned_buffer const&)            = delete;
+  pinned_buffer& operator=(pinned_buffer const&) = delete;
+  pinned_buffer(pinned_buffer&& other) noexcept
+    : mr_(other.mr_),
+      stream_(other.stream_),
+      data_(std::exchange(other.data_, nullptr)),
+      count_(std::exchange(other.count_, 0))
+  {
+  }
+  pinned_buffer& operator=(pinned_buffer&& other) noexcept
+  {
+    if (this != &other) {
+      release();
+      mr_     = other.mr_;
+      stream_ = other.stream_;
+      data_   = std::exchange(other.data_, nullptr);
+      count_  = std::exchange(other.count_, 0);
+    }
+    return *this;
+  }
+  ~pinned_buffer() noexcept { release(); }
+
+  [[nodiscard]] T* data() noexcept { return data_; }
+  [[nodiscard]] T const* data() const noexcept { return data_; }
+  [[nodiscard]] T* begin() noexcept { return data_; }
+  [[nodiscard]] T* end() noexcept { return data_ + count_; }
+  [[nodiscard]] T& operator[](std::size_t i) noexcept { return data_[i]; }
+  [[nodiscard]] T const& operator[](std::size_t i) const noexcept { return data_[i]; }
+
+ private:
+  void release() noexcept
+  {
+    if (data_ != nullptr) {
+      mr_.deallocate(stream_, data_, count_ * sizeof(T), alignof(T));
+      data_  = nullptr;
+      count_ = 0;
+    }
+  }
+
+  rmm::host_device_async_resource_ref mr_{cudf::get_pinned_memory_resource()};
+  cuda::stream_ref stream_{cudf::get_default_stream()};
+  T* data_{nullptr};
+  std::size_t count_{0};
+};
+
+struct scoped_fork_stream {
+  cudaStream_t child{nullptr};
+  cudaEvent_t fork_ev{nullptr};
+  cudaEvent_t join_ev{nullptr};
+
+  explicit scoped_fork_stream(cuda::stream_ref parent)
+  {
+    CUDF_CUDA_TRY(cudaStreamCreateWithFlags(&child, cudaStreamNonBlocking));
+    CUDF_CUDA_TRY(cudaEventCreateWithFlags(&fork_ev, cudaEventDisableTiming));
+    CUDF_CUDA_TRY(cudaEventCreateWithFlags(&join_ev, cudaEventDisableTiming));
+    CUDF_CUDA_TRY(cudaEventRecord(fork_ev, parent.get()));
+    CUDF_CUDA_TRY(cudaStreamWaitEvent(child, fork_ev, 0));
+  }
+  scoped_fork_stream(scoped_fork_stream const&)            = delete;
+  scoped_fork_stream& operator=(scoped_fork_stream const&) = delete;
+
+  void join(cuda::stream_ref parent) const
+  {
+    CUDF_CUDA_TRY(cudaEventRecord(join_ev, child));
+    CUDF_CUDA_TRY(cudaStreamWaitEvent(parent.get(), join_ev, 0));
+  }
+
+  ~scoped_fork_stream() noexcept
+  {
+    if (join_ev != nullptr) { (void)cudaEventDestroy(join_ev); }
+    if (fork_ev != nullptr) { (void)cudaEventDestroy(fork_ev); }
+    if (child != nullptr) { (void)cudaStreamDestroy(child); }
+  }
+};
+
+std::unique_ptr<cudf::column> make_all_null_strings_column(cudf::size_type rows,
+                                                           cuda::stream_ref stream,
+                                                           rmm::device_async_resource_ref mr)
+{
+  if (rows == 0) { return cudf::make_empty_column(cudf::type_id::STRING); }
+  auto offsets = cudf::make_numeric_column(
+    cudf::data_type{cudf::type_id::INT32}, rows + 1, cudf::mask_state::UNALLOCATED, stream, mr);
+  CUDF_CUDA_TRY(cudaMemsetAsync(offsets->mutable_view().data<int32_t>(),
+                                0,
+                                (static_cast<std::size_t>(rows) + 1) * sizeof(int32_t),
+                                stream.get()));
+  auto mask = cudf::create_null_mask(rows, cudf::mask_state::ALL_NULL, stream, mr);
+  return cudf::make_strings_column(
+    rows, std::move(offsets), cuda::device_buffer<char>{stream, mr}, rows, std::move(mask));
+}
 
 __device__ inline void set_device_flag(int8_t* flag)
 {
@@ -689,7 +833,7 @@ __device__ named_path_selection select_last_non_null(json_parser& p,
 // One path's borrowed instructions, row-slot offsets, output views, scratch and retry marker.
 struct json_path_processing_data {
   cudf::device_span<path_instruction const> path_commands;
-  cudf::detail::input_offsetalator offsets;
+  input_offsets offsets;
   // First input offset for sliced scratch; exact-size retry offsets start at zero.
   int64_t base_offset;
   cuda::std::pair<char const*, cudf::size_type>* out_stringviews;
@@ -1152,7 +1296,7 @@ walk_request_row(char const* row, int64_t len, request_limit limit, request_pref
 
 // Launch once with 256 threads. Offsets are slice-based; chars still points to the allocation base.
 template <bool sample_members>
-__global__ void scan_request_kernel(cudf::detail::input_offsetalator offsets,
+__global__ void scan_request_kernel(input_offsets offsets,
                                     char const* chars,
                                     cudf::size_type rows,
                                     int64_t budget,
@@ -1265,7 +1409,7 @@ __global__ void scan_request_kernel(cudf::detail::input_offsetalator offsets,
 }
 
 // Each row stays on one thread; a decisive deny stops that thread's walk.
-__global__ void scan_exact_admission(cudf::detail::input_offsetalator offsets,
+__global__ void scan_exact_admission(input_offsets offsets,
                                      char const* chars,
                                      cudf::size_type rows,
                                      request_limit limit,
@@ -1620,9 +1764,10 @@ __launch_bounds__(k_merged_block_size, k_merged_min_blocks_per_sm) CUDF_KERNEL
                                            merged_trie_view trie,
                                            int8_t* depth_error)
 {
-  using record        = cuda::std::conditional_t<R == 1, merged_path_out, merged_path_packed>;
-  constexpr int width = warp_size / R;
-  auto const row = static_cast<cudf::size_type>(cudf::detail::grid_1d::global_thread_id() / width);
+  using record          = cuda::std::conditional_t<R == 1, merged_path_out, merged_path_packed>;
+  constexpr int width   = warp_size / R;
+  auto const global_tid = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  auto const row        = static_cast<cudf::size_type>(global_tid / width);
   if (row >= input.size()) { return; }
   auto const lane     = threadIdx.x % warp_size;
   auto const row_lane = lane % width;
@@ -2060,7 +2205,7 @@ grouped_routes plan_routes(path_batch const& paths,
 
 // Mixed launch data stays live until readback has ordered both streams.
 struct grouped_upload {
-  cudf::detail::host_vector<std::byte> host;
+  pinned_buffer<std::byte> host;
   cuda::device_buffer<std::byte> device;
 };
 
@@ -2087,16 +2232,25 @@ std::optional<grouped_upload> launch_grouped(
 {
   auto const mr = cudf::get_current_device_resource_ref();
   if (routes.merged.empty()) {
-    auto data = cudf::detail::make_device_uvector_async(host_paths, stream, mr);
-    kernel_launcher::exec(input, data, depth_error, use_last_non_null, stream);
-    return std::nullopt;
+    auto const bytes = host_paths.size() * sizeof(json_path_processing_data);
+    pinned_buffer<std::byte> host(bytes, stream);
+    cuda::device_buffer<std::byte> device(stream, mr, bytes, cuda::no_init);
+    if (bytes > 0) {
+      std::memcpy(host.data(), host_paths.data(), bytes);
+      CUDF_CUDA_TRY(
+        cudaMemcpyAsync(device.data(), host.data(), bytes, cudaMemcpyDefault, stream.get()));
+    }
+    auto const span = cudf::device_span<json_path_processing_data>{
+      reinterpret_cast<json_path_processing_data*>(device.data()), host_paths.size()};
+    kernel_launcher::exec(input, span, depth_error, use_last_non_null, stream);
+    return grouped_upload{std::move(host), std::move(device)};
   }
   auto const depth         = routes.deep ? k_merged_deep_max_depth : k_merged_max_depth;
   auto plan                = build_merged_named_plan(paths, routes.merged, depth);
   constexpr auto alignment = alignof(json_path_processing_data);
   auto const group_begin   = (plan.h_blob.size() + alignment - 1) & ~(alignment - 1);
   auto const bytes         = group_begin + host_paths.size() * sizeof(json_path_processing_data);
-  auto host                = cudf::detail::make_pinned_vector_async<std::byte>(bytes, stream);
+  pinned_buffer<std::byte> host(bytes, stream);
   cuda::device_buffer<std::byte> device(stream, mr, bytes, cuda::no_init);
   std::memcpy(host.data(), plan.h_blob.data(), plan.h_blob.size());
   auto* h               = host.data() + group_begin;
@@ -2118,11 +2272,12 @@ std::optional<grouped_upload> launch_grouped(
   if (general.empty()) {
     launch_merged_named(input, merged, plan, max_row_size, depth_error, rows_per_warp_out, stream);
   } else {
-    auto fork = cudf::detail::fork_streams(stream, 1);
-    stream_sync_guard child_guard{fork[0], true};
+    scoped_fork_stream fork{stream};
+    stream_sync_guard child_guard{cuda::stream_ref{fork.child}, true};
     launch_merged_named(input, merged, plan, max_row_size, depth_error, rows_per_warp_out, stream);
-    kernel_launcher::exec(input, general, depth_error, use_last_non_null, fork[0]);
-    cudf::detail::join_streams(fork, stream);
+    kernel_launcher::exec(
+      input, general, depth_error, use_last_non_null, cuda::stream_ref{fork.child});
+    fork.join(stream);
     child_guard.armed = false;
   }
   return grouped_upload{std::move(host), std::move(device)};
@@ -2136,12 +2291,31 @@ struct output_segment {
   cudf::bitmask_type* mask;
   unsigned long long bytes{};
   cudf::size_type valid{};
-  void* offsets{};
+  std::byte* offsets{};
   char* chars{};
   cudf::data_type offset_type{};
 };
 
 constexpr int output_block_size = 256;
+
+template <int32_t block_size>
+__device__ int32_t block_leader_lane_sum(int32_t lane_value)
+{
+  constexpr auto warps_per_block = block_size / static_cast<int32_t>(warp_size);
+  auto const lane_id             = static_cast<int32_t>(threadIdx.x % warp_size);
+  auto const warp_id             = static_cast<int32_t>(threadIdx.x / warp_size);
+  __shared__ int32_t lane_values[warp_size];
+  if (lane_id == 0) { lane_values[warp_id] = lane_value; }
+  __syncthreads();
+  int32_t result{0};
+  if (warp_id == 0) {
+    __shared__ typename cub::WarpReduce<int32_t>::TempStorage temp;
+    lane_value = (lane_id < warps_per_block) ? lane_values[lane_id] : 0;
+    result     = cub::WarpReduce<int32_t>(temp).Sum(lane_value);
+  }
+  __syncthreads();
+  return result;
+}
 
 // Each block owns whole mask words; the descriptors start with zeroed totals.
 CUDF_KERNEL void measure_output(output_segment* cols, int64_t tiles, int rows, int tiles_per_path)
@@ -2157,7 +2331,7 @@ CUDF_KERNEL void measure_output(output_segment* cols, int64_t tiles, int rows, i
     auto const mask = __ballot_sync(0xffffffffu, pair.first != nullptr);
     if (row < rows && threadIdx.x % warp_size == 0) { col.mask[row / warp_size] = mask; }
     auto const bytes = reduce(temp).Sum(pair.second);
-    auto const valid = cudf::detail::single_lane_block_sum_reduce<output_block_size>(__popc(mask));
+    auto const valid = block_leader_lane_sum<output_block_size>(__popc(mask));
     if (threadIdx.x == 0) {
       cuda::atomic_ref<unsigned long long, cuda::thread_scope_device>{col.bytes}.fetch_add(
         bytes, cuda::memory_order_relaxed);
@@ -2173,11 +2347,11 @@ CUDF_KERNEL void measure_output(output_segment* cols, int64_t tiles, int rows, i
 struct batch_workspace {
   cuda::stream_ref stream;
   bool needs_sync;
-  cudf::detail::host_vector<int8_t> host_flags;
+  pinned_buffer<int8_t> host_flags;
   rmm::device_uvector<int8_t> flags;
   cuda::device_buffer<row_pair> pairs;
   std::vector<cuda::device_buffer<char>> scratch;
-  cudf::detail::host_vector<output_segment> segment_host;
+  pinned_buffer<output_segment> segment_host;
   rmm::device_uvector<output_segment> segment_device;
 
   batch_workspace(std::size_t max_batch,
@@ -2186,11 +2360,10 @@ struct batch_workspace {
                   cuda::stream_ref stream)
     : stream(stream),
       needs_sync(use_segmented_gather),
-      host_flags(cudf::detail::make_pinned_vector_async<int8_t>(max_batch + 1, stream)),
+      host_flags(max_batch + 1, stream),
       flags(max_batch + 1, stream),
       pairs(stream, cudf::get_current_device_resource_ref(), max_batch * rows, cuda::no_init),
-      segment_host(cudf::detail::make_pinned_vector_async<output_segment>(
-        use_segmented_gather ? max_batch : 0, stream)),
+      segment_host(use_segmented_gather ? max_batch : 0, stream),
       segment_device(use_segmented_gather ? max_batch : 0, stream)
   {
     scratch.reserve(max_batch);
@@ -2215,19 +2388,18 @@ struct batch_workspace {
   }
 };
 
-std::vector<std::unique_ptr<cudf::column>> eval_batch(
-  cudf::column_device_view const& input,
-  cudf::detail::input_offsetalator const& offsets,
-  path_batch const& paths,
-  int64_t scratch_size,
-  bool use_last_non_null,
-  request_scan const& scan,
-  bool use_segmented_gather,
-  batch_workspace& workspace,
-  cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr,
-  std::vector<char>* routes_out,
-  int* rows_per_warp_out)
+std::vector<std::unique_ptr<cudf::column>> eval_batch(cudf::column_device_view const& input,
+                                                      input_offsets const& offsets,
+                                                      path_batch const& paths,
+                                                      int64_t scratch_size,
+                                                      bool use_last_non_null,
+                                                      request_scan const& scan,
+                                                      bool use_segmented_gather,
+                                                      batch_workspace& workspace,
+                                                      cuda::stream_ref stream,
+                                                      rmm::device_async_resource_ref mr,
+                                                      std::vector<char>* routes_out,
+                                                      int* rows_per_warp_out)
 {
   auto const count  = paths.size();
   auto const rows   = input.size();
@@ -2324,7 +2496,7 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
       auto child      = cudf::make_numeric_column(
         col.offset_type, rows + 1, cudf::mask_state::UNALLOCATED, stream, mr);
       cuda::device_buffer<char> chars(stream, mr, col.bytes, cuda::no_init);
-      col.offsets      = child->mutable_view().head();
+      col.offsets      = child->mutable_view().head<std::byte>();
       col.chars        = chars.data();
       auto const nulls = rows - col.valid;
       if (nulls == 0) { masks[p] = cuda::device_buffer<cudf::bitmask_type>(stream, mr); }
@@ -2350,9 +2522,8 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
     auto const store = [cols, stride] __device__(int64_t i, int64_t value) -> void {
       auto const& col = cols[i / stride];
       auto const row  = static_cast<cudf::size_type>(i % stride);
-      cudf::detail::output_offsetalator const target{col.offsets, col.offset_type};
-      if (row == 0) { target[0] = 0; }
-      target[row + 1] = value;
+      if (row == 0) { write_offset(col.offsets, col.offset_type, 0, 0); }
+      write_offset(col.offsets, col.offset_type, row + 1, value);
     };
     auto const stream_prop = cuda::std::execution::prop{cuda::get_stream_t{}, stream};
     auto const mr_prop     = cuda::std::execution::prop{cuda::mr::get_memory_resource_t{}, temp_mr};
@@ -2363,7 +2534,8 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
     if (end == host.begin()) { return; }
     auto const dst = [cols, stride] __device__(int64_t i) -> char* {
       auto const& col = cols[i / stride];
-      return col.chars + cudf::detail::input_offsetalator{col.offsets, col.offset_type}[i % stride];
+      return col.chars +
+             input_offsets{col.offsets, col.offset_type}[static_cast<cudf::size_type>(i % stride)];
     };
     auto const src  = cuda::transform_iterator(pairs_it, &row_pair::first);
     auto const dest = cuda::transform_iterator(idx, dst);
@@ -2383,25 +2555,39 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
   std::vector<cuda::device_buffer<char>> retry_scratch;
   retry_scratch.reserve(flagged.size());
   jobs.clear();
+  auto const temp_mr = cudf::get_current_device_resource_ref();
+  pinned_buffer<int64_t> h_retry_total(1, stream);
   // A different evaluator can exceed the slots measured by the first pass.
   for (auto const i : flagged) {
     auto const code = routes.codes[i];
     (code == 0 ? retry_routes.general : retry_routes.merged).push_back(retry_paths.size());
     retry_routes.deep |= code == 2;
-    auto* const view = workspace.pairs.data() + i * rows;
+    auto* const view      = workspace.pairs.data() + i * rows;
+    auto col              = cudf::make_numeric_column(cudf::data_type{cudf::type_id::INT64},
+                                         rows + 1,
+                                         cudf::mask_state::UNALLOCATED,
+                                         stream,
+                                         temp_mr);
+    auto* const d_offsets = col->mutable_view().data<int64_t>();
     // Rows that did not overflow may have discarded writes up to their original slot size.
-    auto const sizes = cudf_spark_jni::util::make_counting_transform_iterator(
-      cudf::size_type{0},
-      cuda::proclaim_return_type<cudf::size_type>([view, offsets] __device__(cudf::size_type row) {
-        return cuda::std::max(view[row].second,
-                              static_cast<cudf::size_type>(offsets[row + 1] - offsets[row]));
-      }));
-    auto [col, bytes] = cudf::strings::detail::make_offsets_child_column(
-      sizes, sizes + input.size(), stream, cudf::get_current_device_resource_ref());
-    retry_scratch.emplace_back(
-      stream, cudf::get_current_device_resource_ref(), bytes, cuda::no_init);
+    auto const padded_sizes =
+      cuda::transform_iterator(cuda::counting_iterator<cudf::size_type>{0},
+                               [view, offsets, rows] __device__(cudf::size_type row) -> int64_t {
+                                 if (row >= rows) { return int64_t{0}; }
+                                 return cuda::std::max(static_cast<int64_t>(view[row].second),
+                                                       offsets[row + 1] - offsets[row]);
+                               });
+    auto const stream_prop = cuda::std::execution::prop{cuda::get_stream_t{}, stream};
+    auto const mr_prop     = cuda::std::execution::prop{cuda::mr::get_memory_resource_t{}, temp_mr};
+    auto const env         = cuda::std::execution::env{stream_prop, mr_prop};
+    CUDF_CUDA_TRY(cub::DeviceScan::ExclusiveSum(padded_sizes, d_offsets, rows + 1, env));
+    CUDF_CUDA_TRY(cudaMemcpyAsync(
+      h_retry_total.data(), d_offsets + rows, sizeof(int64_t), cudaMemcpyDefault, stream.get()));
+    stream.sync();
+    auto const bytes = h_retry_total[0];
+    retry_scratch.emplace_back(stream, temp_mr, bytes, cuda::no_init);
     jobs.push_back({commands.paths[i],
-                    cudf::detail::offsetalator_factory::make_input_iterator(col->view()),
+                    input_offsets::from_column(col->view()),
                     0,
                     view,
                     retry_scratch.back().data(),
@@ -2436,16 +2622,20 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
   if (rows_per_warp_out != nullptr) { *rows_per_warp_out = 0; }
   if (scan_mode != nullptr) { *scan_mode = gjo_scan_mode::offset_only; }
   if (count == 0) { return out; }
+  for (auto const& path : paths) {
+    CUDF_EXPECTS(path.size() <= MAX_JSON_PATH_DEPTH,
+                 "JSON Path has depth exceeds the maximum allowed value.",
+                 std::invalid_argument);
+  }
   if (input.is_empty() || input.size() == input.null_count()) {
     for (auto& col : out) {
-      col = std::make_unique<cudf::column>(input.parent(), stream, mr);
+      col = make_all_null_strings_column(input.size(), stream, mr);
     }
     return out;
   }
-  auto const offsets =
-    cudf::detail::offsetalator_factory::make_input_iterator(input.offsets(), input.offset());
-  auto const rows  = input.size();
-  auto const chars = input.chars_begin(stream);
+  auto const offsets = input_offsets::from_column(input.offsets(), input.offset());
+  auto const rows    = input.size();
+  auto const chars   = input.chars_begin(stream);
   int32_t eligible = 0, shallow = 0, deep = 0, rooted = 0, max_bucket = 0, max_parent_paths = 0;
   if (!use_last_non_null && rows >= k_min_rows_per_family && count >= k_merged_min_paths &&
       (parallel_override <= 0 || parallel_override >= k_merged_min_paths)) {
@@ -2526,7 +2716,7 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
   }
   bool const partitioned_cap = shallow == k_merged_max_paths && rooted == k_merged_max_paths &&
                                deep == 0 && max_parent_paths <= k_merged_max_paths / 2;
-  auto h_scan = cudf::detail::make_pinned_vector_async<request_scan>(1, stream);
+  pinned_buffer<request_scan> h_scan(1, stream);
   rmm::device_uvector<request_scan> d_scan(1, stream);
   if (eligible >= k_merged_min_paths) {
     scan_request_kernel<true><<<1, 256, 0, stream.get()>>>(offsets,
@@ -2630,15 +2820,206 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
 }
 }  // namespace detail
 
+namespace {
+
+constexpr bool is_regex_parser_ws(char c) noexcept
+{
+  return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
+}
+
+constexpr bool is_ascii_digit(char c) noexcept { return c >= '0' && c <= '9'; }
+
+}  // namespace
+
+parsed_json_path inspect_json_path(std::string_view json_path, bool allow_quoted_question_mark)
+{
+  std::size_t const n = json_path.size();
+  std::size_t pos     = 0;
+  auto const skip_ws  = [&]() noexcept {
+    while (pos < n && is_regex_parser_ws(json_path[pos])) {
+      ++pos;
+    }
+  };
+
+  skip_ws();
+  if (pos >= n || json_path[pos] != '$') { return {json_path_parse_status::ALWAYS_NULL, {}}; }
+  ++pos;
+
+  std::vector<json_path_instruction> instructions;
+  bool has_separate_wildcard = false;
+  bool has_unmatchable_index = false;
+
+  while (true) {
+    skip_ws();
+    if (pos >= n) { break; }
+
+    // 1. wildcard: `.*` or `['*']` (produces bare Wildcard in Spark, which always evaluates NULL)
+    if (json_path.substr(pos, 2) == ".*") {
+      pos += 2;
+      has_separate_wildcard = true;
+      continue;
+    }
+    if (json_path.substr(pos, 5) == "['*']") {
+      pos += 5;
+      has_separate_wildcard = true;
+      continue;
+    }
+
+    // 2. named: `.name` (`[^.\[]+`) or `['name']` (`[^']+` or `[^'?]+`)
+    if (json_path[pos] == '.') {
+      ++pos;
+      skip_ws();
+      auto const start = pos;
+      while (pos < n && json_path[pos] != '.' && json_path[pos] != '[') {
+        ++pos;
+      }
+      if (pos == start) { return {json_path_parse_status::ALWAYS_NULL, {}}; }
+      instructions.emplace_back(
+        path_instruction_type::NAMED, std::string{json_path.substr(start, pos - start)}, -1);
+      continue;
+    }
+
+    if (json_path.substr(pos, 2) == "['") {
+      pos += 2;
+      skip_ws();
+      auto const start = pos;
+      while (pos < n && json_path[pos] != '\'' &&
+             (allow_quoted_question_mark || json_path[pos] != '?')) {
+        ++pos;
+      }
+      if (pos == start) { return {json_path_parse_status::ALWAYS_NULL, {}}; }
+      auto const name = json_path.substr(start, pos - start);
+      skip_ws();
+      if (json_path.substr(pos, 2) != "']") { return {json_path_parse_status::ALWAYS_NULL, {}}; }
+      pos += 2;
+      instructions.emplace_back(path_instruction_type::NAMED, std::string{name}, -1);
+      continue;
+    }
+
+    // 3. subscript: `[*]` or `[123]`
+    if (json_path[pos] == '[') {
+      ++pos;
+      skip_ws();
+      if (pos < n && json_path[pos] == '*') {
+        ++pos;
+        skip_ws();
+        if (pos >= n || json_path[pos] != ']') { return {json_path_parse_status::ALWAYS_NULL, {}}; }
+        ++pos;
+        instructions.emplace_back(path_instruction_type::WILDCARD, std::string{}, -1);
+        continue;
+      }
+      if (pos < n && is_ascii_digit(json_path[pos])) {
+        auto const digits_start = pos;
+        while (pos < n && is_ascii_digit(json_path[pos])) {
+          ++pos;
+        }
+        int64_t idx_val = 0;
+        auto const [ptr, ec] =
+          std::from_chars(json_path.data() + digits_start, json_path.data() + pos, idx_val);
+        if (ec != std::errc{} || ptr != json_path.data() + pos) {
+          return {json_path_parse_status::ALWAYS_NULL, {}};
+        }
+        skip_ws();
+        if (pos >= n || json_path[pos] != ']') { return {json_path_parse_status::ALWAYS_NULL, {}}; }
+        ++pos;
+        if (idx_val > std::numeric_limits<int32_t>::max()) {
+          has_unmatchable_index = true;
+        } else {
+          instructions.emplace_back(
+            path_instruction_type::INDEX, std::string{}, static_cast<int32_t>(idx_val));
+        }
+        continue;
+      }
+      return {json_path_parse_status::ALWAYS_NULL, {}};
+    }
+
+    // Any other trailing character fails `phrase(...)`
+    return {json_path_parse_status::ALWAYS_NULL, {}};
+  }
+
+  if (has_separate_wildcard || has_unmatchable_index) {
+    return {json_path_parse_status::ALWAYS_NULL, {}};
+  }
+  if (instructions.size() > static_cast<std::size_t>(MAX_JSON_PATH_DEPTH)) {
+    return {json_path_parse_status::DEPTH_EXCEEDED, std::move(instructions)};
+  }
+  return {json_path_parse_status::OK, std::move(instructions)};
+}
+
+std::optional<std::vector<json_path_instruction>> parse_json_path(std::string_view json_path,
+                                                                  bool allow_quoted_question_mark)
+{
+  auto parsed = inspect_json_path(json_path, allow_quoted_question_mark);
+  if (parsed.status == json_path_parse_status::ALWAYS_NULL) { return std::nullopt; }
+  CUDF_EXPECTS(parsed.status == json_path_parse_status::OK,
+               "JSON Path has depth exceeds the maximum allowed value.",
+               std::invalid_argument);
+  return std::move(parsed.instructions);
+}
+
+namespace detail {
+
+std::unique_ptr<cudf::column> get_json_object_from_path(cudf::strings_column_view const& input,
+                                                        std::string_view json_path,
+                                                        cuda::stream_ref stream,
+                                                        rmm::device_async_resource_ref mr)
+{
+  CUDF_SPARK_FUNC_RANGE();
+  auto const parsed = parse_json_path(json_path);
+  if (!parsed.has_value()) { return make_all_null_strings_column(input.size(), stream, mr); }
+  return cudf_spark::get_json_object(input, *parsed, stream, mr);
+}
+
+}  // namespace detail
+
 std::unique_ptr<cudf::column> get_json_object(
   cudf::strings_column_view const& input,
   std::vector<std::tuple<path_instruction_type, std::string, int32_t>> const& instructions,
   cuda::stream_ref stream,
   rmm::device_async_resource_ref mr)
 {
-  SRJ_FUNC_RANGE();
+  CUDF_SPARK_FUNC_RANGE();
   return std::move(
     detail::get_json_object(input, {instructions}, -1, -1, false, stream, mr).front());
+}
+
+std::vector<std::unique_ptr<cudf::column>> get_json_object_multiple_paths(
+  cudf::strings_column_view const& input,
+  std::vector<std::string> const& json_paths,
+  int64_t memory_budget_bytes,
+  int32_t parallel_override,
+  cuda::stream_ref stream,
+  rmm::device_async_resource_ref mr)
+{
+  CUDF_SPARK_FUNC_RANGE();
+  std::vector<std::unique_ptr<cudf::column>> out(json_paths.size());
+  if (json_paths.empty()) { return out; }
+
+  std::vector<std::vector<json_path_instruction>> valid_paths;
+  std::vector<std::size_t> valid_indices;
+  valid_paths.reserve(json_paths.size());
+  valid_indices.reserve(json_paths.size());
+
+  for (std::size_t i = 0; i < json_paths.size(); ++i) {
+    auto parsed = parse_json_path(json_paths[i]);
+    if (parsed.has_value()) {
+      valid_paths.push_back(std::move(*parsed));
+      valid_indices.push_back(i);
+    }
+  }
+
+  if (!valid_paths.empty()) {
+    auto valid_cols = detail::get_json_object(
+      input, valid_paths, memory_budget_bytes, parallel_override, false, stream, mr);
+    for (std::size_t k = 0; k < valid_indices.size(); ++k) {
+      out[valid_indices[k]] = std::move(valid_cols[k]);
+    }
+  }
+
+  for (auto& col : out) {
+    if (col == nullptr) { col = detail::make_all_null_strings_column(input.size(), stream, mr); }
+  }
+  return out;
 }
 
 std::vector<std::unique_ptr<cudf::column>> get_json_object_multiple_paths(
@@ -2650,7 +3031,7 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object_multiple_paths(
   cuda::stream_ref stream,
   rmm::device_async_resource_ref mr)
 {
-  SRJ_FUNC_RANGE();
+  CUDF_SPARK_FUNC_RANGE();
   return detail::get_json_object(
     input, json_paths, memory_budget_bytes, parallel_override, false, stream, mr);
 }
@@ -2665,7 +3046,7 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object_multiple_paths(
   cuda::stream_ref stream,
   rmm::device_async_resource_ref mr)
 {
-  SRJ_FUNC_RANGE();
+  CUDF_SPARK_FUNC_RANGE();
   CUDF_EXPECTS(match_policy == named_field_match_policy::LAST_NON_NULL,
                "Invalid named-field match policy.");
   CUDF_EXPECTS(std::all_of(json_paths.begin(),
@@ -2678,4 +3059,22 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object_multiple_paths(
   return detail::get_json_object(
     input, json_paths, memory_budget_bytes, parallel_override, true, stream, mr);
 }
-}  // namespace cudf_spark_jni
+
+std::vector<std::unique_ptr<cudf::column>> json_tuple(cudf::strings_column_view const& input,
+                                                      std::vector<std::string> const& field_names,
+                                                      int64_t memory_budget_bytes,
+                                                      int32_t parallel_override,
+                                                      cuda::stream_ref stream,
+                                                      rmm::device_async_resource_ref mr)
+{
+  CUDF_SPARK_FUNC_RANGE();
+  std::vector<std::vector<json_path_instruction>> paths;
+  paths.reserve(field_names.size());
+  for (auto const& name : field_names) {
+    paths.push_back({{path_instruction_type::NAMED, name, -1}});
+  }
+  return detail::get_json_object(
+    input, paths, memory_budget_bytes, parallel_override, true, stream, mr);
+}
+
+}  // namespace cudf_spark

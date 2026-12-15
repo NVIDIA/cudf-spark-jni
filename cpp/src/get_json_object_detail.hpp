@@ -16,13 +16,13 @@
 
 #pragma once
 
-#include "get_json_object.hpp"
-
 #include <cudf/strings/strings_column_view.hpp>
 
 #include <rmm/resource_ref.hpp>
 
 #include <cuda/stream>
+
+#include <cudf_spark/get_json_object.hpp>
 
 #include <cstdint>
 #include <memory>
@@ -30,7 +30,7 @@
 #include <tuple>
 #include <vector>
 
-namespace cudf_spark_jni {
+namespace cudf_spark {
 
 namespace detail {
 
@@ -55,4 +55,4 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
 
 }  // namespace detail
 
-}  // namespace cudf_spark_jni
+}  // namespace cudf_spark
