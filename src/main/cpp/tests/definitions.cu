@@ -131,22 +131,29 @@ TEST_F(DefinitionsTest, CudaTryDoesNotThrowOnSuccess)
   EXPECT_EQ(calls, 1);
 }
 
-TEST_F(DefinitionsTest, CudaTryThrowsCudaError)
+TEST_F(DefinitionsTest, CudaTryThrowsAndClearsRecoverableError)
 {
+  // An impossible allocation fails with a recoverable error that stays pending.
+  void* ptr                     = nullptr;
+  std::size_t const huge_size   = std::size_t{1} << 62;
+  cudaError_t const alloc_error = cudaMalloc(&ptr, huge_size);
+  ASSERT_NE(alloc_error, cudaSuccess);
+  ASSERT_EQ(cudaPeekAtLastError(), alloc_error);
+
   try {
-    JNI_CUDA_TRY(cudaErrorInvalidValue);
+    JNI_CUDA_TRY(cudaMalloc(&ptr, huge_size));
     FAIL() << "JNI_CUDA_TRY should have thrown";
   } catch (cudf::fatal_cuda_error const&) {
-    FAIL() << "A non-sticky error must not be reported as fatal";
+    FAIL() << "A recoverable error must not be reported as fatal";
   } catch (cudf::cuda_error const& e) {
-    EXPECT_EQ(e.error_code(), cudaErrorInvalidValue);
+    EXPECT_EQ(e.error_code(), alloc_error);
     std::string const what = e.what();
     EXPECT_EQ(what.rfind("CUDA error encountered at: ", 0), 0u);
     EXPECT_NE(what.find("definitions.cu"), std::string::npos);
-    EXPECT_NE(what.find("cudaErrorInvalidValue"), std::string::npos);
+    EXPECT_NE(what.find(cudaGetErrorName(alloc_error)), std::string::npos);
   }
-  // The error must have been cleared.
-  EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+  // JNI_CUDA_TRY must have cleared the pending error.
+  EXPECT_EQ(cudaPeekAtLastError(), cudaSuccess);
 }
 
 TEST_F(DefinitionsTest, CheckCudaDoesNotThrowAfterValidWork)
