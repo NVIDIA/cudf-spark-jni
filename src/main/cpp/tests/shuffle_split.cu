@@ -135,7 +135,7 @@ auto run_split(cudf::table_view const& tbl,
                std::vector<cudf::size_type> const& remaps = {})
 {
   auto [split_data, split_metadata] = cudf_spark_jni::shuffle_split(
-    tbl, splits, cudf::get_default_stream(), rmm::mr::get_current_device_resource_ref());
+    tbl, splits, cudf::get_default_stream(), cudf::get_current_device_resource_ref());
 
   // maybe reshape the results
   if (remaps.size() > 0) {
@@ -147,14 +147,14 @@ auto run_split(cudf::table_view const& tbl,
       split_data.offsets,
       remaps,
       cudf::get_default_stream(),
-      rmm::mr::get_current_device_resource_ref());
+      cudf::get_current_device_resource_ref());
 
     auto result = cudf_spark_jni::shuffle_assemble(
       split_metadata,
       {static_cast<uint8_t*>(reshaped_data.partitions->data()), reshaped_data.partitions->size()},
       reshaped_data.offsets,
       cudf::get_default_stream(),
-      rmm::mr::get_current_device_resource_ref());
+      cudf::get_current_device_resource_ref());
 
     CUDF_TEST_EXPECT_TABLES_EQUAL(*reshaped_table, make_table_view(result));
 
@@ -166,7 +166,7 @@ auto run_split(cudf::table_view const& tbl,
     {static_cast<uint8_t*>(split_data.partitions->data()), split_data.partitions->size()},
     split_data.offsets,
     cudf::get_default_stream(),
-    rmm::mr::get_current_device_resource_ref());
+    cudf::get_current_device_resource_ref());
 
   CUDF_TEST_EXPECT_TABLES_EQUAL(tbl, make_table_view(result));
   return result;
@@ -437,7 +437,7 @@ TEST_F(ShuffleSplitTests, PurgeNulls)
   auto validity_buffer = cudf::create_null_mask(1,
                                                 cudf::mask_state::UNINITIALIZED,
                                                 cudf::get_default_stream(),
-                                                rmm::mr::get_current_device_resource_ref());
+                                                cudf::get_current_device_resource_ref());
   auto col             = std::make_unique<cudf::column>(
     cudf::data_type{cudf::type_to_id<float>()},
     0,

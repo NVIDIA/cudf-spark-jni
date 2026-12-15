@@ -18,6 +18,7 @@
 
 #include <cudf/lists/lists_column_view.hpp>
 #include <cudf/table/table_view.hpp>
+#include <cudf/utilities/memory_resource.hpp>
 
 #include <cuda/memory_resource>
 #include <cuda/stream>
@@ -29,12 +30,12 @@ namespace cudf_spark_jni {
 std::unique_ptr<cudf::column> interleave_bits(
   cudf::table_view const& tbl,
   cuda::stream_ref stream          = cudf::get_default_stream(),
-  cuda::mr::device_resource_ref mr = rmm::mr::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 std::unique_ptr<cudf::column> hilbert_index(
   int32_t const num_bits,
   cudf::table_view const& tbl,
   cuda::stream_ref stream          = cudf::get_default_stream(),
-  cuda::mr::device_resource_ref mr = rmm::mr::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 }  // namespace cudf_spark_jni

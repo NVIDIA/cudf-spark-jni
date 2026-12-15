@@ -353,7 +353,7 @@ std::unique_ptr<cudf::column> create_histogram_if_valid(cudf::column_view const&
     }
   }
 
-  auto const default_mr = rmm::mr::get_current_device_resource_ref();
+  auto const default_mr = cudf::get_current_device_resource_ref();
 
   // Check for negative frequencies among rows Spark considers, and remember whether any frequency
   // must be sanitized because it is null or non-positive. Null values with positive frequencies
@@ -545,7 +545,7 @@ std::unique_ptr<cudf::column> percentile_from_histogram(cudf::column_view const&
               "Child of the input column must have its second child of type INT64.",
               std::invalid_argument);
 
-  auto const default_mr    = rmm::mr::get_current_device_resource_ref();
+  auto const default_mr    = cudf::get_current_device_resource_ref();
   auto const d_data        = cudf::column_device_view::create(data_col, stream, default_mr);
   auto const d_percentages = cudf::detail::make_device_uvector(percentages, stream, default_mr);
 

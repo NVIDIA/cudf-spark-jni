@@ -19,6 +19,7 @@
 #include <cudf/column/column_view.hpp>
 #include <cudf/scalar/scalar.hpp>
 #include <cudf/utilities/default_stream.hpp>
+#include <cudf/utilities/memory_resource.hpp>
 #include <cudf/utilities/span.hpp>
 
 #include <cuda/memory_resource>
@@ -91,7 +92,7 @@ std::unique_ptr<cudf::list_scalar> bloom_filter_create(
   int bloom_filter_longs,
   int seed                         = 0,
   cuda::stream_ref stream          = cudf::get_default_stream(),
-  cuda::mr::device_resource_ref mr = rmm::mr::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Inserts input values into a bloom filter.
@@ -122,7 +123,7 @@ std::unique_ptr<cudf::column> bloom_filter_probe(
   cudf::column_view const& input,
   cudf::device_span<uint8_t const> bloom_filter,
   cuda::stream_ref stream          = cudf::get_default_stream(),
-  cuda::mr::device_resource_ref mr = rmm::mr::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Probe a bloom filter with an input column of int64_t values.
@@ -139,7 +140,7 @@ std::unique_ptr<cudf::column> bloom_filter_probe(
   cudf::column_view const& input,
   cudf::list_scalar& bloom_filter,
   cuda::stream_ref stream          = cudf::get_default_stream(),
-  cuda::mr::device_resource_ref mr = rmm::mr::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Merge multiple bloom filters into a single output.
@@ -157,6 +158,6 @@ std::unique_ptr<cudf::column> bloom_filter_probe(
 std::unique_ptr<cudf::list_scalar> bloom_filter_merge(
   cudf::column_view const& bloom_filters,
   cuda::stream_ref stream          = cudf::get_default_stream(),
-  cuda::mr::device_resource_ref mr = rmm::mr::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 }  // namespace cudf_spark_jni

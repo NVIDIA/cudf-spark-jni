@@ -18,6 +18,7 @@
 
 #include <cudf/table/table_view.hpp>
 #include <cudf/utilities/default_stream.hpp>
+#include <cudf/utilities/memory_resource.hpp>
 
 #include <cuda/memory_resource>
 #include <cuda/stream>
@@ -49,7 +50,7 @@ std::unique_ptr<cudf::column> murmur_hash3_32_pmod(
   cudf::size_type num_partitions,
   uint32_t seed                    = 0,
   cuda::stream_ref stream          = cudf::get_default_stream(),
-  cuda::mr::device_resource_ref mr = rmm::mr::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Computes the murmur32 hash value of each row in the input set of columns.
@@ -65,7 +66,7 @@ std::unique_ptr<cudf::column> murmur_hash3_32(
   cudf::table_view const& input,
   uint32_t seed                    = 0,
   cuda::stream_ref stream          = cudf::get_default_stream(),
-  cuda::mr::device_resource_ref mr = rmm::mr::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Computes the xxhash64 hash value of each row in the input set of columns.
@@ -81,7 +82,7 @@ std::unique_ptr<cudf::column> xxhash64(
   cudf::table_view const& input,
   int64_t seed                     = DEFAULT_XXHASH64_SEED,
   cuda::stream_ref stream          = cudf::get_default_stream(),
-  cuda::mr::device_resource_ref mr = rmm::mr::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Computes the Hive hash value of each row in the input set of columns.
@@ -95,7 +96,7 @@ std::unique_ptr<cudf::column> xxhash64(
 std::unique_ptr<cudf::column> hive_hash(
   cudf::table_view const& input,
   cuda::stream_ref stream          = cudf::get_default_stream(),
-  cuda::mr::device_resource_ref mr = rmm::mr::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Computes the SHA-224 hash value of each row in the input set of columns.
@@ -110,7 +111,7 @@ std::unique_ptr<cudf::column> hive_hash(
 std::unique_ptr<cudf::column> sha224_nulls_preserved(
   cudf::column_view const& input,
   cuda::stream_ref stream          = cudf::get_default_stream(),
-  cuda::mr::device_resource_ref mr = rmm::mr::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Computes the SHA-256 hash value of each row in the input set of columns.
@@ -125,7 +126,7 @@ std::unique_ptr<cudf::column> sha224_nulls_preserved(
 std::unique_ptr<cudf::column> sha256_nulls_preserved(
   cudf::column_view const& input,
   cuda::stream_ref stream          = cudf::get_default_stream(),
-  cuda::mr::device_resource_ref mr = rmm::mr::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Computes the SHA-384 hash value of each row in the input set of columns.
@@ -140,7 +141,7 @@ std::unique_ptr<cudf::column> sha256_nulls_preserved(
 std::unique_ptr<cudf::column> sha384_nulls_preserved(
   cudf::column_view const& input,
   cuda::stream_ref stream          = cudf::get_default_stream(),
-  cuda::mr::device_resource_ref mr = rmm::mr::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Computes the SHA-512 hash value of each row in the input set of columns.
@@ -155,6 +156,6 @@ std::unique_ptr<cudf::column> sha384_nulls_preserved(
 std::unique_ptr<cudf::column> sha512_nulls_preserved(
   cudf::column_view const& input,
   cuda::stream_ref stream          = cudf::get_default_stream(),
-  cuda::mr::device_resource_ref mr = rmm::mr::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 }  // namespace cudf_spark_jni

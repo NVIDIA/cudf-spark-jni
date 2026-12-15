@@ -19,6 +19,7 @@
 #include <cudf/strings/strings_column_view.hpp>
 #include <cudf/types.hpp>
 #include <cudf/utilities/default_stream.hpp>
+#include <cudf/utilities/memory_resource.hpp>
 
 #include <cuda/memory_resource>
 #include <cuda/stream>
@@ -39,7 +40,7 @@ std::unique_ptr<cudf::column> parse_uri_to_protocol(
   cudf::strings_column_view const& input,
   bool ansi_mode                   = false,
   cuda::stream_ref stream          = cudf::get_default_stream(),
-  cuda::mr::device_resource_ref mr = rmm::mr::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Parse host and copy from the input string column to the output string column.
@@ -53,7 +54,7 @@ std::unique_ptr<cudf::column> parse_uri_to_host(
   cudf::strings_column_view const& input,
   bool ansi_mode                   = false,
   cuda::stream_ref stream          = cudf::get_default_stream(),
-  cuda::mr::device_resource_ref mr = rmm::mr::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Parse query and copy from the input string column to the output string column.
@@ -67,7 +68,7 @@ std::unique_ptr<cudf::column> parse_uri_to_query(
   cudf::strings_column_view const& input,
   bool ansi_mode                   = false,
   cuda::stream_ref stream          = cudf::get_default_stream(),
-  cuda::mr::device_resource_ref mr = rmm::mr::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Parse query and copy from the input string column to the output string column.
@@ -83,7 +84,7 @@ std::unique_ptr<cudf::column> parse_uri_to_query(
   std::string const& query_match,
   bool ansi_mode                   = false,
   cuda::stream_ref stream          = cudf::get_default_stream(),
-  cuda::mr::device_resource_ref mr = rmm::mr::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Parse query and copy from the input string column to the output string column.
@@ -99,7 +100,7 @@ std::unique_ptr<cudf::column> parse_uri_to_query(
   cudf::strings_column_view const& query_match,
   bool ansi_mode                   = false,
   cuda::stream_ref stream          = cudf::get_default_stream(),
-  cuda::mr::device_resource_ref mr = rmm::mr::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Parse path and copy from the input string column to the output string column.
@@ -113,6 +114,6 @@ std::unique_ptr<cudf::column> parse_uri_to_path(
   cudf::strings_column_view const& input,
   bool ansi_mode                   = false,
   cuda::stream_ref stream          = cudf::get_default_stream(),
-  cuda::mr::device_resource_ref mr = rmm::mr::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 }  // namespace cudf_spark_jni

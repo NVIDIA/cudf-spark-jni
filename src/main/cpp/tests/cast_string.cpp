@@ -27,6 +27,7 @@
 #include <cudf/copying.hpp>
 #include <cudf/strings/convert/convert_floats.hpp>
 #include <cudf/utilities/error.hpp>
+#include <cudf/utilities/memory_resource.hpp>
 #include <cudf/utilities/span.hpp>
 
 #include <rmm/cuda_stream.hpp>

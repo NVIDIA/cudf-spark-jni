@@ -993,10 +993,8 @@ void validate_input_uris(strings_column_view const& input, cuda::stream_ref stre
       return uri.valid != 0;
     }));
 
-  auto [validation_mask, null_count] =
-    cudf::bools_to_mask(cudf::device_span<bool const>(validity_flags),
-                        stream,
-                        rmm::mr::get_current_device_resource_ref());
+  auto [validation_mask, null_count] = cudf::bools_to_mask(
+    cudf::device_span<bool const>(validity_flags), stream, cudf::get_current_device_resource_ref());
 
   // Create validation column for throw_row_error_if_any
   auto validation_column = std::make_unique<column>(

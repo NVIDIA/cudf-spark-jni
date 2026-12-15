@@ -1404,7 +1404,7 @@ std::pair<std::unique_ptr<cudf::column>, cudf::size_type> floating_point_to_deci
     output_type, input.size(), cudf::mask_state::UNALLOCATED, stream, mr);
 
   auto const decimal_places         = static_cast<int32_t>(decimal_places_wide);
-  auto const default_mr             = rmm::mr::get_current_device_resource_ref();
+  auto const default_mr             = cudf::get_current_device_resource_ref();
   auto const initial_failure_row_id = cudf::size_type{-1};
 
   rmm::device_uvector<bool> validity(input.size(), stream, default_mr);

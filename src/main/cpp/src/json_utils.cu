@@ -132,7 +132,7 @@ concat_json(cudf::strings_column_view const& input,
                                            0)};
   }
 
-  auto const default_mr  = rmm::mr::get_current_device_resource_ref();
+  auto const default_mr  = cudf::get_current_device_resource_ref();
   auto const d_input_ptr = cudf::column_device_view::create(input.parent(), stream, default_mr);
 
   // Check if the input rows are null, empty (containing only whitespaces), and invalid JSON.
