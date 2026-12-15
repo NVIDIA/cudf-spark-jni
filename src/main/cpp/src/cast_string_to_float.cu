@@ -16,6 +16,7 @@
 
 #include "cast_string.hpp"
 #include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 
 #include <cudf/column/column.hpp>
 #include <cudf/column/column_factories.hpp>
@@ -922,14 +923,14 @@ class string_to_float {
 };
 
 template <typename T, size_type block_size>
-CUDF_KERNEL void string_to_float_kernel(T* out,
-                                        bitmask_type* validity,
-                                        int32_t* ansi_except,
-                                        size_type* valid_count,
-                                        char const* const chars,
-                                        size_type const* offsets,
-                                        bitmask_type const* incoming_null_mask,
-                                        size_type const num_rows)
+JNI_KERNEL void string_to_float_kernel(T* out,
+                                       bitmask_type* validity,
+                                       int32_t* ansi_except,
+                                       size_type* valid_count,
+                                       char const* const chars,
+                                       size_type const* offsets,
+                                       bitmask_type const* incoming_null_mask,
+                                       size_type const num_rows)
 {
   size_type const tid = threadIdx.x + (blockDim.x * blockIdx.x);
   size_type const row = tid / 32;
@@ -986,8 +987,8 @@ std::unique_ptr<column> string_to_float(data_type dtype,
                                         cuda::stream_ref stream,
                                         rmm::device_async_resource_ref mr)
 {
-  CUDF_EXPECTS(dtype == data_type{type_id::FLOAT32} || dtype == data_type{type_id::FLOAT64},
-               "invalid float data type");
+  JNI_EXPECTS(dtype == data_type{type_id::FLOAT32} || dtype == data_type{type_id::FLOAT64},
+              "invalid float data type");
   if (string_col.size() == 0) { return cudf::make_empty_column(dtype); }
 
   if (string_col.offset() != 0) {

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "exception_with_row_index_utilities.hpp"
 #include "nvtx_ranges.hpp"
 #include "parse_uri.hpp"
@@ -783,13 +784,13 @@ uri_parts __device__ validate_uri(char const* str,
  * @param out_offsets Offsets to the start of the chunks
  * @param out_validity Bitmask of validity data, updated in function
  */
-CUDF_KERNEL void parse_uri_char_counter(column_device_view const in_strings,
-                                        URI_chunks chunk,
-                                        char const* const base_ptr,
-                                        size_type* const out_lengths,
-                                        size_type* const out_offsets,
-                                        bitmask_type* out_validity,
-                                        cuda::std::optional<column_device_view const> query_match)
+JNI_KERNEL void parse_uri_char_counter(column_device_view const in_strings,
+                                       URI_chunks chunk,
+                                       char const* const base_ptr,
+                                       size_type* const out_lengths,
+                                       size_type* const out_offsets,
+                                       bitmask_type* out_validity,
+                                       cuda::std::optional<column_device_view const> query_match)
 {
   // thread per row
   auto const tid = cuda::gpu_thread.index_as<cudf::thread_index_type>(cuda::grid).x;
@@ -863,11 +864,11 @@ CUDF_KERNEL void parse_uri_char_counter(column_device_view const in_strings,
  * @param offsets Offset value of each string associated with `out_chars`
  * @param out_chars Character buffer for the output string column
  */
-CUDF_KERNEL void parse_uri(column_device_view const in_strings,
-                           char const* const base_ptr,
-                           size_type const* const src_offsets,
-                           size_type const* const offsets,
-                           char* const out_chars)
+JNI_KERNEL void parse_uri(column_device_view const in_strings,
+                          char const* const base_ptr,
+                          size_type const* const src_offsets,
+                          size_type const* const offsets,
+                          char* const out_chars)
 {
   auto const tid = cuda::gpu_thread.index_as<cudf::thread_index_type>(cuda::grid).x;
 
@@ -1062,7 +1063,7 @@ std::unique_ptr<cudf::column> parse_uri_to_query(cudf::strings_column_view const
                                                  rmm::device_async_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
-  CUDF_EXPECTS(input.size() == query_match.size(), "Query column must be the same size as input!");
+  JNI_EXPECTS(input.size() == query_match.size(), "Query column must be the same size as input!");
 
   if (ansi_mode) { detail::validate_input_uris(input, stream); }
   return detail::parse_uri(input, detail::URI_chunks::QUERY, query_match, stream, mr);

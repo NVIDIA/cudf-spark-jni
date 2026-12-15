@@ -15,6 +15,7 @@
  */
 
 #include "decimal_utils.hpp"
+#include "definitions.hpp"
 
 #include <cudf/column/column_device_view.cuh>
 #include <cudf/column/column_factories.hpp>
@@ -427,7 +428,7 @@ inline __device__ chunked256 pow_ten(int exp)
 {
   if (exp < 0 || exp > max_pow_ten_exp) {
     // This is not a supported value...
-    CUDF_UNREACHABLE("exponent exceeds supported value");
+    JNI_UNREACHABLE("exponent exceeds supported value");
   }
   auto const& chunks = pow_ten_table[exp];
   return chunked256(chunks[0], chunks[1], chunks[2], chunks[3]);
@@ -437,26 +438,26 @@ constexpr int max_decimal128_scale = cuda::std::numeric_limits<__int128_t>::digi
 
 void check_decimal128_scale(int64_t scale)
 {
-  CUDF_EXPECTS(scale >= -max_decimal128_scale && scale <= max_decimal128_scale,
-               "DECIMAL128 scale must be between -38 and 38",
-               std::invalid_argument);
+  JNI_EXPECTS(scale >= -max_decimal128_scale && scale <= max_decimal128_scale,
+              "DECIMAL128 scale must be between -38 and 38",
+              std::invalid_argument);
 }
 
 // check that the divide is going to do the right thing
 void check_scale_divisor(int64_t source_scale, int64_t target_scale)
 {
-  CUDF_EXPECTS(target_scale - source_scale <= max_decimal128_scale,
-               "Scale divisor exceeds 128-bit representation",
-               std::invalid_argument);
+  JNI_EXPECTS(target_scale - source_scale <= max_decimal128_scale,
+              "Scale divisor exceeds 128-bit representation",
+              std::invalid_argument);
 }
 
 void check_decimal128_binary_inputs(cudf::column_view const& a,
                                     cudf::column_view const& b,
                                     int32_t target_scale)
 {
-  CUDF_EXPECTS(a.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
-  CUDF_EXPECTS(b.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
-  CUDF_EXPECTS(a.size() == b.size(), "inputs have mismatched row counts");
+  JNI_EXPECTS(a.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
+  JNI_EXPECTS(b.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
+  JNI_EXPECTS(a.size() == b.size(), "inputs have mismatched row counts");
   check_decimal128_scale(a.type().scale());
   check_decimal128_scale(b.type().scale());
   check_decimal128_scale(target_scale);
@@ -465,9 +466,9 @@ void check_decimal128_binary_inputs(cudf::column_view const& a,
 void check_add_sub_scale_diff(int a_scale, int b_scale)
 {
   int64_t const diff = static_cast<int64_t>(a_scale) - static_cast<int64_t>(b_scale);
-  CUDF_EXPECTS(diff >= -max_pow_ten_exp && diff <= max_pow_ten_exp,
-               "The intermediate scale for calculating the result exceeds 256-bit representation",
-               std::invalid_argument);
+  JNI_EXPECTS(diff >= -max_pow_ten_exp && diff <= max_pow_ten_exp,
+              "The intermediate scale for calculating the result exceeds 256-bit representation",
+              std::invalid_argument);
 }
 
 inline __device__ int precision10(chunked256 value)
@@ -1006,9 +1007,9 @@ std::unique_ptr<cudf::table> integer_divide_decimal128(cudf::column_view const& 
                                                        cuda::stream_ref stream,
                                                        rmm::device_async_resource_ref mr)
 {
-  CUDF_EXPECTS(quotient_scale == 0,
-               "integer_divide_decimal128 requires quotient_scale == 0",
-               std::invalid_argument);
+  JNI_EXPECTS(quotient_scale == 0,
+              "integer_divide_decimal128 requires quotient_scale == 0",
+              std::invalid_argument);
   check_decimal128_binary_inputs(a, b, quotient_scale);
   check_scale_divisor(int64_t{a.type().scale()} - b.type().scale(), quotient_scale);
   auto const num_rows = a.size();
@@ -1082,8 +1083,8 @@ std::unique_ptr<cudf::table> add_decimal128(cudf::column_view const& a,
                                             cuda::stream_ref stream,
                                             rmm::device_async_resource_ref mr)
 {
-  CUDF_EXPECTS(a.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
-  CUDF_EXPECTS(b.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
+  JNI_EXPECTS(a.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
+  JNI_EXPECTS(b.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
   check_add_sub_scale_diff(a.type().scale(), b.type().scale());
   check_decimal128_binary_inputs(a, b, target_scale);
   check_scale_divisor(std::min(a.type().scale(), b.type().scale()), target_scale);
@@ -1121,8 +1122,8 @@ std::unique_ptr<cudf::table> sub_decimal128(cudf::column_view const& a,
                                             cuda::stream_ref stream,
                                             rmm::device_async_resource_ref mr)
 {
-  CUDF_EXPECTS(a.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
-  CUDF_EXPECTS(b.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
+  JNI_EXPECTS(a.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
+  JNI_EXPECTS(b.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
   check_add_sub_scale_diff(a.type().scale(), b.type().scale());
   check_decimal128_binary_inputs(a, b, target_scale);
   check_scale_divisor(std::min(a.type().scale(), b.type().scale()), target_scale);
@@ -1347,7 +1348,7 @@ struct floating_point_to_decimal_dispatcher {
     requires(not supported_types<FloatType, DecimalType>())
   void operator()(Args...) const
   {
-    CUDF_FAIL("Unsupported types for floating_point_to_decimal_fn", cudf::data_type_error);
+    JNI_FAIL("Unsupported types for floating_point_to_decimal_fn", cudf::data_type_error);
   }
 
   template <typename FloatType, typename DecimalType>
@@ -1361,9 +1362,9 @@ struct floating_point_to_decimal_dispatcher {
                   cuda::stream_ref stream) const
   {
     using DecimalRepType = cudf::device_storage_type_t<DecimalType>;
-    CUDF_EXPECTS(precision > 0 && precision <= cuda::std::numeric_limits<DecimalRepType>::digits10,
-                 "Precision must be between 1 and the decimal storage type's maximum precision",
-                 std::invalid_argument);
+    JNI_EXPECTS(precision > 0 && precision <= cuda::std::numeric_limits<DecimalRepType>::digits10,
+                "Precision must be between 1 and the decimal storage type's maximum precision",
+                std::invalid_argument);
 
     auto const d_input_ptr =
       cudf::column_device_view::create(input, stream, cudf::get_current_device_resource_ref());
@@ -1395,9 +1396,9 @@ std::pair<std::unique_ptr<cudf::column>, cudf::size_type> floating_point_to_deci
   rmm::device_async_resource_ref mr)
 {
   auto const decimal_places_wide = -static_cast<int64_t>(output_type.scale());
-  CUDF_EXPECTS(decimal_places_wide >= -38 && decimal_places_wide <= 38,
-               "Floating point to decimal conversion supports scales from -38 to 38",
-               std::invalid_argument);
+  JNI_EXPECTS(decimal_places_wide >= -38 && decimal_places_wide <= 38,
+              "Floating point to decimal conversion supports scales from -38 to 38",
+              std::invalid_argument);
   auto output = cudf::make_fixed_point_column(
     output_type, input.size(), cudf::mask_state::UNALLOCATED, stream, mr);
 

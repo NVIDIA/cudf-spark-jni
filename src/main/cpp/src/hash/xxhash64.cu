@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "hash.cuh"
 #include "hash.hpp"
 
@@ -362,7 +363,7 @@ class device_row_hasher {
       __device__ hash_value_type operator()(cudf::column_device_view const&,
                                             cudf::size_type) const noexcept
       {
-        CUDF_UNREACHABLE("Unsupported type for xxhash64");
+        JNI_UNREACHABLE("Unsupported type for xxhash64");
       }
     };
 
@@ -543,11 +544,11 @@ void check_nested_depth(cudf::table_view const& input)
 
   for (auto i = 0; i < input.num_columns(); i++) {
     cudf::column_view const& col = input.column(i);
-    CUDF_EXPECTS(get_nested_depth(col) <= MAX_STACK_DEPTH,
-                 "The " + std::to_string(i) +
-                   "-th column exceeds the maximum allowed nested depth. " +
-                   "Current depth: " + std::to_string(get_nested_depth(col)) + ", " +
-                   "Maximum allowed depth: " + std::to_string(MAX_STACK_DEPTH));
+    JNI_EXPECTS(get_nested_depth(col) <= MAX_STACK_DEPTH,
+                "The " + std::to_string(i) +
+                  "-th column exceeds the maximum allowed nested depth. " +
+                  "Current depth: " + std::to_string(get_nested_depth(col)) + ", " +
+                  "Maximum allowed depth: " + std::to_string(MAX_STACK_DEPTH));
   }
 }
 

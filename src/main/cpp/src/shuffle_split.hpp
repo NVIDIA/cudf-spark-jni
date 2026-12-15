@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
+
 #include <cudf/table/table_view.hpp>
 
 #include <rmm/exec_policy.hpp>
@@ -66,8 +68,8 @@ struct shuffle_split_col_data {
   }
   cudf::size_type scale() const
   {
-    CUDF_EXPECTS(cudf::is_fixed_point(cudf::data_type{type}),
-                 "Unexpected call to scale() on a non-fixed-point type.");
+    JNI_EXPECTS(cudf::is_fixed_point(cudf::data_type{type}),
+                "Unexpected call to scale() on a non-fixed-point type.");
     return param.scale;
   }
 

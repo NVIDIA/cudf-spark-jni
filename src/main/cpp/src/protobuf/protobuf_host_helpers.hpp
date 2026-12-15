@@ -17,6 +17,7 @@
 #pragma once
 
 #include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 #include "protobuf/protobuf_types.cuh"
 #include "utilities/integer_utils.hpp"
 
@@ -71,7 +72,7 @@ template <typename T>
 inline host_to_device_copy make_host_to_device_copy(
   rmm::device_uvector<T>& dst, std::type_identity_t<cudf::host_span<T const>> src)
 {
-  CUDF_EXPECTS(dst.size() == src.size(), "Mismatched sizes in host-to-device copy");
+  JNI_EXPECTS(dst.size() == src.size(), "Mismatched sizes in host-to-device copy");
   return {dst.data(), src.data(), src.size_bytes()};
 }
 
@@ -257,8 +258,8 @@ struct extract_strided_count {
 inline std::unique_ptr<cudf::column> make_offsets_column(cudf::size_type num_rows,
                                                          cuda::device_buffer<int32_t>&& offsets)
 {
-  CUDF_EXPECTS(offsets.size() == static_cast<size_t>(num_rows) + 1,
-               std::string{__func__} + ": offsets size must match row count");
+  JNI_EXPECTS(offsets.size() == static_cast<size_t>(num_rows) + 1,
+              std::string{__func__} + ": offsets size must match row count");
   return std::make_unique<cudf::column>(cudf::data_type{cudf::type_id::INT32},
                                         num_rows + 1,
                                         std::move(offsets),
@@ -302,11 +303,11 @@ inline void validate_nonempty_repeated_field_work(
 {
   auto const caller  = location.function_name();
   auto const message = [caller](char const* detail) { return std::string{caller} + ": " + detail; };
-  CUDF_EXPECTS(work.total_count > 0, message("total count must be positive"));
-  CUDF_EXPECTS(work.offsets.size() == static_cast<size_t>(num_rows) + 1,
-               message("offsets size must match row count"));
-  CUDF_EXPECTS(work.occurrences.size() == static_cast<size_t>(work.total_count),
-               message("occurrence count mismatch"));
+  JNI_EXPECTS(work.total_count > 0, message("total count must be positive"));
+  JNI_EXPECTS(work.offsets.size() == static_cast<size_t>(num_rows) + 1,
+              message("offsets size must match row count"));
+  JNI_EXPECTS(work.occurrences.size() == static_cast<size_t>(work.total_count),
+              message("occurrence count mismatch"));
 }
 
 template <typename CountIterator>
@@ -318,16 +319,16 @@ inline list_offsets_from_counts_result make_list_offsets_from_counts(
   rmm::device_async_resource_ref output_mr,
   rmm::device_async_resource_ref scratch_mr)
 {
-  CUDF_EXPECTS(num_rows >= 0, std::string{__func__} + ": row count must be non-negative");
+  JNI_EXPECTS(num_rows >= 0, std::string{__func__} + ": row count must be non-negative");
   auto const counts_end     = counts_begin + num_rows;
   auto const total_count_64 = thrust::reduce(
     rmm::exec_policy_nosync(stream, scratch_mr), counts_begin, counts_end, int64_t{0});
-  CUDF_EXPECTS(total_count_64 >= 0, std::string{__func__} + ": total count must be non-negative");
-  CUDF_EXPECTS(total_count_64 <= std::numeric_limits<int32_t>::max(),
-               std::string{count_context} + " total element count exceeds 2^31-1");
+  JNI_EXPECTS(total_count_64 >= 0, std::string{__func__} + ": total count must be non-negative");
+  JNI_EXPECTS(total_count_64 <= std::numeric_limits<int32_t>::max(),
+              std::string{count_context} + " total element count exceeds 2^31-1");
   auto const total_count = static_cast<int32_t>(total_count_64);
-  CUDF_EXPECTS(num_rows > 0 || total_count == 0,
-               std::string{__func__} + ": empty input cannot have repeated elements");
+  JNI_EXPECTS(num_rows > 0 || total_count == 0,
+              std::string{__func__} + ": empty input cannot have repeated elements");
 
   cuda::device_buffer<int32_t> offsets(stream, output_mr, num_rows + 1, cuda::no_init);
   if (num_rows > 0) {
@@ -362,13 +363,13 @@ inline repeated_field_work_bundle make_repeated_field_work_bundle(
   std::vector<int> positions;
   positions.reserve(std::ranges::size(field_positions));
   for (auto const field_position : field_positions) {
-    CUDF_EXPECTS(field_position >= 0 && field_position < num_fields,
-                 std::string{__func__} + ": field position is out of bounds");
+    JNI_EXPECTS(field_position >= 0 && field_position < num_fields,
+                std::string{__func__} + ": field position is out of bounds");
     positions.push_back(field_position);
   }
   if (positions.empty()) return result;
-  CUDF_EXPECTS(repeated_info != nullptr,
-               std::string{__func__} + ": repeated count buffer must be non-null");
+  JNI_EXPECTS(repeated_info != nullptr,
+              std::string{__func__} + ": repeated count buffer must be non-null");
 
   std::vector<std::optional<rmm::device_uvector<int64_t>>> wide_offsets(num_fields);
   auto totals = cudf::detail::make_pinned_vector_async<int64_t>(positions.size(), stream);
@@ -401,9 +402,9 @@ inline repeated_field_work_bundle make_repeated_field_work_bundle(
   for (size_t i = 0; i < positions.size(); ++i) {
     auto const field_position = positions[i];
     auto const total_count_64 = totals[i];
-    CUDF_EXPECTS(total_count_64 >= 0, std::string{__func__} + ": total count must be non-negative");
-    CUDF_EXPECTS(total_count_64 <= std::numeric_limits<int32_t>::max(),
-                 std::string{count_context} + " total element count exceeds 2^31-1");
+    JNI_EXPECTS(total_count_64 >= 0, std::string{__func__} + ": total count must be non-negative");
+    JNI_EXPECTS(total_count_64 <= std::numeric_limits<int32_t>::max(),
+                std::string{count_context} + " total element count exceeds 2^31-1");
     auto const total_count = static_cast<int32_t>(total_count_64);
     auto const schema_idx  = schema_indices[field_position];
     auto const field_mr    = schema.is_output(schema_idx) ? output_mr : scratch_mr;

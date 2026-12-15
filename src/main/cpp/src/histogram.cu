@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "histogram.hpp"
 #include "utilities/iterator.cuh"
 
@@ -201,7 +202,7 @@ struct percentile_dispatcher {
   template <typename T, typename... Args>
   std::enable_if_t<!is_supported<T>(), output_type> operator()(Args&&...) const
   {
-    CUDF_FAIL("Unsupported type in histogram-to-percentile evaluation.");
+    JNI_FAIL("Unsupported type in histogram-to-percentile evaluation.");
   }
 
   template <typename T>
@@ -293,9 +294,9 @@ struct percentile_dispatcher {
                      status.begin(),
                      status.end(),
                      percentile_status::INVALID_RANK);
-      CUDF_EXPECTS(invalid == status.end(),
-                   "Percentile rank is outside the histogram.",
-                   percentile_rank_out_of_range);
+      JNI_EXPECTS(invalid == status.end(),
+                  "Percentile rank is outside the histogram.",
+                  percentile_rank_out_of_range);
       return {std::move(percentiles), std::move(null_mask), null_count};
     }
 
@@ -332,12 +333,12 @@ std::unique_ptr<cudf::column> create_histogram_if_valid(cudf::column_view const&
                                                         cuda::stream_ref stream,
                                                         rmm::device_async_resource_ref mr)
 {
-  CUDF_EXPECTS(frequencies.type().id() == cudf::type_id::INT64,
-               "The input frequencies must be of type INT64.",
-               std::invalid_argument);
-  CUDF_EXPECTS(values.size() == frequencies.size(),
-               "The input values and frequencies must have the same size.",
-               std::invalid_argument);
+  JNI_EXPECTS(frequencies.type().id() == cudf::type_id::INT64,
+              "The input frequencies must be of type INT64.",
+              std::invalid_argument);
+  JNI_EXPECTS(values.size() == frequencies.size(),
+              "The input values and frequencies must have the same size.",
+              std::invalid_argument);
 
   if (values.size() == 0) {
     if (output_as_lists) {
@@ -387,9 +388,9 @@ std::unique_ptr<cudf::column> create_histogram_if_valid(cudf::column_view const&
     });
 
   auto const h_checks = cudf::detail::make_std_vector(check_invalid_and_sanitize, stream);
-  CUDF_EXPECTS(!h_checks.front(),  // check invalid (negative) frequencies
-               "The input frequencies must not contain negative values.",
-               std::invalid_argument);
+  JNI_EXPECTS(!h_checks.front(),  // check invalid (negative) frequencies
+              "The input frequencies must not contain negative values.",
+              std::invalid_argument);
 
   auto const make_structs_histogram = [&](cuda::device_buffer<cudf::bitmask_type>&& null_mask,
                                           cudf::size_type null_count) {
@@ -509,39 +510,39 @@ std::unique_ptr<cudf::column> percentile_from_histogram(cudf::column_view const&
                                                         cuda::stream_ref stream,
                                                         rmm::device_async_resource_ref mr)
 {
-  CUDF_EXPECTS(input.type().id() == cudf::type_id::LIST,
-               "The input column must be of type LIST.",
-               std::invalid_argument);
-  CUDF_EXPECTS(static_cast<std::size_t>(input.size()) * percentages.size() <=
-                 static_cast<std::size_t>(std::numeric_limits<cudf::size_type>::max()),
-               "Size of output exceeds cudf column size limit.",
-               std::overflow_error);
-  CUDF_EXPECTS(interpolation == percentile_interpolation::WEIGHTED_ENDPOINTS ||
-                 interpolation == percentile_interpolation::ENDPOINT_DELTA,
-               "Unsupported percentile interpolation algorithm.",
-               std::invalid_argument);
-  CUDF_EXPECTS(order == value_order::ASCENDING || order == value_order::DESCENDING,
-               "Unsupported histogram value order.",
-               std::invalid_argument);
+  JNI_EXPECTS(input.type().id() == cudf::type_id::LIST,
+              "The input column must be of type LIST.",
+              std::invalid_argument);
+  JNI_EXPECTS(static_cast<std::size_t>(input.size()) * percentages.size() <=
+                static_cast<std::size_t>(std::numeric_limits<cudf::size_type>::max()),
+              "Size of output exceeds cudf column size limit.",
+              std::overflow_error);
+  JNI_EXPECTS(interpolation == percentile_interpolation::WEIGHTED_ENDPOINTS ||
+                interpolation == percentile_interpolation::ENDPOINT_DELTA,
+              "Unsupported percentile interpolation algorithm.",
+              std::invalid_argument);
+  JNI_EXPECTS(order == value_order::ASCENDING || order == value_order::DESCENDING,
+              "Unsupported histogram value order.",
+              std::invalid_argument);
   auto const is_descending = order == value_order::DESCENDING;
 
   auto const lcv_histograms = cudf::lists_column_view{input};
   auto const histograms     = lcv_histograms.get_sliced_child(stream);
-  CUDF_EXPECTS(!histograms.has_nulls(),
-               "Child of the input column must not have nulls.",
-               std::invalid_argument);
-  CUDF_EXPECTS(histograms.type().id() == cudf::type_id::STRUCT && histograms.num_children() == 2,
-               "Child of the input column must be of STRUCT type having two children.",
-               std::invalid_argument);
+  JNI_EXPECTS(!histograms.has_nulls(),
+              "Child of the input column must not have nulls.",
+              std::invalid_argument);
+  JNI_EXPECTS(histograms.type().id() == cudf::type_id::STRUCT && histograms.num_children() == 2,
+              "Child of the input column must be of STRUCT type having two children.",
+              std::invalid_argument);
   auto const entries    = cudf::structs_column_view{histograms};
   auto const data_col   = entries.get_sliced_child(0, stream);
   auto const counts_col = entries.get_sliced_child(1, stream);
-  CUDF_EXPECTS(!counts_col.has_nulls(),
-               "Child of the input column must have its second child containing non-null elements.",
-               std::invalid_argument);
-  CUDF_EXPECTS(counts_col.type().id() == cudf::type_id::INT64,
-               "Child of the input column must have its second child of type INT64.",
-               std::invalid_argument);
+  JNI_EXPECTS(!counts_col.has_nulls(),
+              "Child of the input column must have its second child containing non-null elements.",
+              std::invalid_argument);
+  JNI_EXPECTS(counts_col.type().id() == cudf::type_id::INT64,
+              "Child of the input column must have its second child of type INT64.",
+              std::invalid_argument);
 
   auto const default_mr    = rmm::mr::get_current_device_resource_ref();
   auto const d_data        = cudf::column_device_view::create(data_col, stream, default_mr);

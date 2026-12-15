@@ -15,6 +15,7 @@
  */
 
 #include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 #include "nvtx_ranges.hpp"
 #include "shuffle_split.hpp"
 #include "shuffle_split_detail.hpp"
@@ -760,7 +761,7 @@ struct shared_buffer_size_functor {
                   size_t& offsets_size,
                   size_t& data_size)
   {
-    CUDF_FAIL("Unsupported type in shared_buffer_size_functor");
+    JNI_FAIL("Unsupported type in shared_buffer_size_functor");
   }
 
  private:
@@ -1904,7 +1905,7 @@ struct assemble_column_view_functor {
              not cudf::concepts::string_view<T> and not cudf::concepts::list_view<T>)
   std::pair<size_t, std::unique_ptr<cudf::column_view>> operator()(size_t col_index) const
   {
-    CUDF_FAIL("Unsupported type in assemble_column_view_functor");
+    JNI_FAIL("Unsupported type in assemble_column_view_functor");
   }
 };
 
@@ -1949,8 +1950,8 @@ shuffle_assemble_result shuffle_assemble(shuffle_split_metadata const& metadata,
   auto temp_mr = cudf::get_current_device_resource_ref();
 
   // trim off trailing empty partitions to handle ambiguities with copying offsets
-  CUDF_EXPECTS(_partition_offsets.size() > 0,
-               "Encountered an invalid offset buffer in shuffle_assemble");
+  JNI_EXPECTS(_partition_offsets.size() > 0,
+              "Encountered an invalid offset buffer in shuffle_assemble");
   auto iter = thrust::make_transform_iterator(
     thrust::counting_iterator(size_t{0}),
     cuda::proclaim_return_type<size_t>(

@@ -15,6 +15,7 @@
  */
 
 #include "../nvtx_ranges.hpp"
+#include "definitions.hpp"
 #include "iceberg_truncate.hpp"
 
 #include <cudf/column/column_device_view.cuh>
@@ -146,7 +147,7 @@ std::unique_ptr<cudf::column> truncate_integral_impl(cudf::column_view const& in
                                                      cuda::stream_ref stream,
                                                      rmm::device_async_resource_ref mr)
 {
-  CUDF_EXPECTS(width != 0, "Width must not be zero");
+  JNI_EXPECTS(width != 0, "Width must not be zero");
   if (input.is_empty()) { return cudf::make_empty_column(input.type().id()); }
   auto input_type_id       = input.type().id();
   cudf::size_type num_rows = input.size();
@@ -165,7 +166,7 @@ std::unique_ptr<cudf::column> truncate_integral_impl(cudf::column_view const& in
     // treat DECIMAL128 column as int128 column
     truncate_integral_and_fill<__int128_t>(output, *d_input, width, stream);
   } else {
-    CUDF_FAIL("Unsupported type for truncate_integral_impl");
+    JNI_FAIL("Unsupported type for truncate_integral_impl");
   }
   return output;
 }
@@ -175,8 +176,8 @@ std::unique_ptr<cudf::column> truncate_string_impl(cudf::column_view const& inpu
                                                    cuda::stream_ref stream,
                                                    rmm::device_async_resource_ref mr)
 {
-  CUDF_EXPECTS(input.type().id() == cudf::type_id::STRING, "Input must be STRING");
-  CUDF_EXPECTS(truncate_length > 0, "Length must be positive");
+  JNI_EXPECTS(input.type().id() == cudf::type_id::STRING, "Input must be STRING");
+  JNI_EXPECTS(truncate_length > 0, "Length must be positive");
 
   auto const num_rows = input.size();
   if (num_rows == 0) { return cudf::make_empty_column(cudf::type_id::STRING); }
@@ -203,18 +204,18 @@ std::unique_ptr<cudf::column> truncate_binary_impl(cudf::column_view const& inpu
                                                    cuda::stream_ref stream,
                                                    rmm::device_async_resource_ref mr)
 {
-  CUDF_EXPECTS(truncate_length > 0, "Length must be positive");
-  CUDF_EXPECTS(input.type().id() == cudf::type_id::LIST, "Input must be LIST");
+  JNI_EXPECTS(truncate_length > 0, "Length must be positive");
+  JNI_EXPECTS(input.type().id() == cudf::type_id::LIST, "Input must be LIST");
   cudf::lists_column_view list_col(input);
   auto const binary_col_child   = list_col.child();
   auto const binary_col_offsets = list_col.offsets();
-  CUDF_EXPECTS(binary_col_child.type().id() == cudf::type_id::UINT8, "Input must be LIST(UINT8)");
+  JNI_EXPECTS(binary_col_child.type().id() == cudf::type_id::UINT8, "Input must be LIST(UINT8)");
 
   auto const num_rows = input.size();
   if (num_rows == 0) {
     return cudf::make_empty_lists_column(cudf::data_type{cudf::type_id::UINT8});
   }
-  CUDF_EXPECTS(!binary_col_child.nullable(), "Child column of binary column must be non-nullable");
+  JNI_EXPECTS(!binary_col_child.nullable(), "Child column of binary column must be non-nullable");
 
   // Build the output binary column using the computed lengths
   // Binary type is list(uint8), it's similar to strings type

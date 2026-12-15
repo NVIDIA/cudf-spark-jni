@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "definitions.hpp"
 #include "exception_with_row_index.hpp"
 #include "exception_with_row_index_utilities.hpp"
 
@@ -106,8 +107,8 @@ void throw_row_error_if_any(cudf::column_view const& input,
                             cudf::column_view const& result,
                             cuda::stream_ref stream)
 {
-  CUDF_EXPECTS(input.size() == result.size(),
-               "The row counts of the input and result columns must match.");
+  JNI_EXPECTS(input.size() == result.size(),
+              "The row counts of the input and result columns must match.");
   if (result.size() == 0) {
     // No rows to check, so no errors.
     return;
@@ -130,8 +131,8 @@ void throw_row_error_if_any(cudf::column_view const& input1,
                             cudf::column_view const& result,
                             cuda::stream_ref stream)
 {
-  CUDF_EXPECTS((input1.size() == input2.size() && input2.size() == result.size()),
-               "The row counts of the input and result columns must match.");
+  JNI_EXPECTS((input1.size() == input2.size() && input2.size() == result.size()),
+              "The row counts of the input and result columns must match.");
   if (result.size() == 0) {
     // No rows to check, so no errors.
     return;
@@ -158,9 +159,9 @@ void throw_row_error_if_any(cudf::column_view const& input1,
                             cudf::column_view const& result,
                             cuda::stream_ref stream)
 {
-  CUDF_EXPECTS((input1.size() == input2.size() && input2.size() == input3.size() &&
-                input3.size() == result.size()),
-               "The row counts of the input and result columns must match.");
+  JNI_EXPECTS((input1.size() == input2.size() && input2.size() == input3.size() &&
+               input3.size() == result.size()),
+              "The row counts of the input and result columns must match.");
   if (result.size() == 0) {
     // No rows to check, so no errors.
     return;
@@ -188,16 +189,16 @@ void throw_row_error_if_any(cudf::column_view const& input1,
                             cudf::column_view const& result,
                             cuda::stream_ref stream)
 {
-  CUDF_EXPECTS(input1.size() == result.size(),
-               "The row counts of the input and result columns must match.");
+  JNI_EXPECTS(input1.size() == result.size(),
+              "The row counts of the input and result columns must match.");
 
   if (input2.is_valid(stream)) {
     // scalar is not null, only need to check the `input1` and `result` columns.
     throw_row_error_if_any(input1, result, stream);
   } else {
     // scalar is null
-    CUDF_EXPECTS(result.null_count() == result.size(),
-                 "If the scalar is null, the result must be all null.");
+    JNI_EXPECTS(result.null_count() == result.size(),
+                "If the scalar is null, the result must be all null.");
   }
 }
 

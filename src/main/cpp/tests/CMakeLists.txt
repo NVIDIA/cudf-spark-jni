@@ -93,6 +93,9 @@ ConfigureTest(CUDA_MEMCPY
 ConfigureTest(EXCEPTION_WITH_ROW_INDEX
     exception_with_row_index.cpp)
 
+ConfigureTest(DEFINITIONS
+    definitions.cu)
+
 ConfigureTest(MULTIPLY
     multiply.cpp)
 

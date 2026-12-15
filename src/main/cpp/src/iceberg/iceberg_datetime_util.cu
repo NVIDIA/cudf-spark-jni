@@ -16,6 +16,7 @@
 
 #include "../nvtx_ranges.hpp"
 #include "datetime_utils.cuh"
+#include "definitions.hpp"
 #include "iceberg_datetime_util.hpp"
 #include "integer_utils.cuh"
 
@@ -161,7 +162,7 @@ std::unique_ptr<cudf::column> compute_years_from_epoch(cudf::column_view const& 
                      years_from_epoch_for_ts_fn{input.begin<int64_t>()});
     return result;
   } else {
-    CUDF_FAIL("Unsupported type for to_years");
+    JNI_FAIL("Unsupported type for to_years");
   }
 }
 
@@ -190,7 +191,7 @@ std::unique_ptr<cudf::column> compute_months_from_epoch(cudf::column_view const&
                      months_from_epoch_for_ts_fn{input.begin<int64_t>()});
     return result;
   } else {
-    CUDF_FAIL("Unsupported type for to_months");
+    JNI_FAIL("Unsupported type for to_months");
   }
 }
 
@@ -221,7 +222,7 @@ std::unique_ptr<cudf::column> compute_days_from_epoch(cudf::column_view const& i
                      days_from_epoch_for_ts_fn{input.begin<int64_t>()});
     return result;
   } else {
-    CUDF_FAIL("Unsupported type for to_days");
+    JNI_FAIL("Unsupported type for to_days");
   }
 }
 
@@ -245,7 +246,7 @@ std::unique_ptr<cudf::column> compute_hours_from_epoch(cudf::column_view const& 
                      hours_from_epoch_for_ts_fn{input.begin<int64_t>()});
     return result;
   } else {
-    CUDF_FAIL("Unsupported type for to_hours");
+    JNI_FAIL("Unsupported type for to_hours");
   }
 }
 

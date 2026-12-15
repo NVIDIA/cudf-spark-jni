@@ -17,6 +17,7 @@
 #include "cast_string.hpp"
 #include "date_parse.cuh"
 #include "datetime_utils.cuh"
+#include "definitions.hpp"
 #include "nvtx_ranges.hpp"
 
 #include <cudf/column/column_device_view.cuh>
@@ -202,7 +203,7 @@ format_token compile_extended_timestamp_token(char letter,
             static_cast<uint8_t>(options.allow_empty_fraction),
             width};
   }
-  CUDF_EXPECTS(width <= 3, "offset pattern must be X, XX or XXX", std::invalid_argument);
+  JNI_EXPECTS(width <= 3, "offset pattern must be X, XX or XXX", std::invalid_argument);
   return {TOK_OFFSET, width, static_cast<uint8_t>(options.allow_offset_seconds), 0};
 }
 
@@ -216,9 +217,9 @@ std::vector<format_token> parse_format_parts(std::string const& fmt,
     char const c = fmt[i];
     if (c == '\'') {
       // Restrict quoted literals to the ISO date/time separator supported by the caller.
-      CUDF_EXPECTS(fmt.compare(i, 3, "'T'") == 0,
-                   "only the quoted literal 'T' is supported",
-                   std::invalid_argument);
+      JNI_EXPECTS(fmt.compare(i, 3, "'T'") == 0,
+                  "only the quoted literal 'T' is supported",
+                  std::invalid_argument);
       out.push_back({TOK_LITERAL, 'T', 0, 0});
       i += 3;
     } else if (std::isalpha(static_cast<unsigned char>(c))) {
@@ -291,7 +292,7 @@ void compile_adjacent_widths(std::vector<format_token>& tokens)
     } else if (auto const width = adjacent_width(part); width != 0) {
       if (year != nullptr) {
         int const reserved = year->a + width;
-        CUDF_EXPECTS(reserved <= 255, "too many adjacent datetime digits", std::invalid_argument);
+        JNI_EXPECTS(reserved <= 255, "too many adjacent datetime digits", std::invalid_argument);
         year->a = static_cast<uint8_t>(reserved);
       }
     } else {
@@ -309,7 +310,7 @@ compiled_format compile_format(std::string const& fmt,
     return part.kind == TOK_FRACTION || part.kind == TOK_OFFSET ||
            (part.kind == TOK_LITERAL && part.a == 'T');
   });
-  CUDF_EXPECTS(
+  JNI_EXPECTS(
     !extended || dialect == format_dialect::compatible_expression ||
       dialect == format_dialect::corrected_expression,
     dialect == format_dialect::csv_date
@@ -329,7 +330,7 @@ compiled_format compile_format(std::string const& fmt,
       bool const next_numeric     = i + 1 < parts.size() && parts[i + 1].kind == TOK_DIGITS;
       if (legacy && !previous_numeric) { tokens.push_back({TOK_SKIP_HT_WS, 0, 0, 0}); }
       if (part.a == FLD_YEAR && strict) {
-        CUDF_EXPECTS(part.b == 4, "strict year pattern must be yyyy", std::invalid_argument);
+        JNI_EXPECTS(part.b == 4, "strict year pattern must be yyyy", std::invalid_argument);
         part = {TOK_STRICT_YEAR, 0, 4, 19};
       } else if (part.a != FLD_YEAR && legacy && !previous_numeric && !next_numeric) {
         part.b = 1;
@@ -559,12 +560,12 @@ timestamp_device_views make_timestamp_device_views(cudf::strings_column_view con
   bool const use_region = timezone.transitions != nullptr && !has_explicit_offset;
   std::vector<cudf::column_view> views{input.parent()};
   if (use_region) {
-    CUDF_EXPECTS(timezone.transitions->num_columns() == 2, "timezone table must have two columns");
-    CUDF_EXPECTS(timezone.transitions->column(0).type().id() == cudf::type_id::LIST &&
-                   timezone.transitions->column(1).type().id() == cudf::type_id::LIST,
-                 "timezone table columns must be LIST columns");
-    CUDF_EXPECTS(timezone.index >= 0 && timezone.index < timezone.transitions->num_rows(),
-                 "timezone index is out of range");
+    JNI_EXPECTS(timezone.transitions->num_columns() == 2, "timezone table must have two columns");
+    JNI_EXPECTS(timezone.transitions->column(0).type().id() == cudf::type_id::LIST &&
+                  timezone.transitions->column(1).type().id() == cudf::type_id::LIST,
+                "timezone table columns must be LIST columns");
+    JNI_EXPECTS(timezone.index >= 0 && timezone.index < timezone.transitions->num_rows(),
+                "timezone index is out of range");
     views.push_back(timezone.transitions->column(0));
     views.push_back(timezone.transitions->column(1));
   }
@@ -836,9 +837,9 @@ std::unique_ptr<cudf::column> parse_timestamp_strings_with_format(
   rmm::device_async_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
-  CUDF_EXPECTS(!(legacy && exception_policy),
-               "LEGACY and EXCEPTION policies cannot both be enabled",
-               std::invalid_argument);
+  JNI_EXPECTS(!(legacy && exception_policy),
+              "LEGACY and EXCEPTION policies cannot both be enabled",
+              std::invalid_argument);
   auto const dialect = legacy ? format_dialect::legacy_expression
                               : (exception_policy ? format_dialect::exception_expression
                                                   : format_dialect::compatible_expression);

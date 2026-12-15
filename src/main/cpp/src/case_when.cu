@@ -15,6 +15,7 @@
  */
 
 #include "case_when.hpp"
+#include "definitions.hpp"
 
 #include <cudf/column/column_factories.hpp>
 #include <cudf/strings/detail/strings_column_factories.cuh>
@@ -73,7 +74,7 @@ std::unique_ptr<cudf::column> select_first_true_index(cudf::table_view const& wh
 {
   // checks
   auto const num_columns = when_bool_columns.num_columns();
-  CUDF_EXPECTS(num_columns > 0, "At least one column must be specified");
+  JNI_EXPECTS(num_columns > 0, "At least one column must be specified");
   auto const row_count = when_bool_columns.num_rows();
   if (row_count == 0) {  // empty begets empty
     return cudf::make_empty_column(cudf::type_id::INT32);

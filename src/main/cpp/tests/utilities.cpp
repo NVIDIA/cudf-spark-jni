@@ -17,6 +17,7 @@
 #include "utilities.hpp"
 
 #include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 #include "gtest/gtest.h"
 #include "utilities/integer_utils.hpp"
 
@@ -65,14 +66,14 @@ TEST_F(UtilitiesTest, BitwiseOr)
     std::vector<cudf::bitmask_type> expect{
       0x11111001, 0xffffffff, 0xffff0000, 0xf101010f, 0xab0100ab};
     auto d_result = cudf_spark_jni::bitmask_bitwise_or({{da}, {db}}, stream);
-    CUDF_EXPECTS(d_result->size() == expect.size(), "Unexpected output size");
+    JNI_EXPECTS(d_result->size() == expect.size(), "Unexpected output size");
     std::vector<cudf::bitmask_type> result(expect.size());
     cudaMemcpy(result.data(),
                d_result->data(),
                result.size() * sizeof(cudf::bitmask_type),
                cudaMemcpyDefault);
-    CUDF_EXPECTS(std::equal(result.begin(), result.end(), expect.begin()),
-                 "Results do not match expected");
+    JNI_EXPECTS(std::equal(result.begin(), result.end(), expect.begin()),
+                "Results do not match expected");
     // The batch API defers reading the host sources `a` and `b`; the sync guarantees both
     // deferred reads complete before they are destroyed at scope exit.
     stream.sync();
@@ -103,14 +104,14 @@ TEST_F(UtilitiesTest, BitwiseOr)
     std::vector<cudf::bitmask_type> expect{
       0x10011001, 0x0000ffff, 0xffff0000, 0x01010101, 0xab0000ab};
     auto d_result = cudf_spark_jni::bitmask_bitwise_or({{da}, {db}, {dc}, {dd}}, stream);
-    CUDF_EXPECTS(d_result->size() == expect.size(), "Unexpected output size");
+    JNI_EXPECTS(d_result->size() == expect.size(), "Unexpected output size");
     std::vector<cudf::bitmask_type> result(expect.size());
     cudaMemcpy(result.data(),
                d_result->data(),
                result.size() * sizeof(cudf::bitmask_type),
                cudaMemcpyDefault);
-    CUDF_EXPECTS(std::equal(result.begin(), result.end(), expect.begin()),
-                 "Results do not match expected");
+    JNI_EXPECTS(std::equal(result.begin(), result.end(), expect.begin()),
+                "Results do not match expected");
     // The batch API defers reading the host sources `a` through `d`; the sync guarantees every
     // deferred read completes before they are destroyed at scope exit.
     stream.sync();
@@ -124,7 +125,7 @@ TEST_F(UtilitiesTest, BitwiseOrEmptyInput)
   rmm::device_uvector<cudf::bitmask_type> da(0, stream);
   rmm::device_uvector<cudf::bitmask_type> db(0, stream);
   auto result = cudf_spark_jni::bitmask_bitwise_or({{da}, {db}}, stream);
-  CUDF_EXPECTS(result->size() == 0, "Expected empty output");
+  JNI_EXPECTS(result->size() == 0, "Expected empty output");
 }
 
 TEST_F(UtilitiesTest, BitwiseOrExpectedFailures)
