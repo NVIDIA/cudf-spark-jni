@@ -318,9 +318,8 @@ void validate_decode_context(protobuf_decode_context const& context)
                  "protobuf decode context: repeated field cannot carry default value at field " +
                    std::to_string(i),
                  std::invalid_argument);
-    CUDF_EXPECTS(!(field.has_default_value &&
-                   (type.id() == cudf::type_id::STRUCT || type.id() == cudf::type_id::LIST)),
-                 "protobuf decode context: STRUCT/LIST field cannot carry default value at field " +
+    CUDF_EXPECTS(!(field.has_default_value && type.id() == cudf::type_id::STRUCT),
+                 "protobuf decode context: STRUCT field cannot carry default value at field " +
                    std::to_string(i),
                  std::invalid_argument);
     CUDF_EXPECTS(is_encoding_compatible(field, type),
@@ -703,8 +702,8 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
       auto const has_default = field_meta.schema.has_default_value;
       top_level_location_provider loc_provider{
         list_offsets, base_offset, d_locations.data(), i, num_scalar};
-      auto valid_fn = [loc_provider, has_default] __device__(cudf::size_type row) {
-        return loc_provider.input_location(row).is_present() || has_default;
+      auto valid_fn = [loc_provider, has_default, input = *d_in] __device__(cudf::size_type row) {
+        return has_default ? input.is_valid(row) : loc_provider.input_location(row).is_present();
       };
       column_map[schema_idx] = build_protobuf_field_values_column_shared(
         protobuf_field_decode_request{recursive_context, message_data, schema_idx, num_rows},

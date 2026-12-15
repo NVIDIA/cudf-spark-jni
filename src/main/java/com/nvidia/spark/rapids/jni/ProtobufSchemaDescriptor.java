@@ -330,9 +330,9 @@ public final class ProtobufSchemaDescriptor implements java.io.Serializable {
       throw new IllegalArgumentException(
           "Repeated field at index " + index + " cannot carry a default value");
     }
-    if (hasDefault && (outputTypeId == STRUCT_TYPE_ID || outputTypeId == LIST_TYPE_ID)) {
+    if (hasDefault && outputTypeId == STRUCT_TYPE_ID) {
       throw new IllegalArgumentException(
-          "STRUCT/LIST field at index " + index + " cannot carry a default value");
+          "STRUCT field at index " + index + " cannot carry a default value");
     }
   }
 
