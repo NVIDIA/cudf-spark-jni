@@ -27,6 +27,19 @@
 
 namespace cudf::jni {
 
+/**
+ * Spark-compatible DECIMAL128 arithmetic operations returning a 2-column table
+ * `(BOOL8 overflow, result)`.
+ *
+ * Scale preconditions (throwing `std::invalid_argument` if violated):
+ * - Input column scales (`a.type().scale()`, `b.type().scale()`) and target output scales must be
+ *   in `[-38, 38]` (`integer_divide_decimal128` requires `quotient_scale == 0`).
+ * - Any right-shift / rounding divisor exponent must not exceed 38 (`10^38` max signed 128-bit
+ *   divisor): `product_scale - (a_scale + b_scale) <= 38` for multiply,
+ *   `quotient_scale - (a_scale - b_scale) <= 38` for divide / integer_divide,
+ *   `remainder_scale - b_scale <= 38` and `max(b_scale, remainder_scale) - a_scale <= 38` for
+ *   remainder, and `target_scale - min(a_scale, b_scale) <= 38` for add / sub.
+ */
 std::unique_ptr<cudf::table> multiply_decimal128(
   cudf::column_view const& a,
   cudf::column_view const& b,

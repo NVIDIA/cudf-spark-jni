@@ -61,17 +61,15 @@ set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 # ##################################################################################################
 # * build options ---------------------------------------------------------------------------------
 
-if(NOT DEFINED CACHE{_CUDF_SPARK_PTDS_USER_SET})
-  if(DEFINED CACHE{CUDF_USE_PER_THREAD_DEFAULT_STREAM}
-     OR DEFINED CUDF_USE_PER_THREAD_DEFAULT_STREAM)
-    set(_CUDF_SPARK_PTDS_USER_SET
-        TRUE
-        CACHE INTERNAL "Whether CUDF_USE_PER_THREAD_DEFAULT_STREAM was explicitly set")
-  else()
-    set(_CUDF_SPARK_PTDS_USER_SET
-        FALSE
-        CACHE INTERNAL "Whether CUDF_USE_PER_THREAD_DEFAULT_STREAM was explicitly set")
-  endif()
+if(NOT DEFINED CUDF_USE_PER_THREAD_DEFAULT_STREAM)
+  set(_cudf_spark_ptds_user_set FALSE)
+elseif(DEFINED CACHE{_CUDF_SPARK_PTDS_INHERITED}
+       AND "${CUDF_USE_PER_THREAD_DEFAULT_STREAM}" STREQUAL
+           "$CACHE{_CUDF_SPARK_PTDS_INHERITED}")
+  set(_cudf_spark_ptds_user_set FALSE)
+else()
+  set(_cudf_spark_ptds_user_set TRUE)
+  unset(_CUDF_SPARK_PTDS_INHERITED CACHE)
 endif()
 option(CUDF_USE_PER_THREAD_DEFAULT_STREAM "Build with per-thread default stream" ON)
 option(USE_GDS "Build with GPUDirect Storage (GDS)/cuFile support" OFF)
@@ -201,7 +199,7 @@ set(_cudf_has_ptds FALSE)
 if(_cudf_interface_defs AND "CUDF_USE_PER_THREAD_DEFAULT_STREAM" IN_LIST _cudf_interface_defs)
   set(_cudf_has_ptds TRUE)
 endif()
-if(_CUDF_SPARK_PTDS_USER_SET)
+if(_cudf_spark_ptds_user_set)
   if((CUDF_USE_PER_THREAD_DEFAULT_STREAM AND NOT _cudf_has_ptds)
      OR (NOT CUDF_USE_PER_THREAD_DEFAULT_STREAM AND _cudf_has_ptds))
     message(
@@ -215,6 +213,9 @@ else()
   set(CUDF_USE_PER_THREAD_DEFAULT_STREAM
       ${_cudf_has_ptds}
       CACHE BOOL "Build with per-thread default stream" FORCE)
+  set(_CUDF_SPARK_PTDS_INHERITED
+      "${CUDF_USE_PER_THREAD_DEFAULT_STREAM}"
+      CACHE INTERNAL "PTDS setting inherited from cudf::cudf" FORCE)
 endif()
 
 # Resolve nvtx3: static libcudf installs export nvtx3-config.cmake via rmm, whereas default shared
@@ -260,9 +261,6 @@ if(BUILD_JNI)
   rapids_cpm_cuco()
 endif()
 
-# Zstd
-find_package(zstd CONFIG REQUIRED)
-
 # Get the compilation flags and definitions from cudf.
 get_target_property(CUDF_CXX_FLAGS cudf::cudf CUDF_CXX_FLAGS)
 get_target_property(CUDF_CUDA_FLAGS cudf::cudf CUDF_CUDA_FLAGS)
@@ -270,6 +268,9 @@ get_target_property(CUDF_CXX_DEFINITIONS cudf::cudf CUDF_CXX_DEFINITIONS)
 get_target_property(CUDF_CUDA_DEFINITIONS cudf::cudf CUDF_CUDA_DEFINITIONS)
 
 if(BUILD_JNI)
+  # Zstd
+  find_package(zstd CONFIG REQUIRED)
+
   # cudfjni
   find_library(CUDFJNI_LIB "libcudfjni.a" REQUIRED NO_DEFAULT_PATH
     HINTS "${CUDFJNI_BUILD_DIR}"
@@ -427,9 +428,13 @@ if(BUILD_NATIVE_LIB)
   )
 
   # PTDS compile definitions and transitive dependencies are inherited from cudf::cudf.
+  # Static libcudf exports zstd::libzstd_static before rtcx::rtcx, whose librtcx.a references ZSTD
+  # symbols without declaring zstd in its own link interface; repeat it after cudf::cudf when the
+  # target exists (static libcudf) without requiring a zstd package on shared libcudf installs.
   target_link_libraries(
     cudf_spark_lib PUBLIC
       cudf::cudf
+      "$<LINK_ONLY:$<TARGET_NAME_IF_EXISTS:zstd::libzstd_static>>"
   )
   if(_cudf_spark_lib_type STREQUAL "SHARED")
     rapids_cuda_set_runtime(cudf_spark_lib USE_STATIC ON)
