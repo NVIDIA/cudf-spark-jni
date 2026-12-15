@@ -37,6 +37,7 @@
 #include <cuda/cmath>
 #include <cuda/functional>
 #include <cuda/hierarchy>
+#include <cuda/memory_resource>
 #include <cuda/std/optional>
 #include <cuda/std/utility>
 #include <cuda/stream>
@@ -890,7 +891,7 @@ std::unique_ptr<column> parse_uri(strings_column_view const& input,
                                   URI_chunks chunk,
                                   std::optional<strings_column_view const> query_match,
                                   cuda::stream_ref stream,
-                                  rmm::device_async_resource_ref mr)
+                                  cuda::mr::device_resource_ref mr)
 {
   size_type strings_count = input.size();
   if (strings_count == 0) { return make_empty_column(type_id::STRING); }
@@ -1012,7 +1013,7 @@ void validate_input_uris(strings_column_view const& input, cuda::stream_ref stre
 std::unique_ptr<column> parse_uri_to_protocol(strings_column_view const& input,
                                               bool ansi_mode,
                                               cuda::stream_ref stream,
-                                              rmm::device_async_resource_ref mr)
+                                              cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   if (ansi_mode) { detail::validate_input_uris(input, stream); }
@@ -1022,7 +1023,7 @@ std::unique_ptr<column> parse_uri_to_protocol(strings_column_view const& input,
 std::unique_ptr<column> parse_uri_to_host(strings_column_view const& input,
                                           bool ansi_mode,
                                           cuda::stream_ref stream,
-                                          rmm::device_async_resource_ref mr)
+                                          cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   if (ansi_mode) { detail::validate_input_uris(input, stream); }
@@ -1032,7 +1033,7 @@ std::unique_ptr<column> parse_uri_to_host(strings_column_view const& input,
 std::unique_ptr<column> parse_uri_to_query(strings_column_view const& input,
                                            bool ansi_mode,
                                            cuda::stream_ref stream,
-                                           rmm::device_async_resource_ref mr)
+                                           cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   if (ansi_mode) { detail::validate_input_uris(input, stream); }
@@ -1043,7 +1044,7 @@ std::unique_ptr<cudf::column> parse_uri_to_query(cudf::strings_column_view const
                                                  std::string const& query_match,
                                                  bool ansi_mode,
                                                  cuda::stream_ref stream,
-                                                 rmm::device_async_resource_ref mr)
+                                                 cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   if (ansi_mode) { detail::validate_input_uris(input, stream); }
@@ -1059,7 +1060,7 @@ std::unique_ptr<cudf::column> parse_uri_to_query(cudf::strings_column_view const
                                                  cudf::strings_column_view const& query_match,
                                                  bool ansi_mode,
                                                  cuda::stream_ref stream,
-                                                 rmm::device_async_resource_ref mr)
+                                                 cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   CUDF_EXPECTS(input.size() == query_match.size(), "Query column must be the same size as input!");
@@ -1071,7 +1072,7 @@ std::unique_ptr<cudf::column> parse_uri_to_query(cudf::strings_column_view const
 std::unique_ptr<column> parse_uri_to_path(strings_column_view const& input,
                                           bool ansi_mode,
                                           cuda::stream_ref stream,
-                                          rmm::device_async_resource_ref mr)
+                                          cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   if (ansi_mode) { detail::validate_input_uris(input, stream); }

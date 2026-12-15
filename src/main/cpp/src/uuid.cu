@@ -28,6 +28,7 @@
 #include <cuda/cmath>
 #include <cuda/devices>
 #include <cuda/hierarchy>
+#include <cuda/memory_resource>
 #include <cuda/stream>
 #include <cuda_runtime_api.h>
 #include <thrust/iterator/counting_iterator.h>
@@ -130,7 +131,7 @@ __launch_bounds__(block_size) CUDF_KERNEL void generate_uuids_kernel(
 std::unique_ptr<cudf::column> generate_uuids(cudf::size_type row_count,
                                              long seed,
                                              cuda::stream_ref stream,
-                                             rmm::device_async_resource_ref mr)
+                                             cuda::mr::device_resource_ref mr)
 
 {
   // Check if row_count is positive and does not exceed the maximum limit for a column.
@@ -195,7 +196,7 @@ std::unique_ptr<cudf::column> generate_uuids(cudf::size_type row_count,
 std::unique_ptr<cudf::column> random_uuids(int row_count,
                                            long seed,
                                            cuda::stream_ref stream,
-                                           rmm::device_async_resource_ref mr)
+                                           cuda::mr::device_resource_ref mr)
 
 {
   SRJ_FUNC_RANGE();

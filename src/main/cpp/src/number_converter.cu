@@ -24,6 +24,7 @@
 #include <cudf/types.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/std/cmath>
 #include <cuda/std/functional>
 #include <cuda/std/type_traits>
@@ -371,7 +372,7 @@ std::unique_ptr<cudf::column> convert_impl(cudf::size_type num_rows,
                                            FROM_BASE_ITERATOR from_base,
                                            TO_BASE_ITERATOR to_base,
                                            cuda::stream_ref stream,
-                                           rmm::device_async_resource_ref mr)
+                                           cuda::mr::device_resource_ref mr)
 {
   static constexpr bool IS_CONST_BASES = cuda::std::is_same_v<const_base, FROM_BASE_ITERATOR> &&
                                          cuda::std::is_same_v<const_base, TO_BASE_ITERATOR>;
@@ -458,7 +459,7 @@ bool is_convert_overflow_impl(cudf::size_type num_rows,
                               FROM_BASE_ITERATOR from_base,
                               TO_BASE_ITERATOR to_base,
                               cuda::stream_ref stream,
-                              rmm::device_async_resource_ref mr)
+                              cuda::mr::device_resource_ref mr)
 {
   static constexpr bool IS_CONST_BASES = cuda::std::is_same_v<const_base, FROM_BASE_ITERATOR> &&
                                          cuda::std::is_same_v<const_base, TO_BASE_ITERATOR>;
@@ -517,7 +518,7 @@ std::unique_ptr<cudf::column> convert(convert_number_t const& input,
                                       convert_number_t const& from_base,
                                       convert_number_t const& to_base,
                                       cuda::stream_ref stream,
-                                      rmm::device_async_resource_ref mr)
+                                      cuda::mr::device_resource_ref mr)
 {
   check_types(input, from_base, to_base, stream);
 
@@ -631,7 +632,7 @@ bool is_convert_overflow(convert_number_t const& input,
                          convert_number_t const& from_base,
                          convert_number_t const& to_base,
                          cuda::stream_ref stream,
-                         rmm::device_async_resource_ref mr)
+                         cuda::mr::device_resource_ref mr)
 {
   check_types(input, from_base, to_base, stream);
 

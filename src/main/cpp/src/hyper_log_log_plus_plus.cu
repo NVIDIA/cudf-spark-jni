@@ -37,6 +37,7 @@
 #include <cuda/atomic>
 #include <cuda/cmath>
 #include <cuda/hierarchy>
+#include <cuda/memory_resource>
 #include <cuda/std/__algorithm/min.h>  // TODO #include <cuda/std/algorithm> once available
 #include <cuda/std/bit>
 #include <cuda/stream>
@@ -398,7 +399,7 @@ std::unique_ptr<cudf::column> group_hllpp(cudf::column_view const& input,
                                           cudf::device_span<cudf::size_type const> group_labels,
                                           int64_t const precision,
                                           cuda::stream_ref stream,
-                                          rmm::device_async_resource_ref mr)
+                                          cuda::mr::device_resource_ref mr)
 {
   int64_t num_registers_per_sketch   = 1 << precision;
   constexpr int64_t block_size       = 256;
@@ -590,7 +591,7 @@ std::unique_ptr<cudf::column> group_merge_hllpp(
   cudf::device_span<cudf::size_type const> group_labels,
   int64_t const precision,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   int64_t num_registers_per_sketch        = 1 << precision;
   int64_t const num_sketches              = hll_input.size();
@@ -731,7 +732,7 @@ __launch_bounds__(block_size) CUDF_KERNEL
 std::unique_ptr<cudf::scalar> reduce_hllpp(cudf::column_view const& input,
                                            int64_t const precision,
                                            cuda::stream_ref stream,
-                                           rmm::device_async_resource_ref mr)
+                                           cuda::mr::device_resource_ref mr)
 {
   int64_t num_registers_per_sketch = 1L << precision;
   // 1. compute all the hashs
@@ -801,7 +802,7 @@ __launch_bounds__(block_size) CUDF_KERNEL
 std::unique_ptr<cudf::scalar> reduce_merge_hllpp(cudf::column_view const& input,
                                                  int64_t const precision,
                                                  cuda::stream_ref stream,
-                                                 rmm::device_async_resource_ref mr)
+                                                 cuda::mr::device_resource_ref mr)
 {
   // create device input
   int64_t num_registers_per_sketch = 1 << precision;
@@ -883,7 +884,7 @@ std::unique_ptr<cudf::column> group_hyper_log_log_plus_plus(
   cudf::device_span<cudf::size_type const> group_labels,
   int64_t const precision,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   CUDF_EXPECTS(precision >= 4, "HyperLogLogPlusPlus requires precision bigger than 4.");
   auto adjust_precision = precision > MAX_PRECISION ? MAX_PRECISION : precision;
@@ -896,7 +897,7 @@ std::unique_ptr<cudf::column> group_merge_hyper_log_log_plus_plus(
   cudf::device_span<cudf::size_type const> group_labels,
   int64_t const precision,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   CUDF_EXPECTS(precision >= 4, "HyperLogLogPlusPlus requires precision bigger than 4.");
   CUDF_EXPECTS(input.type().id() == cudf::type_id::STRUCT,
@@ -915,18 +916,17 @@ std::unique_ptr<cudf::column> group_merge_hyper_log_log_plus_plus(
 std::unique_ptr<cudf::scalar> reduce_hyper_log_log_plus_plus(cudf::column_view const& input,
                                                              int64_t const precision,
                                                              cuda::stream_ref stream,
-                                                             rmm::device_async_resource_ref mr)
+                                                             cuda::mr::device_resource_ref mr)
 {
   CUDF_EXPECTS(precision >= 4, "HyperLogLogPlusPlus requires precision bigger than 4.");
   auto adjust_precision = precision > MAX_PRECISION ? MAX_PRECISION : precision;
   return reduce_hllpp(input, adjust_precision, stream, mr);
 }
 
-std::unique_ptr<cudf::scalar> reduce_merge_hyper_log_log_plus_plus(
-  cudf::column_view const& input,
-  int64_t const precision,
-  cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+std::unique_ptr<cudf::scalar> reduce_merge_hyper_log_log_plus_plus(cudf::column_view const& input,
+                                                                   int64_t const precision,
+                                                                   cuda::stream_ref stream,
+                                                                   cuda::mr::device_resource_ref mr)
 {
   CUDF_EXPECTS(precision >= 4, "HyperLogLogPlusPlus requires precision bigger than 4.");
   CUDF_EXPECTS(input.type().id() == cudf::type_id::STRUCT,
@@ -945,7 +945,7 @@ std::unique_ptr<cudf::scalar> reduce_merge_hyper_log_log_plus_plus(
 std::unique_ptr<cudf::column> estimate_from_hll_sketches(cudf::column_view const& input,
                                                          int precision,
                                                          cuda::stream_ref stream,
-                                                         rmm::device_async_resource_ref mr)
+                                                         cuda::mr::device_resource_ref mr)
 {
   CUDF_EXPECTS(precision >= 4, "HyperLogLogPlusPlus requires precision bigger than 4.");
   CUDF_EXPECTS(input.type().id() == cudf::type_id::STRUCT,

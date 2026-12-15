@@ -29,6 +29,7 @@
 
 #include <rmm/exec_policy.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/std/functional>
 #include <cuda/stream>
 #include <thrust/binary_search.h>
@@ -822,7 +823,7 @@ std::unique_ptr<cudf::column> parse_ts_strings(cudf::strings_column_view const& 
                                                bool is_spark_320,
                                                bool is_spark_400_or_later_or_db_14_3_or_later,
                                                cuda::stream_ref stream,
-                                               rmm::device_async_resource_ref mr)
+                                               cuda::mr::device_resource_ref mr)
 {
   auto const num_rows = input.size();
   auto const d_input  = cudf::column_device_view::create(
@@ -908,7 +909,7 @@ std::unique_ptr<cudf::column> parse_timestamp_strings(
   cudf::table_view const& tz_info_table,
   cudf_spark_jni::spark_system const& spark_system,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   bool is_spark_320 = spark_system.is_vanilla_320();
   bool is_spark_400_or_later_or_db_14_3_or_later =
@@ -927,7 +928,7 @@ std::unique_ptr<cudf::column> parse_timestamp_strings(
 
 std::unique_ptr<cudf::column> parse_strings_to_date(cudf::strings_column_view const& input,
                                                     cuda::stream_ref stream,
-                                                    rmm::device_async_resource_ref mr)
+                                                    cuda::mr::device_resource_ref mr)
 {
   return date_parse::parse_dates(input, date_parse::cast_parser{}, stream, mr);
 }

@@ -28,6 +28,7 @@
 
 #include <cuda/cmath>
 #include <cuda/hierarchy>
+#include <cuda/memory_resource>
 #include <cuda/stream>
 
 namespace cudf_spark_jni {
@@ -100,7 +101,7 @@ CUDF_KERNEL void long_to_binary_string_kernel(cudf::column_device_view d_longs,
 
 std::unique_ptr<cudf::column> long_to_binary_string(cudf::column_view const& input,
                                                     cuda::stream_ref stream,
-                                                    rmm::device_async_resource_ref mr)
+                                                    cuda::mr::device_resource_ref mr)
 {
   CUDF_EXPECTS(input.type().id() == cudf::type_id::INT64, "Input column must be long type");
 
@@ -150,7 +151,7 @@ std::unique_ptr<cudf::column> long_to_binary_string(cudf::column_view const& inp
 // external API
 std::unique_ptr<cudf::column> long_to_binary_string(cudf::column_view const& input,
                                                     cuda::stream_ref stream,
-                                                    rmm::device_async_resource_ref mr)
+                                                    cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return detail::long_to_binary_string(input, stream, mr);

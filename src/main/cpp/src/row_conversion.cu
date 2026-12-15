@@ -46,6 +46,7 @@
 #include <cuda/buffer>
 #include <cuda/cmath>
 #include <cuda/functional>
+#include <cuda/memory_resource>
 #include <cuda/std/bit>
 #include <cuda/std/execution>
 #include <cuda/std/functional>
@@ -1272,7 +1273,7 @@ static std::unique_ptr<column> fixed_width_convert_to_rows(
   scalar const& zero,
   scalar const& scalar_size_per_row,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   int64_t const total_allocation = static_cast<int64_t>(size_per_row) * num_rows;
   // We made a mistake in the split somehow
@@ -1509,7 +1510,7 @@ batch_data build_batches(size_type num_rows,
                          RowSize row_sizes,
                          bool all_fixed_width,
                          cuda::stream_ref stream,
-                         rmm::device_async_resource_ref mr)
+                         cuda::mr::device_resource_ref mr)
 {
   auto const total_size =
     thrust::reduce(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
@@ -1835,7 +1836,7 @@ std::vector<std::unique_ptr<column>> convert_to_rows(
   column_info_s const& column_info,
   std::optional<rmm::device_uvector<cudf::detail::input_offsetalator>> variable_width_offsets,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   int device_id;
   CUDF_CUDA_TRY(cudaGetDevice(&device_id));
@@ -2134,7 +2135,7 @@ inline void check_supported_schema(std::vector<data_type> const& schema, bool fi
  */
 std::vector<std::unique_ptr<column>> convert_to_rows(table_view const& tbl,
                                                      cuda::stream_ref stream,
-                                                     rmm::device_async_resource_ref mr)
+                                                     cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   auto const fixed_width_only = check_supported_columns(tbl, /*fixed_width_only=*/false);
@@ -2196,7 +2197,7 @@ std::vector<std::unique_ptr<column>> convert_to_rows(table_view const& tbl,
 }
 
 std::vector<std::unique_ptr<column>> convert_to_rows_fixed_width_optimized(
-  table_view const& tbl, cuda::stream_ref stream, rmm::device_async_resource_ref mr)
+  table_view const& tbl, cuda::stream_ref stream, cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   // check_supported_columns rejects non-fixed-width columns up front, so the body below does not
@@ -2295,7 +2296,7 @@ void fixup_null_counts(std::vector<std::unique_ptr<column>>& output_columns,
 std::unique_ptr<table> convert_from_rows(lists_column_view const& input,
                                          std::vector<data_type> const& schema,
                                          cuda::stream_ref stream,
-                                         rmm::device_async_resource_ref mr)
+                                         cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   // verify that the types are what we expect
@@ -2377,7 +2378,7 @@ std::unique_ptr<table> convert_from_rows(lists_column_view const& input,
                                                size_type num_rows,
                                                bool include_nm,
                                                cuda::stream_ref stream,
-                                               rmm::device_async_resource_ref mr) {
+                                               cuda::mr::device_resource_ref mr) {
       auto column =
         make_fixed_width_column(type,
                                 num_rows,
@@ -2624,7 +2625,7 @@ std::unique_ptr<table> convert_from_rows(lists_column_view const& input,
 std::unique_ptr<table> convert_from_rows_fixed_width_optimized(lists_column_view const& input,
                                                                std::vector<data_type> const& schema,
                                                                cuda::stream_ref stream,
-                                                               rmm::device_async_resource_ref mr)
+                                                               cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   // verify that the types are what we expect

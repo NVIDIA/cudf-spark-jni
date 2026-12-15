@@ -27,6 +27,7 @@
 #include <rmm/device_uvector.hpp>
 #include <rmm/exec_policy.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/std/concepts>
 #include <cuda/std/limits>
 #include <cuda/std/type_traits>
@@ -184,7 +185,7 @@ std::unique_ptr<cudf::column> multiply_impl(cudf::data_type type,
                                             bool check_overflow,
                                             bool both_inputs_valid,
                                             cuda::stream_ref stream,
-                                            rmm::device_async_resource_ref mr)
+                                            cuda::mr::device_resource_ref mr)
 {
   auto result =
     cudf::make_numeric_column(type, num_rows, cudf::mask_state::UNALLOCATED, stream, mr);
@@ -243,7 +244,7 @@ struct dispatch_multiply {
                                            cudf::size_type num_rows,
                                            bool check_overflow,
                                            cuda::stream_ref stream,
-                                           rmm::device_async_resource_ref mr) const
+                                           cuda::mr::device_resource_ref mr) const
   {
     if (left_cv != nullptr && right_cv != nullptr) {
       auto const left_cdv =
@@ -312,7 +313,7 @@ struct dispatch_multiply {
                                            cudf::size_type num_rows,
                                            bool check_overflow,
                                            cuda::stream_ref stream,
-                                           rmm::device_async_resource_ref mr) const
+                                           cuda::mr::device_resource_ref mr) const
   {
     CUDF_FAIL("Unsupported type when multiply.");
   }
@@ -325,7 +326,7 @@ std::unique_ptr<cudf::column> multiply(cudf::column_view const& left_cv,
                                        bool is_ansi_mode,
                                        bool is_try_mode,
                                        cuda::stream_ref stream,
-                                       rmm::device_async_resource_ref mr)
+                                       cuda::mr::device_resource_ref mr)
 {
   check_multiply_inputs(
     left_cv.type(), right_cv.type(), left_cv.size(), right_cv.size(), is_ansi_mode, is_try_mode);
@@ -349,7 +350,7 @@ std::unique_ptr<cudf::column> multiply(cudf::column_view const& left_cv,
                                        bool is_ansi_mode,
                                        bool is_try_mode,
                                        cuda::stream_ref stream,
-                                       rmm::device_async_resource_ref mr)
+                                       cuda::mr::device_resource_ref mr)
 {
   check_multiply_inputs(
     left_cv.type(), right_scalar.type(), left_cv.size(), left_cv.size(), is_ansi_mode, is_try_mode);
@@ -373,7 +374,7 @@ std::unique_ptr<cudf::column> multiply(cudf::scalar const& left_scalar,
                                        bool is_ansi_mode,
                                        bool is_try_mode,
                                        cuda::stream_ref stream,
-                                       rmm::device_async_resource_ref mr)
+                                       cuda::mr::device_resource_ref mr)
 {
   check_multiply_inputs(left_scalar.type(),
                         right_cv.type(),

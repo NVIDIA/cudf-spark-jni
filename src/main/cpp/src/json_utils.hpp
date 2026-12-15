@@ -22,6 +22,7 @@
 #include <cudf/utilities/memory_resource.hpp>
 
 #include <cuda/buffer>
+#include <cuda/memory_resource>
 #include <cuda/std/limits>
 #include <cuda/stream>
 
@@ -85,8 +86,8 @@ struct json_parse_options {
 std::unique_ptr<cudf::column> from_json_to_raw_map(
   cudf::strings_column_view const& input,
   json_parse_options options,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Extract a map-of-array column from the JSON strings given by an input strings column.
@@ -108,8 +109,8 @@ std::unique_ptr<cudf::column> from_json_to_raw_map(
 std::unique_ptr<cudf::column> from_json_to_raw_map_array_values(
   cudf::strings_column_view const& input,
   json_parse_options options,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Parse JSON strings into a struct column followed by a given data schema.
@@ -133,8 +134,8 @@ std::unique_ptr<cudf::column> from_json_to_structs(
   bool allow_unquoted_control,
   bool is_us_locale,
   std::span<int8_t const> decimal_digit_values,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Convert from a strings column to a column with the desired type given by a data schema.
@@ -154,8 +155,8 @@ std::unique_ptr<cudf::column> convert_from_strings(
   bool allow_nonnumeric_numbers,
   bool is_us_locale,
   std::span<int8_t const> decimal_digit_values,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Remove quotes from each string in the given strings column.
@@ -166,8 +167,8 @@ std::unique_ptr<cudf::column> convert_from_strings(
 std::unique_ptr<cudf::column> remove_quotes(
   cudf::strings_column_view const& input,
   bool nullify_if_not_quoted,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Concatenate the JSON objects given by a strings column into one single character buffer,
@@ -191,8 +192,8 @@ std::unique_ptr<cudf::column> remove_quotes(
  */
 std::tuple<std::unique_ptr<cuda::device_buffer<std::byte>>, char, std::unique_ptr<cudf::column>>
 concat_json(cudf::strings_column_view const& input,
-            bool nullify_invalid_rows         = false,
-            cuda::stream_ref stream           = cudf::get_default_stream(),
-            rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+            bool nullify_invalid_rows        = false,
+            cuda::stream_ref stream          = cudf::get_default_stream(),
+            cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 }  // namespace cudf_spark_jni

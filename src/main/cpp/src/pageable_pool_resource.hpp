@@ -20,7 +20,6 @@
 
 #include <rmm/aligned.hpp>
 #include <rmm/detail/error.hpp>
-#include <rmm/resource_ref.hpp>
 
 #include <cuda/cmath>
 #include <cuda/memory_resource>

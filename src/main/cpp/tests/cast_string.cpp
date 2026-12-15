@@ -33,6 +33,7 @@
 #include <rmm/mr/cuda_async_memory_resource.hpp>
 
 #include <cuda/buffer>
+#include <cuda/memory_resource>
 
 #include <cast_string.hpp>
 
@@ -76,7 +77,7 @@ constexpr timestamp_test_api timestamp_test_apis[] = {timestamp_test_api::correc
 std::unique_ptr<column> parse_timestamp_for_test(timestamp_test_api api,
                                                  strings_column_view input,
                                                  cuda::stream_ref stream,
-                                                 rmm::device_async_resource_ref mr)
+                                                 cuda::mr::device_resource_ref mr)
 {
   auto const format = "yyyy-MM-dd HH:mm:ss";
   if (api == timestamp_test_api::checked) {

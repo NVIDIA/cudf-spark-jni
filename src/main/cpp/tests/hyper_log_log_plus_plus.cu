@@ -29,6 +29,7 @@
 
 #include <rmm/device_uvector.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/stream>
 
 #include <hyper_log_log_plus_plus.hpp>
@@ -88,7 +89,7 @@ std::unique_ptr<cudf::column> make_struct_column_from_scalars(
   std::vector<std::unique_ptr<cudf::scalar>>& scalars,
   int num_longs_in_scalar,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   // asserts
   for (auto const& s : scalars) {
@@ -142,7 +143,7 @@ std::unique_ptr<cudf::column> make_struct_column_from_scalars(
 std::unique_ptr<cudf::column> make_struct_column_from_scalar(std::unique_ptr<cudf::scalar>& scalar,
                                                              int num_longs_in_scalar,
                                                              cuda::stream_ref stream,
-                                                             rmm::device_async_resource_ref mr)
+                                                             cuda::mr::device_resource_ref mr)
 {
   std::vector<std::unique_ptr<cudf::scalar>> scalars;
   scalars.push_back(std::move(scalar));

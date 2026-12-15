@@ -42,6 +42,7 @@
 #include <cuda/atomic>
 #include <cuda/buffer>
 #include <cuda/functional>
+#include <cuda/memory_resource>
 #include <cuda/std/functional>
 #include <cuda/std/limits>
 #include <cuda/std/utility>
@@ -155,7 +156,7 @@ OutputIterator copy_if(InputIterator begin,
 // empty `List<String>` gives `make_empty_map_array`'s.
 std::unique_ptr<cudf::column> make_empty_map_from_value(std::unique_ptr<cudf::column> value_child,
                                                         cuda::stream_ref stream,
-                                                        rmm::device_async_resource_ref mr)
+                                                        cuda::mr::device_resource_ref mr)
 {
   CUDF_EXPECTS(value_child->size() == 0, "value_child must be an empty column.");
   auto keys = cudf::make_empty_column(cudf::data_type{cudf::type_id::STRING});
@@ -177,7 +178,7 @@ std::unique_ptr<cudf::column> make_empty_map_from_value(std::unique_ptr<cudf::co
 }
 
 std::unique_ptr<cudf::column> make_empty_map(cuda::stream_ref stream,
-                                             rmm::device_async_resource_ref mr)
+                                             cuda::mr::device_resource_ref mr)
 {
   return make_empty_map_from_value(
     cudf::make_empty_column(cudf::data_type{cudf::type_id::STRING}), stream, mr);
@@ -1742,7 +1743,7 @@ std::unique_ptr<cudf::column> extract_keys_or_values(
   cudf::device_span<char const> input_json,
   bool attach_null_value_mask,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   auto const& spec = extraction.spec;
   CUDF_EXPECTS(spec.selector.size() == node_ranges.size() &&
@@ -1840,7 +1841,7 @@ std::unique_ptr<cudf::column> compute_list_offsets(
   cudf::device_span<NodeIndexT const> parent_node_ids,
   cudf::device_span<node_kind const> key_or_value,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   // Count the number of children nodes for the json object nodes.
   // These object nodes are given as one row of the input json strings column.
@@ -1962,7 +1963,7 @@ std::pair<cuda::device_buffer<cudf::bitmask_type>, cudf::size_type> create_null_
   cudf::device_span<NodeIndexT const> parent_node_ids,
   cudf::device_span<NodeIndexT const> precomputed_line_begin,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   auto const num_nodes = node_token_ids.size();
 
@@ -2045,7 +2046,7 @@ std::pair<cuda::device_buffer<cudf::bitmask_type>, cudf::size_type> create_null_
 // Zero-row `List<Struct<String, List<String>>>` for empty input. Sibling of `make_empty_map`;
 // the struct's value child is an empty `List<String>` instead of an empty `STRING`.
 std::unique_ptr<cudf::column> make_empty_map_array(cuda::stream_ref stream,
-                                                   rmm::device_async_resource_ref mr)
+                                                   cuda::mr::device_resource_ref mr)
 {
   return make_empty_map_from_value(
     cudf::make_empty_lists_column(cudf::data_type{cudf::type_id::STRING}), stream, mr);
@@ -2119,7 +2120,7 @@ struct element_classify_fn {
 std::unique_ptr<cudf::column> from_json_to_raw_map(cudf::strings_column_view const& input,
                                                    json_parse_options options,
                                                    cuda::stream_ref stream,
-                                                   rmm::device_async_resource_ref mr)
+                                                   cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   if (input.is_empty()) { return make_empty_map(stream, mr); }
@@ -2284,7 +2285,7 @@ std::unique_ptr<cudf::column> from_json_to_raw_map_array_values(
   cudf::strings_column_view const& input,
   json_parse_options options,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   if (input.is_empty()) { return make_empty_map_array(stream, mr); }

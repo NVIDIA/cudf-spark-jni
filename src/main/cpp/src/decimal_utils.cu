@@ -31,6 +31,7 @@
 #include <rmm/device_scalar.hpp>
 #include <rmm/exec_policy.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/std/cmath>
 #include <cuda/std/concepts>
 #include <cuda/std/functional>
@@ -1357,7 +1358,7 @@ std::pair<std::unique_ptr<cudf::column>, cudf::size_type> floating_point_to_deci
   cudf::data_type output_type,
   int32_t precision,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   auto const decimal_places_wide = -static_cast<int64_t>(output_type.scale());
   CUDF_EXPECTS(decimal_places_wide >= -38 && decimal_places_wide <= 38,

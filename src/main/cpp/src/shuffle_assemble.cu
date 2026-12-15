@@ -40,6 +40,7 @@
 #include <cub/device/device_memcpy.cuh>
 #include <cuda/cmath>
 #include <cuda/functional>
+#include <cuda/memory_resource>
 #include <cuda/std/bit>
 #include <cuda/std/type_traits>
 #include <cuda/std/utility>
@@ -176,9 +177,7 @@ int compute_offset_column_info_traverse(cudf::host_span<shuffle_split_col_data c
  * children.
  */
 rmm::device_uvector<offset_column_info> compute_offset_column_info(
-  shuffle_split_metadata const& metadata,
-  cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  shuffle_split_metadata const& metadata, cuda::stream_ref stream, cuda::mr::device_resource_ref mr)
 {
   std::vector<offset_column_info> offset_info;
   offset_info.reserve(metadata.col_info.size());
@@ -297,7 +296,7 @@ assemble_build_column_info(shuffle_split_metadata const& h_global_metadata,
                            cudf::device_span<uint8_t const> partitions,
                            cudf::device_span<size_t const> partition_offsets,
                            cuda::stream_ref stream,
-                           rmm::device_async_resource_ref mr)
+                           cuda::mr::device_resource_ref mr)
 {
   auto temp_mr = cudf::get_current_device_resource_ref();
   rmm::device_uvector<shuffle_split_col_data> global_metadata =
@@ -645,7 +644,7 @@ rmm::device_uvector<std::invoke_result_t<GroupFunction>> transform_expand(
   SizeIterator last,
   GroupFunction op,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   auto temp_mr = cudf::get_current_device_resource_ref();
 
@@ -862,7 +861,7 @@ std::pair<shuffle_assemble_result, rmm::device_uvector<assemble_batch>> assemble
   cudf::device_span<size_t const> partition_offsets,
   size_t per_partition_metadata_size,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   auto temp_mr                    = cudf::get_current_device_resource_ref();
   auto const num_columns          = column_info.size();
@@ -1748,7 +1747,7 @@ struct assemble_column_view_functor {
   cudf::host_span<assemble_column_info const> assemble_data;
   shuffle_assemble_result const& assemble_result;
   cuda::stream_ref stream;
-  rmm::device_async_resource_ref mr;
+  cuda::mr::device_resource_ref mr;
 
   template <cudf::concepts::fixed_width T>
   std::pair<size_t, std::unique_ptr<cudf::column_view>> operator()(size_t col_index) const
@@ -1913,7 +1912,7 @@ void build_table(cudf::host_span<shuffle_split_col_data const> column_meta,
                  cudf::host_span<assemble_column_info const> assemble_data,
                  shuffle_assemble_result& assemble_result,
                  cuda::stream_ref stream,
-                 rmm::device_async_resource_ref mr)
+                 cuda::mr::device_resource_ref mr)
 {
   // create native cudf::column_view objects pointing to slices in the shared buffer
   std::vector<std::unique_ptr<cudf::column_view>> column_views;
@@ -1942,7 +1941,7 @@ shuffle_assemble_result shuffle_assemble(shuffle_split_metadata const& metadata,
                                          cudf::device_span<uint8_t const> partitions,
                                          cudf::device_span<size_t const> _partition_offsets,
                                          cuda::stream_ref stream,
-                                         rmm::device_async_resource_ref mr)
+                                         cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 

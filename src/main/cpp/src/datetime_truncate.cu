@@ -29,6 +29,7 @@
 #include <rmm/device_uvector.hpp>
 #include <rmm/exec_policy.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/std/functional>
 #include <cuda/std/optional>
 #include <cuda/std/utility>
@@ -267,7 +268,7 @@ std::unique_ptr<cudf::column> truncate_datetime(cudf::column_view const& datetim
                                                 FormatT const& format,
                                                 cudf::size_type output_size,
                                                 cuda::stream_ref stream,
-                                                rmm::device_async_resource_ref mr)
+                                                cuda::mr::device_resource_ref mr)
 {
   auto output = cudf::make_fixed_width_column(
     datetime.type(), output_size, cudf::mask_state::UNALLOCATED, stream, mr);
@@ -320,7 +321,7 @@ std::unique_ptr<cudf::column> truncate_dispatcher(cudf::column_view const& datet
                                                   FormatT const& format,
                                                   cudf::size_type output_size,
                                                   cuda::stream_ref stream,
-                                                  rmm::device_async_resource_ref mr)
+                                                  cuda::mr::device_resource_ref mr)
 {
   if (datetime.type().id() == cudf::type_id::TIMESTAMP_DAYS) {
     return truncate_datetime<cudf::timestamp_D, FormatT>(datetime, format, output_size, stream, mr);
@@ -347,7 +348,7 @@ void check_types(cudf::column_view const& datetime, cudf::column_view const& for
 std::unique_ptr<cudf::column> truncate(cudf::column_view const& datetime,
                                        cudf::column_view const& format,
                                        cuda::stream_ref stream,
-                                       rmm::device_async_resource_ref mr)
+                                       cuda::mr::device_resource_ref mr)
 {
   check_types(datetime, format);
   CUDF_EXPECTS(datetime.size() == 1 || datetime.size() == format.size(),
@@ -366,7 +367,7 @@ std::unique_ptr<cudf::column> truncate(cudf::column_view const& datetime,
 std::unique_ptr<cudf::column> truncate(cudf::column_view const& datetime,
                                        std::string const& format,
                                        cuda::stream_ref stream,
-                                       rmm::device_async_resource_ref mr)
+                                       cuda::mr::device_resource_ref mr)
 {
   check_type(datetime);
 
@@ -384,7 +385,7 @@ std::unique_ptr<cudf::column> truncate(cudf::column_view const& datetime,
 std::unique_ptr<cudf::column> truncate(cudf::column_view const& datetime,
                                        cudf::column_view const& format,
                                        cuda::stream_ref stream,
-                                       rmm::device_async_resource_ref mr)
+                                       cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return detail::truncate(datetime, format, stream, mr);
@@ -393,7 +394,7 @@ std::unique_ptr<cudf::column> truncate(cudf::column_view const& datetime,
 std::unique_ptr<cudf::column> truncate(cudf::column_view const& datetime,
                                        std::string const& format,
                                        cuda::stream_ref stream,
-                                       rmm::device_async_resource_ref mr)
+                                       cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return detail::truncate(datetime, format, stream, mr);

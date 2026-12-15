@@ -33,6 +33,7 @@
 #include <cudf/utilities/type_checks.hpp>
 
 #include <cuda/functional>
+#include <cuda/memory_resource>
 #include <cuda/stream>
 #include <thrust/fill.h>
 #include <thrust/for_each.h>
@@ -64,8 +65,8 @@ namespace {
 std::unique_ptr<column> generate_labels(
   lists_column_view const& input,
   size_type n_elements,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref())
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref())
 {
   auto labels = make_numeric_column(
     data_type(type_to_id<size_type>()), n_elements, cudf::mask_state::UNALLOCATED, stream, mr);
@@ -179,7 +180,7 @@ std::unique_ptr<column> indices_of(
   lists_column_view const& search_keys,    // Column containing lists of keys to search for
   lists_column_view const& search_values,  // Column containing lists of values to search through
   cuda::stream_ref stream = cudf::get_default_stream(),  // CUDA stream for asynchronous execution
-  rmm::device_async_resource_ref mr =
+  cuda::mr::device_resource_ref mr =
     cudf::get_current_device_resource_ref())  // Memory resource for allocations
 {
   /*
@@ -375,7 +376,7 @@ std::unique_ptr<cudf::column> map_zip(
   cudf::lists_column_view const& col1,  // First map column containing key-value pairs
   cudf::lists_column_view const& col2,  // Second map column containing key-value pairs
   cuda::stream_ref stream,              // CUDA stream for asynchronous execution
-  rmm::device_async_resource_ref mr)    // Memory resource for allocations
+  cuda::mr::device_resource_ref mr)     // Memory resource for allocations
 {
   SRJ_FUNC_RANGE();
   CUDF_EXPECTS(col1.child().type().id() == cudf::type_id::STRUCT,

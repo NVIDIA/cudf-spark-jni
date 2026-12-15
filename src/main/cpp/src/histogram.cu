@@ -35,6 +35,7 @@
 #include <cudf/utilities/memory_resource.hpp>
 
 #include <cuda/atomic>
+#include <cuda/memory_resource>
 #include <cuda/std/functional>
 #include <cuda/std/limits>
 #include <cuda/stream>
@@ -215,7 +216,7 @@ struct percentile_dispatcher {
                          bool has_null,
                          cudf::size_type num_histograms,
                          cuda::stream_ref stream,
-                         rmm::device_async_resource_ref mr) const
+                         cuda::mr::device_resource_ref mr) const
   {
     // Returns all nulls for totally empty input.
     if (data.size() == 0 || percentages.size() == 0) {
@@ -310,7 +311,7 @@ std::unique_ptr<cudf::column> wrap_in_list(std::unique_ptr<cudf::column>&& input
                                            cudf::size_type num_histograms,
                                            cudf::size_type num_percentages,
                                            cuda::stream_ref stream,
-                                           rmm::device_async_resource_ref mr)
+                                           cuda::mr::device_resource_ref mr)
 {
   if (input->size() == 0) { return cudf::make_empty_lists_column(input->type()); }
 
@@ -330,7 +331,7 @@ std::unique_ptr<cudf::column> create_histogram_if_valid(cudf::column_view const&
                                                         cudf::column_view const& frequencies,
                                                         bool output_as_lists,
                                                         cuda::stream_ref stream,
-                                                        rmm::device_async_resource_ref mr)
+                                                        cuda::mr::device_resource_ref mr)
 {
   CUDF_EXPECTS(frequencies.type().id() == cudf::type_id::INT64,
                "The input frequencies must be of type INT64.",
@@ -495,7 +496,7 @@ std::unique_ptr<cudf::column> percentile_from_histogram(cudf::column_view const&
                                                         bool output_as_list,
                                                         percentile_interpolation interpolation,
                                                         cuda::stream_ref stream,
-                                                        rmm::device_async_resource_ref mr)
+                                                        cuda::mr::device_resource_ref mr)
 {
   return percentile_from_histogram(
     input, percentages, output_as_list, interpolation, value_order::ASCENDING, stream, mr);
@@ -507,7 +508,7 @@ std::unique_ptr<cudf::column> percentile_from_histogram(cudf::column_view const&
                                                         percentile_interpolation interpolation,
                                                         value_order order,
                                                         cuda::stream_ref stream,
-                                                        rmm::device_async_resource_ref mr)
+                                                        cuda::mr::device_resource_ref mr)
 {
   CUDF_EXPECTS(input.type().id() == cudf::type_id::LIST,
                "The input column must be of type LIST.",

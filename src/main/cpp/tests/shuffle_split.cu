@@ -30,6 +30,7 @@
 #include <cub/device/device_memcpy.cuh>
 #include <cuda/buffer>
 #include <cuda/functional>
+#include <cuda/memory_resource>
 #include <cuda/stream>
 
 struct ShuffleSplitTests : public cudf::test::BaseFixture {};
@@ -52,7 +53,7 @@ cudf_spark_jni::shuffle_split_result reshape_partitions(
   cudf::device_span<size_t const> partition_offsets,
   std::vector<int> const& remaps,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   CUDF_EXPECTS(remaps.size() == partition_offsets.size() - 1, "Invaid remaps vector size");
   auto temp_mr = cudf::get_current_device_resource_ref();

@@ -25,6 +25,7 @@
 #include <cudf/utilities/type_dispatcher.hpp>
 
 #include <cuda/buffer>
+#include <cuda/memory_resource>
 #include <cuda/stream>
 #include <thrust/iterator/counting_iterator.h>
 
@@ -112,7 +113,7 @@ std::unique_ptr<cudf::column> make_null_column_with_schema(protobuf_schema const
                                                            int schema_idx,
                                                            cudf::size_type num_rows,
                                                            cuda::stream_ref stream,
-                                                           rmm::device_async_resource_ref mr)
+                                                           cuda::mr::device_resource_ref mr)
 {
   auto const& field  = schema[schema_idx];
   auto const dtype   = cudf::data_type{field.output_type};
@@ -174,7 +175,7 @@ std::unique_ptr<cudf::column> make_struct_column_with_schema(
   cudf::size_type null_count,
   cuda::device_buffer<cudf::bitmask_type> null_mask,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   CUDF_EXPECTS(children.size() == child_indices.size(),
                "Protobuf decode internal error: struct child count mismatch");
@@ -414,7 +415,7 @@ bool protobuf_schema::is_output(int schema_idx) const
 std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const& binary_input,
                                                         protobuf_decode_context const& context,
                                                         cuda::stream_ref stream,
-                                                        rmm::device_async_resource_ref mr)
+                                                        cuda::mr::device_resource_ref mr)
 {
   protobuf_schema schema_context{context};
   auto const& schema  = schema_context.fields();
@@ -954,7 +955,7 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
 std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const& binary_input,
                                                         protobuf_decode_context const& context,
                                                         cuda::stream_ref stream,
-                                                        rmm::device_async_resource_ref mr)
+                                                        cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return detail::decode_protobuf_to_struct(binary_input, context, stream, mr);

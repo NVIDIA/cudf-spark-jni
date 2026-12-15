@@ -39,6 +39,7 @@
 
 #include <cuda/atomic>
 #include <cuda/buffer>
+#include <cuda/memory_resource>
 #include <cuda/std/bit>
 #include <cuda/std/limits>
 #include <cuda/stream>
@@ -350,7 +351,7 @@ compiled_format compile_format(std::string const& fmt,
 
 rmm::device_uvector<format_token> upload_tokens(std::vector<format_token> const& tokens,
                                                 cuda::stream_ref stream,
-                                                rmm::device_async_resource_ref mr)
+                                                cuda::mr::device_resource_ref mr)
 {
   // Complete the host read before a later allocation can throw and release the source.
   return cudf::detail::make_device_uvector(tokens, stream, mr);
@@ -554,7 +555,7 @@ timestamp_device_views make_timestamp_device_views(cudf::strings_column_view con
                                                    timestamp_parse_timezone timezone,
                                                    bool has_explicit_offset,
                                                    cuda::stream_ref stream,
-                                                   rmm::device_async_resource_ref mr)
+                                                   cuda::mr::device_resource_ref mr)
 {
   bool const use_region = timezone.transitions != nullptr && !has_explicit_offset;
   std::vector<cudf::column_view> views{input.parent()};
@@ -710,7 +711,7 @@ std::unique_ptr<cudf::column> parse_csv_date_strings(cudf::strings_column_view c
                                                      std::optional<std::string> const& format,
                                                      csv_date_parse_options options,
                                                      cuda::stream_ref stream,
-                                                     rmm::device_async_resource_ref mr)
+                                                     cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   auto const host_tokens =
@@ -737,7 +738,7 @@ std::unique_ptr<cudf::column> parse_timestamp_strings_with_format_impl(
   timestamp_format_parse_options options,
   timestamp_parse_timezone timezone,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   bool const legacy           = dialect == format_dialect::legacy_expression;
   bool const exception_policy = dialect == format_dialect::exception_expression;
@@ -833,7 +834,7 @@ std::unique_ptr<cudf::column> parse_timestamp_strings_with_format(
   bool exception_policy,
   timestamp_format_parse_options options,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   CUDF_EXPECTS(!(legacy && exception_policy),
@@ -852,7 +853,7 @@ std::unique_ptr<cudf::column> parse_timestamp_strings_with_format(
   bool legacy,
   bool exception_policy,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   return parse_timestamp_strings_with_format(
     input, format, legacy, exception_policy, {}, stream, mr);
@@ -864,7 +865,7 @@ std::unique_ptr<cudf::column> parse_timestamp_strings_with_format_checked(
   timestamp_format_parse_options options,
   timestamp_parse_timezone timezone,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return parse_timestamp_strings_with_format_impl(

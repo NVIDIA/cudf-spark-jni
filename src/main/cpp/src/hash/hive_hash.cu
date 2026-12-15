@@ -26,6 +26,7 @@
 #include <rmm/exec_policy.hpp>
 
 #include <cuda/functional>
+#include <cuda/memory_resource>
 #include <cuda/std/bit>
 #include <cuda/std/numeric>
 #include <cuda/std/type_traits>
@@ -474,7 +475,7 @@ void check_nested_depth(cudf::table_view const& input)
 
 std::unique_ptr<cudf::column> hive_hash(cudf::table_view const& input,
                                         cuda::stream_ref stream,
-                                        rmm::device_async_resource_ref mr)
+                                        cuda::mr::device_resource_ref mr)
 {
   auto output = cudf::make_numeric_column(cudf::data_type(cudf::type_to_id<hive_hash_value_t>()),
                                           input.num_rows(),

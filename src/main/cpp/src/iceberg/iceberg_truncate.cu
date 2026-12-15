@@ -30,6 +30,7 @@
 
 #include <rmm/exec_policy.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/std/algorithm>
 #include <cuda/stream>
 #include <thrust/tabulate.h>
@@ -144,7 +145,7 @@ void truncate_integral_and_fill(std::unique_ptr<cudf::column>& output,
 std::unique_ptr<cudf::column> truncate_integral_impl(cudf::column_view const& input,
                                                      int32_t width,
                                                      cuda::stream_ref stream,
-                                                     rmm::device_async_resource_ref mr)
+                                                     cuda::mr::device_resource_ref mr)
 {
   CUDF_EXPECTS(width != 0, "Width must not be zero");
   if (input.is_empty()) { return cudf::make_empty_column(input.type().id()); }
@@ -173,7 +174,7 @@ std::unique_ptr<cudf::column> truncate_integral_impl(cudf::column_view const& in
 std::unique_ptr<cudf::column> truncate_string_impl(cudf::column_view const& input,
                                                    int32_t truncate_length,
                                                    cuda::stream_ref stream,
-                                                   rmm::device_async_resource_ref mr)
+                                                   cuda::mr::device_resource_ref mr)
 {
   CUDF_EXPECTS(input.type().id() == cudf::type_id::STRING, "Input must be STRING");
   CUDF_EXPECTS(truncate_length > 0, "Length must be positive");
@@ -201,7 +202,7 @@ std::unique_ptr<cudf::column> truncate_string_impl(cudf::column_view const& inpu
 std::unique_ptr<cudf::column> truncate_binary_impl(cudf::column_view const& input,
                                                    int32_t truncate_length,
                                                    cuda::stream_ref stream,
-                                                   rmm::device_async_resource_ref mr)
+                                                   cuda::mr::device_resource_ref mr)
 {
   CUDF_EXPECTS(truncate_length > 0, "Length must be positive");
   CUDF_EXPECTS(input.type().id() == cudf::type_id::LIST, "Input must be LIST");
@@ -246,7 +247,7 @@ std::unique_ptr<cudf::column> truncate_binary_impl(cudf::column_view const& inpu
 std::unique_ptr<cudf::column> truncate_integral(cudf::column_view const& input,
                                                 int32_t width,
                                                 cuda::stream_ref stream,
-                                                rmm::device_async_resource_ref mr)
+                                                cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return truncate_integral_impl(input, width, stream, mr);
@@ -255,7 +256,7 @@ std::unique_ptr<cudf::column> truncate_integral(cudf::column_view const& input,
 std::unique_ptr<cudf::column> truncate_string(cudf::column_view const& input,
                                               int32_t truncate_length,
                                               cuda::stream_ref stream,
-                                              rmm::device_async_resource_ref mr)
+                                              cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return truncate_string_impl(input, truncate_length, stream, mr);
@@ -264,7 +265,7 @@ std::unique_ptr<cudf::column> truncate_string(cudf::column_view const& input,
 std::unique_ptr<cudf::column> truncate_binary(cudf::column_view const& input,
                                               int32_t truncate_length,
                                               cuda::stream_ref stream,
-                                              rmm::device_async_resource_ref mr)
+                                              cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return truncate_binary_impl(input, truncate_length, stream, mr);

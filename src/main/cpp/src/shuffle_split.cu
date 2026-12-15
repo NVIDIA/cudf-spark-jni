@@ -38,6 +38,7 @@
 #include <cub/device/device_memcpy.cuh>
 #include <cuda/cmath>
 #include <cuda/functional>
+#include <cuda/memory_resource>
 #include <cuda/std/bit>
 #include <cuda/stream>
 #include <thrust/execution_policy.h>
@@ -800,7 +801,7 @@ shuffle_split_metadata compute_metadata(cudf::table_view const& input,
 shuffle_split_output shuffle_split(cudf::table_view const& input,
                                    std::vector<size_type> const& splits,
                                    cuda::stream_ref stream,
-                                   rmm::device_async_resource_ref mr)
+                                   cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
