@@ -48,6 +48,8 @@ jobs:
       BASE_BRANCH: ${{ fromJSON(inputs.workload).base-branch }}
       JNI_MODE: ${{ fromJSON(inputs.workload).mode || 'test' }}
       JNI_ARCH: ${{ fromJSON(inputs.workload).architecture || 'amd64' }}
+      MERGE_SHA: ${{ fromJSON(inputs.workload).merge-sha || '' }}
+      BASE_SHA: ${{ fromJSON(inputs.workload).base-sha || '' }}
     steps:
       - name: Check coordinator and approved source
         uses: NVIDIA/spark-rapids-common/runner-queue-fallback/guard@main
@@ -83,6 +85,7 @@ jobs:
             [[ "$JNI_ARCH" == amd64 || "$JNI_ARCH" == arm64 ]]
             [[ "$SOURCE_REF" =~ ^refs/heads/pull-request/[0-9]+$ ]]
             [[ "$GITHUB_REF" == "$SOURCE_REF" && "$GITHUB_SHA" == "$SOURCE_SHA" ]]
+            [[ "$MERGE_SHA" =~ ^[0-9a-f]{40}$ && "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
           fi
           [[ "$CLASSIFIER" == cuda12 || "$CLASSIFIER" == cuda13 ]]
       # A PR can be retargeted while its worker is queued. Never let that silently
@@ -124,15 +127,39 @@ jobs:
             } else {
               const number = Number(context.ref.split('/').at(-1));
               const {data: pr} = await api.pulls.get({...context.repo, pull_number: number});
-              if (pr.state !== 'open' || pr.head.sha !== context.sha || pr.base.ref !== base) {
+              if (pr.state !== 'open' || pr.head?.sha !== context.sha || pr.base?.ref !== base) {
                 throw new Error('PR head or target changed while queued; approve and rerun the current PR');
+              }
+              const baseSha = process.env.BASE_SHA;
+              const mergeSha = process.env.MERGE_SHA;
+              if (baseSha !== pr.base.sha) {
+                const {data: lineage} = await api.repos.compareCommitsWithBasehead({
+                  ...context.repo, basehead: `${baseSha}...refs/heads/${base}`, per_page: 1,
+                });
+                if (!['ahead', 'identical'].includes(lineage.status) || lineage.merge_base_commit?.sha !== baseSha) {
+                  throw new Error(`Selected base ${baseSha} is not an ancestor of ${base}`);
+                }
+              }
+              const {data: commit} = await api.git.getCommit({...context.repo, commit_sha: mergeSha});
+              const parents = (commit.parents || []).map(p => p.sha);
+              if (commit.sha !== mergeSha || parents.length !== 2 || parents[0] !== baseSha || parents[1] !== context.sha) {
+                throw new Error('Selected merge commit does not match the trusted base and approved PR head');
               }
             }
       - name: Checkout approved source
         uses: NVIDIA/spark-rapids-common/checkout@main
         with:
-          ref: ${{ inputs.source-sha }}
+          ref: ${{ env.JNI_MODE == 'test' && env.MERGE_SHA || inputs.source-sha }}
+          fetch-depth: ${{ env.JNI_MODE == 'test' && 2 || 1 }}
           persist-credentials: false
+      - name: Verify checked-out PR merge
+        if: env.JNI_MODE == 'test'
+        env:
+          SOURCE_SHA: ${{ inputs.source-sha }}
+        run: |
+          set -euo pipefail
+          [[ "$(git --no-replace-objects rev-parse --verify 'HEAD^{commit}')" == "$MERGE_SHA" ]]
+          [[ "$(git --no-replace-objects show -s --format=%P HEAD)" == "$BASE_SHA $SOURCE_SHA" ]]
       - name: Checkout shared image metadata helper
         uses: NVIDIA/spark-rapids-common/checkout@main
         with:
@@ -182,7 +209,7 @@ jobs:
           path: ${{ runner.temp }}/jni-home/.m2/repository
           # Save a fresh snapshot even on reruns; a partial cache is immutable.
           # Prefer this branch's latest dependencies, then the trusted main baseline.
-          key: jni-maven-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pom.xml') }}-${{ inputs.source-sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: jni-maven-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pom.xml') }}-${{ env.JNI_MODE == 'test' && env.MERGE_SHA || inputs.source-sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             jni-maven-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pom.xml') }}-
             jni-maven-${{ runner.os }}-${{ runner.arch }}-
@@ -215,7 +242,7 @@ jobs:
           path: |
             ${{ runner.temp }}/jni-home/.ccache
             ${{ runner.temp }}/jni-home/.cache/cpm
-          key: ${{ steps.native-keys.outputs.primary }}-${{ inputs.source-sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ steps.native-keys.outputs.primary }}-${{ env.JNI_MODE == 'test' && env.MERGE_SHA || inputs.source-sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ${{ steps.native-keys.outputs.primary }}-
             ${{ steps.native-keys.outputs.baseline-pin }}
@@ -248,7 +275,7 @@ jobs:
         timeout-minutes: 2
         env:
           TEST_OUTCOME: ${{ steps.tests.outcome }}
-          SOURCE_SHA: ${{ inputs.source-sha }}
+          SOURCE_SHA: ${{ env.JNI_MODE == 'test' && env.MERGE_SHA || inputs.source-sha }}
           IMAGE_REFERENCE: ${{ steps.image.outputs.reference }}
           IMAGE_ID: ${{ steps.toolchain.outputs.image }}
           IMAGE_RECIPE: ${{ steps.image.outputs.recipe }}
