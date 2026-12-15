@@ -81,51 +81,8 @@ jobs:
         uses: actions/github-script@v9
         with:
           script: |
-            const match = /^refs\/heads\/pull-request\/([1-9][0-9]*)$/.exec(context.ref);
-            if (!match) throw new Error('Expected an approved copied PR');
-            const pull_number = Number(match[1]);
-            const base = process.env.BASE_BRANCH;
-            const shaRe = /^[0-9a-f]{40}$/;
-            const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-            for (const delay of [0, 2000, 5000, 10000]) {
-              if (delay) await sleep(delay);
-              const {data: pr} = await github.rest.pulls.get({...context.repo, pull_number});
-              if (pr.state !== 'open' || pr.head?.sha !== context.sha || pr.base?.ref !== base) {
-                throw new Error('PR head or target changed during suite selection');
-              }
-              if (!shaRe.test(pr.base?.sha || '')) throw new Error('Invalid PR base SHA');
-              if (pr.mergeable === false) {
-                throw new Error(`PR #${pull_number} has merge conflicts against ${base}`);
-              }
-              if (pr.mergeable !== true || !shaRe.test(pr.merge_commit_sha || '')) continue;
-              let commit;
-              try {
-                ({data: commit} = await github.rest.git.getCommit({
-                  ...context.repo, commit_sha: pr.merge_commit_sha,
-                }));
-              } catch (err) {
-                if (err?.status === 404) continue;
-                throw err;
-              }
-              const parents = (commit.parents || []).map(p => p.sha);
-              if (commit.sha !== pr.merge_commit_sha || parents.length !== 2 || parents[1] !== context.sha) {
-                continue;
-              }
-              let baseSha = pr.base.sha;
-              if (parents[0] !== baseSha) {
-                const {data: ref} = await github.rest.git.getRef({...context.repo, ref: `heads/${base}`});
-                if (ref.ref === `refs/heads/${base}` && ref.object?.type === 'commit' &&
-                    shaRe.test(ref.object.sha) && parents[0] === ref.object.sha) {
-                  baseSha = ref.object.sha;
-                } else {
-                  continue;
-                }
-              }
-              core.setOutput('merge-sha', pr.merge_commit_sha);
-              core.setOutput('base-sha', baseSha);
-              return;
-            }
-            throw new Error(`PR #${pull_number} test merge commit is not ready; rerun CI`);
+            const {resolveMerge} = require('./.github/scripts/gpu-ci/merge.js');
+            await resolveMerge({github, context, core, baseBranch: process.env.BASE_BRANCH});
   gpu-test:
     name: JNI ${{ matrix.classifier }} ${{ matrix.architecture }} tests
     needs: select

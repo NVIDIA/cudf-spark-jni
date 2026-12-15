@@ -30,6 +30,17 @@
       ],
       "exclude_paths": [".github/**/*.md"],
       "jobs": ["sonar-check"]
+    },
+    "gpu-ci-scripts": {
+      "enabled": true,
+      "comment": "Validate GPU CI merge-resolution and worker verification logic with mocked GitHub responses; no GPU runner is needed.",
+      "paths": [
+        ".github/scripts/gpu-ci/",
+        ".github/workflows/gpu-ci.yml",
+        ".github/workflows/gpu-ci-worker.yml"
+      ],
+      "exclude_paths": [".github/**/*.md"],
+      "jobs": ["gpu-ci-scripts"]
     }
   }
 }
