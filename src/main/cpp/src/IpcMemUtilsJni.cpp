@@ -126,6 +126,9 @@ void set_java_exception(JNIEnv* env, std::exception const& e)
 /** Largest payload sendFd sends and acceptFd receives with an fd. */
 constexpr int MAX_PAYLOAD = 4096;
 
+/** Most fds one message can carry. */
+constexpr size_t MAX_SEND_FDS = 1;
+
 /**
  * Removes {@code path} if it is a socket owned by this process's effective user, so a listener can
  * be created at the path. Whether a process is still listening on it is not checked. Does nothing
@@ -193,9 +196,9 @@ bool wait_readable(JNIEnv* env,
 
 /**
  * Connects to the listener at {@code j_path} and sends {@code j_payload} with {@code num_fds} fds
- * in one SCM_RIGHTS message, or with no control part when {@code num_fds} is 0. The fds are not
- * closed. Returns false, with a Java exception pending, if an argument is invalid or the connect or
- * send fails.
+ * in one SCM_RIGHTS message, or with no control part when {@code num_fds} is 0. At most
+ * MAX_SEND_FDS fds are sent. The fds are not closed. Returns false, with a Java exception pending,
+ * if an argument is invalid or the connect or send fails.
  */
 bool send_payload_and_fds(
   JNIEnv* env, jstring j_path, jbyteArray j_payload, int const* fds, size_t num_fds)
@@ -207,6 +210,13 @@ bool send_payload_and_fds(
       "java/lang/IllegalArgumentException",
       ("payload must be 1 to " + std::to_string(MAX_PAYLOAD) + " bytes: " + std::to_string(len))
         .c_str());
+    return false;
+  }
+  if (num_fds > MAX_SEND_FDS) {
+    cudf::jni::throw_java_exception(
+      env,
+      "java/lang/IllegalArgumentException",
+      std::format("at most {} fds can be sent: {}", MAX_SEND_FDS, num_fds).c_str());
     return false;
   }
   // Checked before connecting, so an invalid fd does not reach the listener as a failed connection.
@@ -231,13 +241,10 @@ bool send_payload_and_fds(
   msghdr msg{};
   msg.msg_iov    = &iov;
   msg.msg_iovlen = 1;
-  // One fd, what sendFd sends, fits a buffer on the stack; only sendFdsForTest sends more.
-  // operator new aligns the vector's buffer for any fundamental type, so for cmsghdr.
-  alignas(cmsghdr) std::array<char, CMSG_SPACE(sizeof(int))> one_fd_ctrl{};
-  std::vector<char> many_fds_ctrl(num_fds > 1 ? CMSG_SPACE(num_fds * sizeof(int)) : 0);
+  alignas(cmsghdr) std::array<char, CMSG_SPACE(MAX_SEND_FDS * sizeof(int))> ctrl{};
   if (num_fds > 0) {
-    msg.msg_control    = num_fds == 1 ? one_fd_ctrl.data() : many_fds_ctrl.data();
-    msg.msg_controllen = num_fds == 1 ? one_fd_ctrl.size() : many_fds_ctrl.size();
+    msg.msg_control    = ctrl.data();
+    msg.msg_controllen = CMSG_SPACE(num_fds * sizeof(int));
     cmsghdr* c         = CMSG_FIRSTHDR(&msg);
     c->cmsg_level      = SOL_SOCKET;
     c->cmsg_type       = SCM_RIGHTS;

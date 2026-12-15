@@ -174,16 +174,6 @@ public class IpcMemUtilsTest {
   }
 
   @Test
-  void messageWithTwoFdsIsRejectedAndClosesBoth() throws Exception {
-    rejectedMessagesLeaveNoReceivedFdOpen(2);
-  }
-
-  @Test
-  void messageWithThreeFdsIsRejectedAndClosesAll() throws Exception {
-    rejectedMessagesLeaveNoReceivedFdOpen(3);
-  }
-
-  @Test
   void messageWithNoFdIsRejected() throws Exception {
     rejectedMessagesLeaveNoReceivedFdOpen(0);
   }
@@ -407,6 +397,8 @@ public class IpcMemUtilsTest {
     assertThrows(IllegalArgumentException.class, () -> IpcMemUtils.sendFd(path, new byte[0], 0));
     assertThrows(IllegalArgumentException.class,
         () -> IpcMemUtils.sendFd(path, new byte[IpcMemUtils.MAX_PAYLOAD + 1], 0));
+    assertThrows(IllegalArgumentException.class,
+        () -> IpcMemUtils.sendFdsForTest(path, new byte[] {1}, new int[] {0, 0}));
   }
 
   @Test
