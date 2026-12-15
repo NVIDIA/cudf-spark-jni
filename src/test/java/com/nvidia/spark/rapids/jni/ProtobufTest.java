@@ -33,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertThrowsExactly;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayOutputStream;
@@ -1714,7 +1715,7 @@ public class ProtobufTest {
   }
 
   @Test
-  void testBytesDefaults() {
+  void testExplicitBytesOverrideDefaults() {
     byte[] ascii = "abc".getBytes(StandardCharsets.US_ASCII);
     byte[] raw = {0, (byte) 0x80, (byte) 0xff};
     Byte[] present = concat(
@@ -1763,8 +1764,54 @@ public class ProtobufTest {
   }
 
   @ParameterizedTest
+  @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+  void testMalformedRowTakesPrecedenceOverBytesDefaultOverflow(boolean laterSibling,
+      boolean failOnErrors) {
+    byte[] value = new byte[64 * 1024];
+    Arrays.fill(value, (byte) 0x80);
+    Byte[] emptyItem = concat(box(tag(1, WT_LEN)), encodeMessage(EMPTY_MESSAGE));
+    // One row alone would exceed the column limit. The sibling is decoded after the list.
+    int numItems = Integer.MAX_VALUE / value.length + 1;
+    Byte[][] fields = new Byte[laterSibling ? numItems + 1 : numItems][];
+    Arrays.fill(fields, emptyItem);
+    fields[fields.length - 1] = concat(box(tag(laterSibling ? 2 : 1, WT_LEN)),
+        encodeMessage(truncatedLeaf()));
+    Byte[] invalid = concat(fields);
+    ProtobufSchemaDescriptor schema = new ProtobufSchemaDescriptorBuilder()
+        .addField(1, DType.STRUCT).repeated().down()
+            .addField(1, DType.INT32)
+            .addField(2, DType.LIST).defaultValue(value)
+        .up()
+        .addField(2, DType.STRUCT).down()
+            .addField(1, DType.INT32)
+        .up()
+        .build();
+
+    if (!failOnErrors) {
+      try (Table input = new Table.TestBuilder().column(new Byte[][]{invalid}).build();
+           ColumnVector actual = Protobuf.decodeToStruct(input.getColumn(0), schema, false)) {
+        assertSingleNullStructRow(actual, "A single malformed row cannot be split on overflow");
+      }
+    }
+
+    byte[] explicit = {(byte) 0xff};
+    Byte[] item = concat(box(tag(2, WT_LEN)), encodeBytes(explicit));
+    Byte[] valid = concat(emptyItem, box(tag(1, WT_LEN)), encodeMessage(item));
+    BasicType intType = new BasicType(true, DType.INT32);
+    ListType bytes = new ListType(true, new BasicType(true, DType.UINT8));
+    assertInvalidRowFailsOrIsNulled(schema,
+        new StructType(true, new ListType(true, new StructType(true, intType, bytes)),
+            new StructType(true, intType)),
+        valid,
+        struct(Arrays.asList(struct(null, Arrays.asList(box(value))),
+            struct(null, Arrays.asList(box(explicit)))), null),
+        invalid,
+        failOnErrors);
+  }
+
+  @ParameterizedTest
   @ValueSource(booleans = {false, true})
-  void testNestedBytesDefaults(boolean merge) {
+  void testNestedBytesDefaultsRequirePresentParent(boolean merge) {
     byte[] raw = {0, (byte) 0x80, (byte) 0xff};
     Byte[] emptyParent = concat(box(tag(1, WT_LEN)), encodeMessage(EMPTY_MESSAGE));
     Byte[] child = concat(box(tag(1, WT_LEN)), encodeBytes(new byte[0]));
@@ -5506,7 +5553,7 @@ public class ProtobufTest {
       boolean failOnErrors) {
     if (failOnErrors) {
       try (Table input = new Table.TestBuilder().column(new Byte[][]{invalid}).build()) {
-        assertThrows(ai.rapids.cudf.CudfException.class, () -> {
+        assertThrowsExactly(ai.rapids.cudf.CudfException.class, () -> {
           try (ColumnVector ignored = Protobuf.decodeToStruct(input.getColumn(0), schema, true)) {
           }
         });

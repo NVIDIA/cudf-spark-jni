@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <array>
+#include <exception>
 #include <functional>
 #include <optional>
 #include <ranges>
@@ -412,6 +413,7 @@ bool protobuf_schema::is_output(int schema_idx) const
 
 std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const& binary_input,
                                                         protobuf_decode_context const& context,
+                                                        std::exception_ptr* deferred_overflow,
                                                         cuda::stream_ref stream,
                                                         rmm::device_async_resource_ref mr)
 {
@@ -483,8 +485,9 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
   auto d_row_force_null_storage = make_zeroed_atomic_flag_buffer(num_flags, stream, scratch_mr);
   auto const d_row_force_null =
     cudf::device_span<bool>{static_cast<bool*>(d_row_force_null_storage.data()), num_flags};
-  auto const decode_ctx        = protobuf_decode_runtime_context{d_row_force_null, &d_error};
-  auto const recursive_context = recursive_decode_context{schema_context, decode_ctx};
+  auto const decode_ctx = protobuf_decode_runtime_context{d_row_force_null, &d_error};
+  auto const recursive_context =
+    recursive_decode_context{schema_context, decode_ctx, deferred_overflow};
 
   auto const threads = THREADS_PER_BLOCK;
 
@@ -956,7 +959,25 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
                                                         rmm::device_async_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
-  return detail::decode_protobuf_to_struct(binary_input, context, stream, mr);
+  std::exception_ptr overflow;
+  auto result = detail::decode_protobuf_to_struct(binary_input, context, &overflow, stream, mr);
+  if (!overflow) { return result; }
+
+  auto const null_count = result->null_count();
+  if (null_count == binary_input.null_count()) { std::rethrow_exception(overflow); }
+  if (null_count == binary_input.size()) { return result; }
+
+  // Only newly invalidated rows can reduce the output size. Discard the partial columns
+  // before retrying once with these messages excluded, even from repeated-field counts.
+  auto const mask       = result->release().null_mask;
+  auto const scratch_mr = cudf::get_current_device_resource_ref();
+  auto const masked     = cudf::structs::detail::superimpose_and_sanitize_nulls(
+    mask->data(),
+    null_count,
+    std::make_unique<cudf::column>(binary_input, stream, scratch_mr),
+    stream,
+    scratch_mr);
+  return detail::decode_protobuf_to_struct(*masked, context, nullptr, stream, mr);
 }
 
 }  // namespace cudf_spark_jni::protobuf

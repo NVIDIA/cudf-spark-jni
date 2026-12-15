@@ -105,6 +105,22 @@ TEST_F(ProtobufHelpersTest, NumericEnumDefaultMustFitInt32)
   EXPECT_THROW(make_numeric_enum_context(int64_t{1} << 42), std::invalid_argument);
 }
 
+TEST_F(ProtobufHelpersTest, StructAndRepeatedBytesDefaultsAreRejected)
+{
+  auto make_context = [](cudf::type_id type, bool repeated) {
+    return protobuf::protobuf_decode_context{{{.field_number      = 1,
+                                               .parent_idx        = -1,
+                                               .wire_type         = protobuf::proto_wire_type::LEN,
+                                               .output_type       = type,
+                                               .is_repeated       = repeated,
+                                               .has_default_value = true}},
+                                             true,
+                                             cudf::get_default_stream()};
+  };
+  EXPECT_THROW(make_context(cudf::type_id::STRUCT, false), std::invalid_argument);
+  EXPECT_THROW(make_context(cudf::type_id::LIST, true), std::invalid_argument);
+}
+
 TEST_F(ProtobufHelpersTest, VisibleFieldUnderHiddenParentIsRejected)
 {
   auto make_context = [](std::vector<bool> output_fields) {
@@ -730,14 +746,17 @@ TEST_F(ProtobufHelpersTest, StringAndBytesDefaultsRequirePresentParent)
                                           .has_default_value = true}},
                                         true,
                                         stream};
-  ctx.default_strings[1] = make_pinned_bytes(std::string(1 << 16, 'x'), stream);
-  ctx.default_strings[2] = make_pinned_bytes("text", stream);
+  // Expanding either default for all absent parents would overflow 32-bit offsets.
+  std::string const large_default(1 << 16, 'x');
+  ctx.default_strings[1] = make_pinned_bytes(large_default, stream);
+  ctx.default_strings[2] = make_pinned_bytes(large_default, stream);
   constexpr int rows     = 1 << 15;
   auto const absent      = make_repeated_binary_column({}, rows, stream, mr);
   auto const result      = protobuf::decode_protobuf_to_struct(*absent, ctx, stream, mr);
   EXPECT_EQ(result->view().child(0).null_count(), rows);
 
   ctx.default_strings[1] = make_pinned_bytes("abc", stream);
+  ctx.default_strings[2] = make_pinned_bytes("text", stream);
   cudf::test::lists_column_wrapper<uint8_t> const mixed{{}, {0x0a, 0x00}, {}};
   auto const valid = std::to_array<bool>({false, true, false});
   cudf::test::lists_column_wrapper<uint8_t> const expected_bytes{{{}, {'a', 'b', 'c'}, {}},

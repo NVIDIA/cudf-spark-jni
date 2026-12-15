@@ -48,6 +48,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -202,6 +203,7 @@ struct protobuf_decode_runtime_context {
 struct recursive_decode_context {
   protobuf_schema const& schema;
   protobuf_decode_runtime_context runtime;
+  std::exception_ptr* deferred_overflow;
 };
 
 struct protobuf_field_decode_request {

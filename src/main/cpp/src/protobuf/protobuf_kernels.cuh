@@ -49,6 +49,7 @@
 
 #include <array>
 #include <cstdint>
+#include <exception>
 #include <memory>
 #include <stdexcept>
 #include <type_traits>
@@ -804,8 +805,18 @@ inline std::unique_ptr<cudf::column> build_protobuf_field_values_column_shared(
           stream);
         return build_enum_string_column(values, valid, request, stream, mr);
       }
-      return extract_and_build_string_or_bytes_column(
-        field, message_data, num_values, loc_provider, validity_fn, stream, mr);
+      try {
+        return extract_and_build_string_or_bytes_column(
+          field, message_data, num_values, loc_provider, validity_fn, stream, mr);
+      } catch (std::overflow_error const&) {
+        // A later sibling can invalidate the row whose defaults overflowed this column.
+        // Keep the schema intact while we finish validating the remaining fields.
+        auto* overflow = request.context.deferred_overflow;
+        if (overflow == nullptr || !has_default || field.default_string.empty()) { throw; }
+        if (!*overflow) { *overflow = std::current_exception(); }
+        return make_null_column_with_schema(
+          request.context.schema, request.schema_idx, num_values, stream, mr);
+      }
     }
     default:
       CUDF_FAIL("Protobuf decode: unsupported child output type id=" +
