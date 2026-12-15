@@ -1478,7 +1478,9 @@ __host__ __device__ inline uint64_t name_sig(char const* p, int32_t n)
   return sig;
 }
 
-// Full byte comparison defends against length-bucket and signature collisions.
+// Full byte comparison defends against length-bucket and signature collisions. The raw token is
+// required to contain no malformed UTF-8 by the escaped-name gate below, so a plain compare is
+// sound: the writer would otherwise replace malformed bytes and diverge from these raw bytes.
 __device__ __forceinline__ bool signature_match(merged_trie_view const& trie,
                                                 char_range const& raw,
                                                 int32_t inner,
@@ -1495,15 +1497,17 @@ __device__ __forceinline__ bool signature_match(merged_trie_view const& trie,
 
 /**
  * Certifies byte-identical serialization of a parsed subtree; this is not a JSON validator.
- * Requires double quotes, simple round-trip escapes, compact separators and canonical
- * integers/literals. Other forms (including floats, -0, Unicode/slash escapes) use the writer.
- * Keep raw eligibility in sync if the writer stops preserving bytes >=0x80, e.g. astral UTF-8.
+ * Requires double quotes, simple round-trip escapes, compact separators, canonical
+ * integers/literals and string bytes the JDK decoder accepts unchanged. Other forms (including
+ * floats, -0, Unicode/slash escapes, malformed UTF-8) use the writer, which rewrites them.
  */
 __device__ __forceinline__ bool certify_raw_subtree(char const* data, int32_t len)
 {
   bool in_string = false;
   int32_t i      = 0;
-  // Track object-key positions in the already-validated structure.
+  // Track object-key positions in the already-validated structure. A token holding malformed
+  // UTF-8 cannot be borrowed raw: the writer rewrites it to U+FFFD, so such subtrees fail the
+  // raw gate below rather than serializing byte-identically.
   uint8_t kind_stack[MAX_JSON_NESTING_DEPTH];
   int32_t stack_top   = 0;
   bool expect_obj_key = false;
@@ -1527,7 +1531,10 @@ __device__ __forceinline__ bool certify_raw_subtree(char const* data, int32_t le
         // run >= 1: data[i] is safe because the aligned head load masks bytes before the
         // cursor; the outer scanner consumes the stop byte.
         char_range_reader r{char_range(data + i, len - i)};
-        i += json_parser::swar_safe_run<true>(r, nullptr, '"', false);
+        int const run = json_parser::swar_safe_run<true>(r, nullptr, '"', false);
+        // Malformed UTF-8 is rewritten to U+FFFD by the writer, so it can never round-trip.
+        if (json_parser::contains_malformed_utf8(char_range(data + i, run))) { return false; }
+        i += run;
         if (i >= len) { return false; }  // unterminated string: parse would have failed
         continue;                        // scalar decisions handle the stop byte
       }
@@ -1641,11 +1648,12 @@ __device__ inline int32_t merged_scan_member(json_parser_impl<true>& p,
   p.next_token();
   if (json_token::FIELD_NAME != p.get_current_token() || cnt == 0) { return -1; }
 
-  // Escaped names need decoded comparison; raw-length buckets are sound only without
-  // backslashes.
+  // Escaped names need decoded comparison; raw-length buckets and raw compares are sound only
+  // without backslashes or malformed UTF-8, which the writer rewrites instead of copying.
   char_range const raw  = p.current_range();
   int32_t const tok_len = raw.size();  // raw, incl. quotes
-  if (tok_len < 2 || p.current_token_is_escaped_field_name()) {
+  if (tok_len < 2 || p.current_token_is_escaped_field_name() ||
+      json_parser::contains_malformed_utf8(raw)) {
     return merged_exact_scan(trie, raw, beg, beg + cnt);
   }
 
@@ -1804,8 +1812,12 @@ __launch_bounds__(k_merged_block_size, k_merged_min_blocks_per_sm) JNI_KERNEL
             auto const end = begin + static_cast<int32_t>(p.current_range().size());
             int8_t kind    = 0;
             if (value == json_token::VALUE_STRING) {
-              kind = p.current_token_is_escaped_string() ? k_merged_kind_string
-                                                         : k_merged_kind_string_raw;
+              // Raw borrowing requires bytes the writer copies through: no backslash escapes
+              // and no malformed UTF-8, which the writer replaces with U+FFFD.
+              kind = (!p.current_token_is_escaped_string() &&
+                      !json_parser::contains_malformed_utf8(p.current_range()))
+                       ? k_merged_kind_string_raw
+                       : k_merged_kind_string;
             } else if (value == json_token::VALUE_TRUE || value == json_token::VALUE_FALSE ||
                        (value == json_token::VALUE_NUMBER_INT &&
                         !(end - begin == 2 && str.data()[begin] == '-' &&
