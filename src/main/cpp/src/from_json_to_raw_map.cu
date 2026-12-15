@@ -24,6 +24,7 @@
 
 #include <cudf/column/column_factories.hpp>
 #include <cudf/copying.hpp>
+#include <cudf/detail/device_scalar.hpp>
 #include <cudf/detail/valid_if.cuh>
 #include <cudf/io/detail/json.hpp>
 #include <cudf/io/detail/tokenize_json.hpp>
@@ -42,6 +43,7 @@
 #include <cuda/atomic>
 #include <cuda/buffer>
 #include <cuda/functional>
+#include <cuda/iterator>
 #include <cuda/std/functional>
 #include <cuda/std/limits>
 #include <cuda/std/utility>
@@ -229,48 +231,78 @@ struct is_node {
   }
 };
 
-// Compute the level of each token node.
-// The top json node (top json object level) has level 0.
-// Each row in the input column should have levels starting from 1.
-// This is copied from cudf's `json_tree.cu`.
+// Whether the token pops from the parent node stack.
+__device__ inline bool does_token_pop(PdaTokenT const token)
+{
+  switch (token) {
+    case token_t::StructMemberEnd:
+    case token_t::StructEnd:
+    case token_t::ListEnd: return true;
+    default: return false;
+  };
+}
+
+// Whether the token pushes onto the parent node stack.
+__device__ inline bool does_token_push(PdaTokenT const token)
+{
+  switch (token) {
+    case token_t::FieldNameBegin:
+    case token_t::StructBegin:
+    case token_t::ListBegin: return true;
+    default: return false;
+  };
+}
+
+// The largest level an int8 `TreeDepthT` slot holds unambiguously. Levels above it wrap
+// modulo 256, but 128..255 land in distinct negative slots the level sort still separates;
+// the first real collision is level 256, which reads back as 0 (a shallow level).
+// `compute_node_levels` raises its out-of-range flag exactly when a level passes this bound.
+constexpr cudf::size_type max_stored_level{255};
+
+// Guards the int32->TreeDepthT (int8_t) narrowing of the exclusive-scan output: a level past
+// `max_stored_level` (or negative, which a legal token stream never produces) raises the flag.
+// The wrapped value is still stored, so the caller can nullify rather than fail. The check runs
+// on the raw token level only: the list-nested-range weights (+/-256 offsets) are a separate
+// mechanism and never pass through here. Sticky one-way device int, read back once by
+// `compute_parent_node_ids`. Atomic relaxed store -- scan workers race on the same scalar.
+struct checked_token_level_output {
+  int32_t* depth_out_of_range;
+
+  __device__ TreeDepthT operator()(cudf::size_type level) const
+  {
+    if (level < 0 || level > max_stored_level) {
+      cuda::atomic_ref<int32_t, cuda::thread_scope_device> flag{*depth_out_of_range};
+      flag.store(1, cuda::std::memory_order_relaxed);
+    }
+    return static_cast<TreeDepthT>(level);
+  }
+};
+
+// Sums the token stream's push/pop deltas into each token's nesting level, storing the
+// narrowing int32->TreeDepthT result through `checked_token_level_output` so an out-of-range
+// level raises `depth_out_of_range` instead of wrapping silently.
 rmm::device_uvector<TreeDepthT> compute_node_levels(std::size_t num_nodes,
                                                     cudf::device_span<PdaTokenT const> tokens,
-                                                    cuda::stream_ref stream)
+                                                    cuda::stream_ref stream,
+                                                    int32_t* depth_out_of_range)
 {
   auto token_levels = rmm::device_uvector<TreeDepthT>(tokens.size(), stream);
 
-  // Whether the token pops from the parent node stack.
-  auto const does_pop =
-    cuda::proclaim_return_type<bool>([] __device__(PdaTokenT const token) -> bool {
-      switch (token) {
-        case token_t::StructMemberEnd:
-        case token_t::StructEnd:
-        case token_t::ListEnd: return true;
-        default: return false;
-      };
-    });
-
-  // Whether the token pushes onto the parent node stack.
-  auto const does_push =
-    cuda::proclaim_return_type<bool>([] __device__(PdaTokenT const token) -> bool {
-      switch (token) {
-        case token_t::FieldNameBegin:
-        case token_t::StructBegin:
-        case token_t::ListBegin: return true;
-        default: return false;
-      };
-    });
-
-  auto const push_pop_it = thrust::make_transform_iterator(
-    tokens.begin(),
-    cuda::proclaim_return_type<cudf::size_type>(
-      [does_push, does_pop] __device__(PdaTokenT const token) -> cudf::size_type {
-        return does_push(token) - does_pop(token);
-      }));
+  auto const push_pop_it =
+    thrust::make_transform_iterator(tokens.begin(),
+                                    cuda::proclaim_return_type<cudf::size_type>(
+                                      [] __device__(PdaTokenT const token) -> cudf::size_type {
+                                        return does_token_push(token) - does_token_pop(token);
+                                      }));
+  // Every produced level passes through the check; a level the int8 buffer cannot hold
+  // unambiguously raises the flag, and `compute_parent_node_ids` then recomputes the raw
+  // int32 levels and keys the sibling fold on those instead of trusting the wrapped tree.
+  auto const checked_level_output_it = cuda::make_transform_output_iterator(
+    token_levels.begin(), checked_token_level_output{depth_out_of_range});
   thrust::exclusive_scan(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
                          push_pop_it,
                          push_pop_it + tokens.size(),
-                         token_levels.begin());
+                         checked_level_output_it);
 
   auto node_levels    = rmm::device_uvector<TreeDepthT>(num_nodes, stream);
   auto const copy_end = copy_if(token_levels.begin(),
@@ -346,7 +378,12 @@ std::pair<rmm::device_uvector<KeyType>, rmm::device_uvector<IndexType>> stable_s
 }
 
 // This is copied from cudf's `json_tree.cu`.
-void propagate_parent_to_siblings(cudf::device_span<TreeDepthT const> node_levels,
+//
+// `LevelT` is the level type the sibling fold keys on: the narrowed `TreeDepthT` on the common
+// path, `cudf::size_type` on the rare out-of-range path, where only the wide levels separate
+// every sibling group exactly (see `compute_parent_node_ids`).
+template <typename LevelT = TreeDepthT>
+void propagate_parent_to_siblings(cudf::device_span<LevelT const> node_levels,
                                   cudf::device_span<NodeIndexT> parent_node_ids,
                                   cuda::stream_ref stream)
 {
@@ -359,11 +396,19 @@ void propagate_parent_to_siblings(cudf::device_span<TreeDepthT const> node_level
     sorted_node_levels.end(),
     thrust::make_permutation_iterator(parent_node_ids.begin(), sorted_order.begin()),
     thrust::make_permutation_iterator(parent_node_ids.begin(), sorted_order.begin()),
-    cuda::std::equal_to<TreeDepthT>{},
+    cuda::std::equal_to<LevelT>{},
     cuda::maximum<NodeIndexT>{});
 }
 
 // This is copied from cudf's `json_tree.cu`.
+//
+// On the rare path where a token level exceeded the int8 `TreeDepthT` range (the checked scan
+// raised `depth_out_of_range`), the stored levels wrap and the narrowed fold above would
+// corrupt the parent map. The raw int32 levels are recomputed here (their exclusive scan is the
+// same one `compute_node_levels` already ran, minus the narrowing write) and the sibling fold
+// keys on them instead, so the returned parent map stays exact for any input the tokenizer
+// accepts. `depth_out_of_range.value` already synced the stream, so the fold runs without
+// extra synchronization.
 rmm::device_uvector<NodeIndexT> compute_parent_node_ids(
   cudf::device_span<PdaTokenT const> tokens,
   cudf::device_span<NodeIndexT const> node_token_ids,
@@ -401,9 +446,40 @@ rmm::device_uvector<NodeIndexT> compute_parent_node_ids(
                      node_ids_gpu;
       }));
 
-  // Propagate parent node to siblings from first sibling - inplace.
-  auto const node_levels = compute_node_levels(num_nodes, tokens, stream);
-  propagate_parent_to_siblings(node_levels, parent_node_ids, stream);
+  // Propagate parent node to siblings from first sibling - inplace. On the rare
+  // out-of-range path the narrowed levels are untrustworthy, so recompute the raw int32
+  // levels and key the fold on those (see the comment above the function).
+  auto depth_out_of_range =
+    cudf::detail::device_scalar<int32_t>(0, stream, cudf::get_current_device_resource_ref());
+  auto const node_levels =
+    compute_node_levels(num_nodes, tokens, stream, depth_out_of_range.data());
+  if (depth_out_of_range.value(stream) != 0) {
+    auto raw_token_levels = rmm::device_uvector<cudf::size_type>(tokens.size(), stream);
+    auto const push_pop_it =
+      thrust::make_transform_iterator(tokens.begin(),
+                                      cuda::proclaim_return_type<cudf::size_type>(
+                                        [] __device__(PdaTokenT const token) -> cudf::size_type {
+                                          return does_token_push(token) - does_token_pop(token);
+                                        }));
+    thrust::exclusive_scan(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
+                           push_pop_it,
+                           push_pop_it + tokens.size(),
+                           raw_token_levels.begin());
+    auto raw_node_levels = rmm::device_uvector<cudf::size_type>(num_nodes, stream);
+    // Count not rechecked: `compute_node_levels` already asserted the same `is_node` count on
+    // this token span.
+    copy_if(raw_token_levels.begin(),
+            raw_token_levels.end(),
+            tokens.begin(),
+            raw_node_levels.begin(),
+            is_node{},
+            stream);
+    propagate_parent_to_siblings<cudf::size_type>(raw_node_levels, parent_node_ids, stream);
+  } else {
+    // Explicit level type: a `device_uvector` argument cannot deduce `LevelT` from the
+    // `device_span` parameter.
+    propagate_parent_to_siblings<TreeDepthT>(node_levels, parent_node_ids, stream);
+  }
 
   if (debug_from_json) { print_debug(parent_node_ids, "Parent node ids", ", ", stream); }
   return parent_node_ids;
@@ -544,7 +620,8 @@ tokenized_input tokenize_and_classify(cudf::strings_column_view const& input,
   // Compute the map from nodes to their indices in the list of all tokens.
   auto node_token_ids = compute_node_to_token_index_map(num_nodes, tokens, stream);
 
-  // A map from each node to the index of its parent node.
+  // A map from each node to the index of its parent node. Exact for any input the tokenizer
+  // accepts: a nesting level past the int8 storage range takes the wide-level rare path inside.
   auto parent_node_ids = compute_parent_node_ids(tokens, node_token_ids, stream);
 
   // Check for each node if it is a map key or a map value to extract.

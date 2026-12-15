@@ -1136,6 +1136,118 @@ TEST_F(FromJsonTest, RawMapOpt_Reject_AliasedRowFlagWrites)
   }
 }
 
+// ===========================================================================
+// Nesting depth vs. the raw-map map/array builders. The tokenizer's own depth limit is 254
+// nested `{`/`[` (its `StackLevelT` is `int8_t` and counts only braces/brackets, not field
+// names); past that it emits `ErrorBegin` and the row becomes an empty null row. Below that
+// limit every level the tree scan produces fits an int32 exactly: when the int8 level storage
+// would wrap (raw level > 255), the parent tree is recomputed on the raw int32 levels inside
+// `compute_parent_node_ids`, so deep-but-tokenizer-legal rows keep all their entries and match
+// Spark. Building the strings: `deep(n)` is `n` nested `{"a":` objects around `1` (peak raw
+// token-tree level `2n + 2`).
+// ===========================================================================
+
+namespace {
+// `n` nested objects around a scalar: `{"a":{"a":...1...}}`.
+std::string deep(int n)
+{
+  std::string s;
+  s.reserve(static_cast<std::size_t>(n) * 6 + 8);
+  for (int i = 0; i < n; ++i) {
+    s += R"({"a":)";
+  }
+  s += '1';
+  s.append(static_cast<std::size_t>(n), '}');
+  return s;
+}
+}  // namespace
+
+// 126 nested objects peak at raw tree level 254 -- the deepest shape the tree scan stores in
+// int8 without touching the rare wide-level path. Both keys survive, matching Spark.
+TEST_F(FromJsonTest, RawMapOpt_DeepNested_AtRepresentableBoundary)
+{
+  auto const input_col =
+    cudf::test::strings_column_wrapper{R"({"k":)" + deep(126) + R"(,"z":"1"})"};
+  auto const input = cudf::strings_column_view{input_col};
+
+  auto const expected = make_expected_raw_map({{{"k", deep(126)}, {"z", "1"}}}, all_valid(1));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
+}
+
+// The exact wrap threshold: 127 nested objects peak at raw tree level 256, past what the int8
+// storage holds, so the wide-level rare path recomputes the parent tree -- and the row still
+// keeps BOTH keys, matching Spark. Before the fix, this depth was the first silent wrap: level
+// 256 read back as 0, so rows after the first had their keys' levels collide with the root's.
+TEST_F(FromJsonTest, RawMapOpt_DeepNested_WrapThresholdKeepsBothKeys)
+{
+  auto const input_col =
+    cudf::test::strings_column_wrapper{R"({"k":)" + deep(127) + R"(,"z":"1"})"};
+  auto const input = cudf::strings_column_view{input_col};
+
+  auto const expected = make_expected_raw_map({{{"k", deep(127)}, {"z", "1"}}}, all_valid(1));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
+}
+
+// One nested object past the wrap threshold (peak raw level 258): the wide-level rare path
+// runs and the row keeps both keys, matching Spark. Previously the `z` pair was silently
+// dropped when the wrapped level collided with a shallow one.
+TEST_F(FromJsonTest, RawMapOpt_DeepNested_OverBoundaryKeepsBothKeys)
+{
+  auto const input_col =
+    cudf::test::strings_column_wrapper{R"({"k":)" + deep(128) + R"(,"z":"1"})"};
+  auto const input = cudf::strings_column_view{input_col};
+
+  auto const expected = make_expected_raw_map({{{"k", deep(128)}, {"z", "1"}}}, all_valid(1));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
+}
+
+// A number past the parser's digit cap following a deep value: previously the deep row's
+// corruption hid the reject and the row was KEPT; Spark 3.5+ nulls it. With the parent tree
+// kept exact by the wide-level path, the rejected-number fold now sees the reject and nulls
+// the row on its own.
+TEST_F(FromJsonTest, RawMapOpt_DeepNested_BadNumberAfterDeepNullsRow)
+{
+  auto const over = digits(max_num_digits + 1);
+  auto const input_col =
+    cudf::test::strings_column_wrapper{R"({"k":)" + deep(128) + R"(,"z":)" + over + "}"};
+  auto const input = cudf::strings_column_view{input_col};
+
+  auto const expected = make_expected_raw_map({{}}, {false});
+  auto const result   = raw_map(input);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*result, *expected);
+  EXPECT_TRUE(row_is_null(result->view(), 0));
+}
+
+// Per-row isolation: a deep row inside a 3-row batch nullifies nothing -- all rows keep their
+// maps. Before the fix, the whole batch failed with the list-size invariant (`Invalid list
+// size computation`) because the later rows' objects inherited corrupted parents.
+TEST_F(FromJsonTest, RawMapOpt_DeepNested_BatchIsolatesDeepRow)
+{
+  auto const input_col = cudf::test::strings_column_wrapper{
+    R"({"k":)" + deep(128) + "}", R"({"x":"1"})", R"({"y":"2"})"};
+  auto const input = cudf::strings_column_view{input_col};
+
+  auto const expected =
+    make_expected_raw_map({{{"k", deep(128)}}, {{"x", "1"}}, {{"y", "2"}}}, all_valid(3));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
+}
+
+// Past the tokenizer's own 254-bracket limit (256 total pushes): the PDA emits `ErrorBegin` and
+// the line collapses to an empty null row -- no tree work involved. Only that row nulls; its
+// batch-mates are untouched.
+TEST_F(FromJsonTest, RawMapOpt_DeepNested_PastTokenizerLimitNullsOnlyItsRow)
+{
+  auto const input_col =
+    cudf::test::strings_column_wrapper{R"({"k":)" + deep(255) + "}", R"({"x":"1"})"};
+  auto const input = cudf::strings_column_view{input_col};
+
+  auto const expected = make_expected_raw_map({{}, {{"x", "1"}}}, {false, true});
+  auto const result   = raw_map(input);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*result, *expected);
+  EXPECT_TRUE(row_is_null(result->view(), 0));
+  EXPECT_FALSE(row_is_null(result->view(), 1));
+}
+
 // All six tokenizer-accepted non-numeric spellings (`allow_nonnumeric_numbers`) render as their
 // QUOTED canonical forms, exactly as Jackson writes them with QUOTE_NON_NUMERIC_NUMBERS.
 TEST_F(FromJsonTest, RawMapOpt_Render_NonNumeric)
@@ -2001,6 +2113,36 @@ TEST_F(FromJsonTest, RawMapArray_TypeMismatchValueNullsRow)
   auto const expected = make_expected_raw_map_array(
     {{{"a", arr({"x"})}, {"b", null_arr()}}, {{"a", arr({"x"})}, {"b", null_arr()}}},
     {false, true});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map_array(input), *expected);
+}
+
+// Array mirror of the depth semantics: a scalar sitting where `ARRAY<STRING>` needs an array
+// AFTER a deep value previously slipped through un-nullified (the wrap corrupted the
+// type-mismatch detection). With the parent tree kept exact by the wide-level path, the
+// type-mismatch fold now nulls the row on its own.
+TEST_F(FromJsonTest, RawMapArray_DeepNested_ScalarValueNullsRow)
+{
+  auto const input_col =
+    cudf::test::strings_column_wrapper{R"({"k":[)" + deep(127) + R"(],"z":5})"};
+  auto const input = cudf::strings_column_view{input_col};
+
+  auto const expected = make_expected_raw_map_array({{}}, {false});
+  auto const result   = raw_map_array(input);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*result, *expected);
+  EXPECT_TRUE(row_is_null(result->view(), 0));
+}
+
+// Per-row isolation on the array path: a deep ARRAY value changes nothing anywhere else in the
+// batch, and the batch-mates' maps of arrays come through untouched. Row 0 uses an array
+// value (`[deep(128)]`) so depth -- not a scalar type mismatch -- is the exercised mechanism.
+TEST_F(FromJsonTest, RawMapArray_DeepNested_BatchIsolatesDeepRow)
+{
+  auto const input_col = cudf::test::strings_column_wrapper{
+    R"({"k":[)" + deep(128) + "]}", R"({"x":["1"]})", R"({"y":["2"]})"};
+  auto const input = cudf::strings_column_view{input_col};
+
+  auto const expected = make_expected_raw_map_array(
+    {{{"k", arr({deep(128)})}}, {{"x", arr({"1"})}}, {{"y", arr({"2"})}}}, all_valid(3));
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map_array(input), *expected);
 }
 
