@@ -810,17 +810,17 @@ TEST_F(GetJsonObjectTest, GeneralGroupMoreThan32Paths)
 
 TEST_F(GetJsonObjectTest, MergedRouteValueKindParity)
 {
-  // Spark's unquoted-key parsing turns 1231 into "23".
+  // Spark's Jackson leaves ALLOW_UNQUOTED_FIELD_NAMES off, so the unquoted key 1231 nulls the row.
   auto const row =
     std::string{
       R"({"r":{"sameA":"first","sameA":"later","sameB":"q\"","SameA":"case","\u0065sc":"\uD83D\uDE00",)"
       R"("\uD83D\uDE00":"surrogate","n":null,"n":{"v":"late"},"v":{"b":[1,true,null]},)"
-      R"("z": {"b" : -0,"s":"http:\/\/x",1231:2},"":"","f":0.0003,"zero":-0,"i":-42,"flag":true},"pad":")"} +
+      R"("z": {"b" : -0,"s":"http:\/\/x","1231":2},"":"","f":0.0003,"zero":-0,"i":-42,"flag":true},"pad":")"} +
     std::string(1024, 'p') + "\"}";
   auto const col   = col_from(same_rows(32, row));
   auto const input = cudf::strings_column_view{col};
   using entry      = std::pair<char const*, char const*>;
-  std::array const cases{entry{"z", R"({"b":0,"s":"http://x","23":2})"},
+  std::array const cases{entry{"z", R"({"b":0,"s":"http://x","1231":2})"},
                          entry{"sameA", "first"},
                          entry{"SameA", "case"},
                          entry{"sameB", "q\""},
