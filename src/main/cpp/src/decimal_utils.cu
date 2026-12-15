@@ -16,7 +16,6 @@
 
 #include "decimal_utils.hpp"
 #include "definitions.hpp"
-#include "jni_utils.hpp"
 
 #include <cudf/column/column_device_view.cuh>
 #include <cudf/column/column_factories.hpp>
@@ -39,6 +38,7 @@
 #include <cuda/stream>
 #include <thrust/tabulate.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
@@ -434,11 +434,33 @@ inline __device__ chunked256 pow_ten(int exp)
   return chunked256(chunks[0], chunks[1], chunks[2], chunks[3]);
 }
 
-// check that the divide is going to do the right thing
-void check_scale_divisor(int source_scale, int target_scale)
+constexpr int max_decimal128_scale = cuda::std::numeric_limits<__int128_t>::digits10;
+
+void check_decimal128_scale(int64_t scale)
 {
-  int exponent = target_scale - source_scale;
-  JNI_EXPECTS(exponent <= cuda::std::numeric_limits<__int128_t>::digits10, "divisor too big");
+  JNI_EXPECTS(scale >= -max_decimal128_scale && scale <= max_decimal128_scale,
+              "DECIMAL128 scale must be between -38 and 38",
+              std::invalid_argument);
+}
+
+// check that the divide is going to do the right thing
+void check_scale_divisor(int64_t source_scale, int64_t target_scale)
+{
+  JNI_EXPECTS(target_scale - source_scale <= max_decimal128_scale,
+              "Scale divisor exceeds 128-bit representation",
+              std::invalid_argument);
+}
+
+void check_decimal128_binary_inputs(cudf::column_view const& a,
+                                    cudf::column_view const& b,
+                                    int32_t target_scale)
+{
+  JNI_EXPECTS(a.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
+  JNI_EXPECTS(b.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
+  JNI_EXPECTS(a.size() == b.size(), "inputs have mismatched row counts");
+  check_decimal128_scale(a.type().scale());
+  check_decimal128_scale(b.type().scale());
+  check_decimal128_scale(target_scale);
 }
 
 void check_add_sub_scale_diff(int a_scale, int b_scale)
@@ -908,32 +930,32 @@ std::unique_ptr<cudf::table> multiply_decimal128(cudf::column_view const& a,
                                                  cudf::column_view const& b,
                                                  int32_t product_scale,
                                                  bool const cast_interim_result,
-                                                 cuda::stream_ref stream)
+                                                 cuda::stream_ref stream,
+                                                 rmm::device_async_resource_ref mr)
 {
-  JNI_EXPECTS(a.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
-  JNI_EXPECTS(b.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
+  check_decimal128_binary_inputs(a, b, product_scale);
+  check_scale_divisor(int64_t{a.type().scale()} + b.type().scale(), product_scale);
   auto const num_rows = a.size();
-  JNI_EXPECTS(num_rows == b.size(), "inputs have mismatched row counts");
   auto [result_null_mask, result_null_count] =
-    cudf::bitmask_and(cudf::table_view{{a, b}}, stream, rmm::mr::get_current_device_resource_ref());
+    cudf::bitmask_and(cudf::table_view{{a, b}}, stream, mr);
   std::vector<std::unique_ptr<cudf::column>> columns;
   // copy the null mask here, as it will be used again later
-  columns.push_back(
-    cudf::make_fixed_width_column(cudf::data_type{cudf::type_id::BOOL8},
-                                  num_rows,
-                                  cuda::device_buffer<cudf::bitmask_type>{
-                                    stream, result_null_mask.memory_resource(), result_null_mask},
-                                  result_null_count,
-                                  stream));
+  columns.push_back(cudf::make_fixed_width_column(
+    cudf::data_type{cudf::type_id::BOOL8},
+    num_rows,
+    cuda::device_buffer<cudf::bitmask_type>{stream, mr, result_null_mask},
+    result_null_count,
+    stream,
+    mr));
   columns.push_back(
     cudf::make_fixed_width_column(cudf::data_type{cudf::type_id::DECIMAL128, product_scale},
                                   num_rows,
                                   std::move(result_null_mask),
                                   result_null_count,
-                                  stream));
+                                  stream,
+                                  mr));
   auto overflows_view = columns[0]->mutable_view();
   auto product_view   = columns[1]->mutable_view();
-  check_scale_divisor(a.type().scale() + b.type().scale(), product_scale);
   thrust::for_each(
     rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
     thrust::make_counting_iterator<cudf::size_type>(0),
@@ -945,29 +967,30 @@ std::unique_ptr<cudf::table> multiply_decimal128(cudf::column_view const& a,
 std::unique_ptr<cudf::table> divide_decimal128(cudf::column_view const& a,
                                                cudf::column_view const& b,
                                                int32_t quotient_scale,
-                                               cuda::stream_ref stream)
+                                               cuda::stream_ref stream,
+                                               rmm::device_async_resource_ref mr)
 {
-  JNI_EXPECTS(a.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
-  JNI_EXPECTS(b.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
+  check_decimal128_binary_inputs(a, b, quotient_scale);
+  check_scale_divisor(int64_t{a.type().scale()} - b.type().scale(), quotient_scale);
   auto const num_rows = a.size();
-  JNI_EXPECTS(num_rows == b.size(), "inputs have mismatched row counts");
   auto [result_null_mask, result_null_count] =
-    cudf::bitmask_and(cudf::table_view{{a, b}}, stream, rmm::mr::get_current_device_resource_ref());
+    cudf::bitmask_and(cudf::table_view{{a, b}}, stream, mr);
   std::vector<std::unique_ptr<cudf::column>> columns;
   // copy the null mask here, as it will be used again later
-  columns.push_back(
-    cudf::make_fixed_width_column(cudf::data_type{cudf::type_id::BOOL8},
-                                  num_rows,
-                                  cuda::device_buffer<cudf::bitmask_type>{
-                                    stream, result_null_mask.memory_resource(), result_null_mask},
-                                  result_null_count,
-                                  stream));
+  columns.push_back(cudf::make_fixed_width_column(
+    cudf::data_type{cudf::type_id::BOOL8},
+    num_rows,
+    cuda::device_buffer<cudf::bitmask_type>{stream, mr, result_null_mask},
+    result_null_count,
+    stream,
+    mr));
   columns.push_back(
     cudf::make_fixed_width_column(cudf::data_type{cudf::type_id::DECIMAL128, quotient_scale},
                                   num_rows,
                                   std::move(result_null_mask),
                                   result_null_count,
-                                  stream));
+                                  stream,
+                                  mr));
   auto overflows_view = columns[0]->mutable_view();
   auto quotient_view  = columns[1]->mutable_view();
   thrust::for_each(
@@ -981,28 +1004,32 @@ std::unique_ptr<cudf::table> divide_decimal128(cudf::column_view const& a,
 std::unique_ptr<cudf::table> integer_divide_decimal128(cudf::column_view const& a,
                                                        cudf::column_view const& b,
                                                        int32_t quotient_scale,
-                                                       cuda::stream_ref stream)
+                                                       cuda::stream_ref stream,
+                                                       rmm::device_async_resource_ref mr)
 {
-  JNI_EXPECTS(a.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
-  JNI_EXPECTS(b.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
+  JNI_EXPECTS(quotient_scale == 0,
+              "integer_divide_decimal128 requires quotient_scale == 0",
+              std::invalid_argument);
+  check_decimal128_binary_inputs(a, b, quotient_scale);
+  check_scale_divisor(int64_t{a.type().scale()} - b.type().scale(), quotient_scale);
   auto const num_rows = a.size();
-  JNI_EXPECTS(num_rows == b.size(), "inputs have mismatched row counts");
   auto [result_null_mask, result_null_count] =
-    cudf::bitmask_and(cudf::table_view{{a, b}}, stream, rmm::mr::get_current_device_resource_ref());
+    cudf::bitmask_and(cudf::table_view{{a, b}}, stream, mr);
   std::vector<std::unique_ptr<cudf::column>> columns;
   // copy the null mask here, as it will be used again later
-  columns.push_back(
-    cudf::make_fixed_width_column(cudf::data_type{cudf::type_id::BOOL8},
-                                  num_rows,
-                                  cuda::device_buffer<cudf::bitmask_type>{
-                                    stream, result_null_mask.memory_resource(), result_null_mask},
-                                  result_null_count,
-                                  stream));
+  columns.push_back(cudf::make_fixed_width_column(
+    cudf::data_type{cudf::type_id::BOOL8},
+    num_rows,
+    cuda::device_buffer<cudf::bitmask_type>{stream, mr, result_null_mask},
+    result_null_count,
+    stream,
+    mr));
   columns.push_back(cudf::make_fixed_width_column(cudf::data_type{cudf::type_id::INT64},
                                                   num_rows,
                                                   std::move(result_null_mask),
                                                   result_null_count,
-                                                  stream));
+                                                  stream,
+                                                  mr));
   auto overflows_view = columns[0]->mutable_view();
   auto quotient_view  = columns[1]->mutable_view();
   thrust::for_each(
@@ -1016,29 +1043,31 @@ std::unique_ptr<cudf::table> integer_divide_decimal128(cudf::column_view const& 
 std::unique_ptr<cudf::table> remainder_decimal128(cudf::column_view const& a,
                                                   cudf::column_view const& b,
                                                   int32_t remainder_scale,
-                                                  cuda::stream_ref stream)
+                                                  cuda::stream_ref stream,
+                                                  rmm::device_async_resource_ref mr)
 {
-  JNI_EXPECTS(a.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
-  JNI_EXPECTS(b.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
+  check_decimal128_binary_inputs(a, b, remainder_scale);
+  check_scale_divisor(b.type().scale(), remainder_scale);
+  check_scale_divisor(a.type().scale(), std::max(b.type().scale(), remainder_scale));
   auto const num_rows = a.size();
-  JNI_EXPECTS(num_rows == b.size(), "inputs have mismatched row counts");
   auto [result_null_mask, result_null_count] =
-    cudf::bitmask_and(cudf::table_view{{a, b}}, stream, rmm::mr::get_current_device_resource_ref());
+    cudf::bitmask_and(cudf::table_view{{a, b}}, stream, mr);
   std::vector<std::unique_ptr<cudf::column>> columns;
   // copy the null mask here, as it will be used again later
-  columns.push_back(
-    cudf::make_fixed_width_column(cudf::data_type{cudf::type_id::BOOL8},
-                                  num_rows,
-                                  cuda::device_buffer<cudf::bitmask_type>{
-                                    stream, result_null_mask.memory_resource(), result_null_mask},
-                                  result_null_count,
-                                  stream));
+  columns.push_back(cudf::make_fixed_width_column(
+    cudf::data_type{cudf::type_id::BOOL8},
+    num_rows,
+    cuda::device_buffer<cudf::bitmask_type>{stream, mr, result_null_mask},
+    result_null_count,
+    stream,
+    mr));
   columns.push_back(
     cudf::make_fixed_width_column(cudf::data_type{cudf::type_id::DECIMAL128, remainder_scale},
                                   num_rows,
                                   std::move(result_null_mask),
                                   result_null_count,
-                                  stream));
+                                  stream,
+                                  mr));
   auto overflows_view = columns[0]->mutable_view();
   auto remainder_view = columns[1]->mutable_view();
   thrust::for_each(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
@@ -1051,30 +1080,33 @@ std::unique_ptr<cudf::table> remainder_decimal128(cudf::column_view const& a,
 std::unique_ptr<cudf::table> add_decimal128(cudf::column_view const& a,
                                             cudf::column_view const& b,
                                             int32_t target_scale,
-                                            cuda::stream_ref stream)
+                                            cuda::stream_ref stream,
+                                            rmm::device_async_resource_ref mr)
 {
   JNI_EXPECTS(a.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
   JNI_EXPECTS(b.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
   check_add_sub_scale_diff(a.type().scale(), b.type().scale());
+  check_decimal128_binary_inputs(a, b, target_scale);
+  check_scale_divisor(std::min(a.type().scale(), b.type().scale()), target_scale);
   auto const num_rows = a.size();
-  JNI_EXPECTS(num_rows == b.size(), "inputs have mismatched row counts");
   auto [result_null_mask, result_null_count] =
-    cudf::bitmask_and(cudf::table_view{{a, b}}, stream, rmm::mr::get_current_device_resource_ref());
+    cudf::bitmask_and(cudf::table_view{{a, b}}, stream, mr);
   std::vector<std::unique_ptr<cudf::column>> columns;
   // copy the null mask here, as it will be used again later
-  columns.push_back(
-    cudf::make_fixed_width_column(cudf::data_type{cudf::type_id::BOOL8},
-                                  num_rows,
-                                  cuda::device_buffer<cudf::bitmask_type>{
-                                    stream, result_null_mask.memory_resource(), result_null_mask},
-                                  result_null_count,
-                                  stream));
+  columns.push_back(cudf::make_fixed_width_column(
+    cudf::data_type{cudf::type_id::BOOL8},
+    num_rows,
+    cuda::device_buffer<cudf::bitmask_type>{stream, mr, result_null_mask},
+    result_null_count,
+    stream,
+    mr));
   columns.push_back(
     cudf::make_fixed_width_column(cudf::data_type{cudf::type_id::DECIMAL128, target_scale},
                                   num_rows,
                                   std::move(result_null_mask),
                                   result_null_count,
-                                  stream));
+                                  stream,
+                                  mr));
   auto overflows_view = columns[0]->mutable_view();
   auto sum_view       = columns[1]->mutable_view();
   thrust::for_each(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
@@ -1087,30 +1119,33 @@ std::unique_ptr<cudf::table> add_decimal128(cudf::column_view const& a,
 std::unique_ptr<cudf::table> sub_decimal128(cudf::column_view const& a,
                                             cudf::column_view const& b,
                                             int32_t target_scale,
-                                            cuda::stream_ref stream)
+                                            cuda::stream_ref stream,
+                                            rmm::device_async_resource_ref mr)
 {
   JNI_EXPECTS(a.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
   JNI_EXPECTS(b.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
   check_add_sub_scale_diff(a.type().scale(), b.type().scale());
+  check_decimal128_binary_inputs(a, b, target_scale);
+  check_scale_divisor(std::min(a.type().scale(), b.type().scale()), target_scale);
   auto const num_rows = a.size();
-  JNI_EXPECTS(num_rows == b.size(), "inputs have mismatched row counts");
   auto [result_null_mask, result_null_count] =
-    cudf::bitmask_and(cudf::table_view{{a, b}}, stream, rmm::mr::get_current_device_resource_ref());
+    cudf::bitmask_and(cudf::table_view{{a, b}}, stream, mr);
   std::vector<std::unique_ptr<cudf::column>> columns;
   // copy the null mask here, as it will be used again later
-  columns.push_back(
-    cudf::make_fixed_width_column(cudf::data_type{cudf::type_id::BOOL8},
-                                  num_rows,
-                                  cuda::device_buffer<cudf::bitmask_type>{
-                                    stream, result_null_mask.memory_resource(), result_null_mask},
-                                  result_null_count,
-                                  stream));
+  columns.push_back(cudf::make_fixed_width_column(
+    cudf::data_type{cudf::type_id::BOOL8},
+    num_rows,
+    cuda::device_buffer<cudf::bitmask_type>{stream, mr, result_null_mask},
+    result_null_count,
+    stream,
+    mr));
   columns.push_back(
     cudf::make_fixed_width_column(cudf::data_type{cudf::type_id::DECIMAL128, target_scale},
                                   num_rows,
                                   std::move(result_null_mask),
                                   result_null_count,
-                                  stream));
+                                  stream,
+                                  mr));
   auto overflows_view = columns[0]->mutable_view();
   auto sub_view       = columns[1]->mutable_view();
   thrust::for_each(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
@@ -1387,7 +1422,7 @@ std::pair<std::unique_ptr<cudf::column>, cudf::size_type> floating_point_to_deci
 
   auto [null_mask, null_count] =
     cudf::bools_to_mask(cudf::device_span<bool const>(validity), stream, mr);
-  if (null_count > 0) { output->set_null_mask(std::move(*null_mask.release()), null_count); }
+  if (null_count > 0) { output->set_null_mask(std::move(*null_mask), null_count); }
 
   return {std::move(output), failure_row_id.value(stream)};
 }

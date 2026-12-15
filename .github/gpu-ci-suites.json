@@ -22,6 +22,7 @@
       "exclude_paths": [
         "**/*.md",
         ".github/**/*.md",
+        ".github/scripts/gpu-ci/test/",
         ".mvn/**/*.md"
       ],
       "architectures": ["amd64", "arm64"],

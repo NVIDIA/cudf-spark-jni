@@ -221,7 +221,7 @@ std::unique_ptr<cudf::column> multiply_impl(cudf::data_type type,
   // collect null mask and set
   auto [null_mask, null_count] =
     cudf::bools_to_mask(cudf::device_span<bool const>(validity), stream, mr);
-  if (null_count > 0) { result->set_null_mask(std::move(*null_mask.release()), null_count); }
+  if (null_count > 0) { result->set_null_mask(std::move(*null_mask), null_count); }
 
   return result;
 }
@@ -278,7 +278,8 @@ struct dispatch_multiply {
       auto const right_accessor = cudf::detail::make_pair_iterator<T>(*right_scalar);
       auto const left_cdv =
         cudf::column_device_view::create(*left_cv, stream, cudf::get_current_device_resource_ref());
-      bool const both_valid = !left_cv->has_nulls() && right_scalar->is_valid();
+      bool const both_valid =
+        !check_overflow && !left_cv->has_nulls() && right_scalar->is_valid(stream);
       if (left_cv->has_nulls()) {
         auto const left_accessor = left_cdv->pair_begin<T, true>();
         return multiply_impl<T, decltype(left_accessor), decltype(right_accessor)>(
@@ -292,7 +293,8 @@ struct dispatch_multiply {
       auto const left_accessor = cudf::detail::make_pair_iterator<T>(*left_scalar);
       auto const right_cdv     = cudf::column_device_view::create(
         *right_cv, stream, cudf::get_current_device_resource_ref());
-      bool const both_valid = left_scalar->is_valid() && !right_cv->has_nulls();
+      bool const both_valid =
+        !check_overflow && !right_cv->has_nulls() && left_scalar->is_valid(stream);
       if (right_cv->has_nulls()) {
         auto const right_accessor = right_cdv->pair_begin<T, true>();
         return multiply_impl<T, decltype(left_accessor), decltype(right_accessor)>(
