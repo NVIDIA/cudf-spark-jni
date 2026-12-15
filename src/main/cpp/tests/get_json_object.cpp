@@ -1416,7 +1416,7 @@ TEST_F(GetJsonObjectTest, MergedRouteCompactContainerRawEligibility)
     container_case{R"({"w":{"f":1.50}})", R"({"f":1.5})"},
     container_case{R"({"w":{"s":"a\/b"}})", R"({"s":"a/b"})"},
     container_case{R"({'w':{'q':1}})", R"({"q":1})"},
-    container_case{R"({"w":["\u0001"]})", std::string(R"([")") + '\x01' + R"("])"},
+    container_case{R"({"w":["\u0001"]})", R"(["\u0001"])"},
     container_case{R"({"w":{"s":"q\"\\\n","u":"é"}})", R"({"s":"q\"\\\n","u":"é"})"}};
   auto const healthy = R"({"w":{"v":1},"pad":")" + std::string(200, 'p') + "\"}";
   multi_paths const paths(8, named({"w"}));
@@ -1441,6 +1441,46 @@ TEST_F(GetJsonObjectTest, MergedRouteCompactContainerRawEligibility)
     }
     CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(expected_column(values, valid), *merged[0]);
   }
+}
+
+TEST_F(GetJsonObjectTest, MergedRouteLoneSurrogateLeafNullsRow)
+{
+  // A lone surrogate in a named leaf string nulls its row on the merged route exactly like the
+  // general route: Spark's raw write throws on the split surrogate. Clean 4-ASCII bodies in the
+  // same compact containers certify raw (the scan's StopOnHighBit run is ASCII-only by
+  // construction). Lone-surrogate rows are never sampled rows, so the scan's admission stays
+  // healthy and the merged walk actually executes.
+  auto const healthy = R"({"w":"clean","pad":")" + std::string(200, 'p') + "\"}";
+  auto const lone    = R"({"w":"\uD800"})";
+  auto const ascii4  = R"({"w":"abcd"})";
+  std::vector<std::string> rows;
+  std::vector<std::string> values;
+  std::vector<bool> valid;
+  rows.reserve(64);
+  values.reserve(64);
+  valid.reserve(64);
+  for (int r = 0; r < 64; ++r) {
+    if (r % 9 == 0) {
+      rows.push_back(healthy);
+      values.push_back("clean");
+      valid.push_back(true);
+    } else if (r % 2 == 0) {
+      rows.push_back(lone + std::string(healthy.size() - std::strlen(lone), ' '));
+      values.emplace_back();
+      valid.push_back(false);
+    } else {
+      rows.push_back(ascii4 + std::string(healthy.size() - std::strlen(ascii4), ' '));
+      values.push_back("abcd");
+      valid.push_back(true);
+    }
+  }
+  auto const col   = col_from(rows);
+  auto const input = cudf::strings_column_view{col};
+  multi_paths const paths(8, named({"w"}));
+  auto const merged = routed(input, paths, std::vector<char>(8, 1));
+  auto const oracle = cudf_spark_jni::get_json_object(input, paths.front());
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*oracle, *merged[0]);
+  CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(expected_column(values, valid), *merged[0]);
 }
 
 TEST_F(GetJsonObjectTest, MergedRouteDeepPairRowsParity)

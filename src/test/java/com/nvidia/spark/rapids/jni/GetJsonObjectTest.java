@@ -1094,6 +1094,247 @@ public class GetJsonObjectTest {
     }
   }
 
+  // ---- getJsonObjectTest_EscapeUnicodeReescape ----
+  /**
+   * A unicode escape decoding to a quote, backslash, or control character must be re-emitted
+   * escaped, not only the two-char form, otherwise the re-serialized output is invalid JSON.
+   */
+  @Test
+  void getJsonObjectTest_EscapeUnicodeReescape() {
+    JSONUtils.PathInstructionJni[] query = new JSONUtils.PathInstructionJni[0];
+
+    String JSON1 = "{'a':'\\u0022'}";  // decodes to a quote; must re-escape
+    String JSON2 = "{'a':'\\u005c'}";  // decodes to a backslash
+    String JSON3 = "['\\u0001']";      // control char with no short escape form
+    String JSON4 = "{'a':'\\u000a'}";  // newline; short escape form
+    String JSON5 = "{'a':'\\u0010'}";  // lowest control char needing a 1 high digit
+    String JSON6 = "{'a':'\\u001f'}";  // highest control char; lowercase input hex
+
+    String expectedStr1 = "{\"a\":\"\\\"\"}";
+    String expectedStr2 = "{\"a\":\"\\\\\"}";
+    String expectedStr3 = "[\"\\u0001\"]";
+    String expectedStr4 = "{\"a\":\"\\n\"}";
+    String expectedStr5 = "{\"a\":\"\\u0010\"}";
+    String expectedStr6 = "{\"a\":\"\\u001F\"}";
+
+    try (
+        ColumnVector jsonCv = ColumnVector.fromStrings(
+            JSON1, JSON2, JSON3, JSON4, JSON5, JSON6);
+        ColumnVector expected = ColumnVector.fromStrings(
+            expectedStr1, expectedStr2, expectedStr3, expectedStr4, expectedStr5, expectedStr6);
+        ColumnVector actual = JSONUtils.getJsonObject(jsonCv, query)) {
+      assertColumnsAreEqual(expected, actual);
+    }
+  }
+
+  // ---- getJsonObjectTest_UnescapedLoneSurrogateReturnsNull ----
+  /**
+   * A lone or broken UTF-16 surrogate on the unescaped scalar-leaf path nulls the whole row:
+   * Jackson `writeRaw` throws on one and Spark maps that exception to null.
+   */
+  @Test
+  void getJsonObjectTest_UnescapedLoneSurrogateReturnsNull() {
+    JSONUtils.PathInstructionJni[] query = new JSONUtils.PathInstructionJni[] {
+        namedPath("a")
+    };
+
+    String JSON1 = "{'a':'\\uD800'}"; // lone high surrogate
+    String JSON2 = "{'a':'\\uDC00'}"; // lone low surrogate
+    String JSON3 = "{'a':'\\uD800A'}"; // high surrogate followed by a non-low character
+    String JSON4 = "{'a':'abc\\uD800'}"; // surrogate trailing valid text
+
+    try (
+        ColumnVector jsonCv = ColumnVector.fromStrings(
+            JSON1, JSON2, JSON3, JSON4);
+        ColumnVector expected = ColumnVector.fromStrings(
+            null, null, null, null);
+        ColumnVector actual = JSONUtils.getJsonObject(jsonCv, query)) {
+      assertColumnsAreEqual(expected, actual);
+    }
+  }
+
+  // ---- getJsonObjectTest_EscapedRawAstralCharBecomesSurrogatePair ----
+  /**
+   * On the escaped path a raw astral character is emitted as an uppercase surrogate-pair escape,
+   * matching Jackson `writeString`, which never combines surrogate pairs.
+   */
+  @Test
+  void getJsonObjectTest_EscapedRawAstralCharBecomesSurrogatePair() {
+    JSONUtils.PathInstructionJni[] query = new JSONUtils.PathInstructionJni[0];
+
+    // Raw astral characters, not escapes. U+10000 is the boundary where the surrogate offset is
+    // zero and both units are their range minimums.
+    String JSON1 = "{'a':'\uD83D\uDE00'}";
+    String JSON2 = "{'a':'\uD800\uDC00'}";
+    String expectedStr1 = "{\"a\":\"\\uD83D\\uDE00\"}";
+    String expectedStr2 = "{\"a\":\"\\uD800\\uDC00\"}";
+
+    try (
+        ColumnVector jsonCv = ColumnVector.fromStrings(JSON1, JSON2);
+        ColumnVector expected = ColumnVector.fromStrings(expectedStr1, expectedStr2);
+        ColumnVector actual = JSONUtils.getJsonObject(jsonCv, query)) {
+      assertColumnsAreEqual(expected, actual);
+    }
+  }
+
+  // ---- getJsonObjectTest_EscapedSurrogateReemittedAsUppercaseEscape ----
+  /**
+   * On the escaped path every surrogate code unit is re-emitted as an uppercase escape, whether
+   * the pair is valid, lone, or broken.
+   */
+  @Test
+  void getJsonObjectTest_EscapedSurrogateReemittedAsUppercaseEscape() {
+    JSONUtils.PathInstructionJni[] query = new JSONUtils.PathInstructionJni[0];
+
+    String JSON1 = "{'a':'\\uD83D\\uDE00'}"; // valid surrogate pair
+    String JSON2 = "{'a':'\\uD800'}"; // lone high surrogate
+    String JSON3 = "{'a':'\\uDC00'}"; // lone low surrogate
+    String JSON4 = "{'a':'\\uD800A'}"; // high surrogate followed by a non-low character
+    String JSON5 = "{'a':'\\ud83d\\ude00'}"; // lowercase input hex; output must still be upper
+
+    String expectedStr1 = "{\"a\":\"\\uD83D\\uDE00\"}";
+    String expectedStr2 = "{\"a\":\"\\uD800\"}";
+    String expectedStr3 = "{\"a\":\"\\uDC00\"}";
+    String expectedStr4 = "{\"a\":\"\\uD800A\"}";
+    String expectedStr5 = "{\"a\":\"\\uD83D\\uDE00\"}";
+
+    try (
+        ColumnVector jsonCv = ColumnVector.fromStrings(
+            JSON1, JSON2, JSON3, JSON4, JSON5);
+        ColumnVector expected = ColumnVector.fromStrings(
+            expectedStr1, expectedStr2, expectedStr3, expectedStr4, expectedStr5);
+        ColumnVector actual = JSONUtils.getJsonObject(jsonCv, query)) {
+      assertColumnsAreEqual(expected, actual);
+    }
+  }
+
+  // ---- getJsonObjectTest_UnescapedRawAstralCharPreserved ----
+  /**
+   * On the unescaped scalar-leaf path a valid astral character passes through as its 4-byte
+   * UTF-8; only a lone or broken surrogate makes Jackson `writeRaw` throw.
+   */
+  @Test
+  void getJsonObjectTest_UnescapedRawAstralCharPreserved() {
+    JSONUtils.PathInstructionJni[] query = new JSONUtils.PathInstructionJni[] {
+        namedPath("a")
+    };
+
+    // The raw astral character U+1F600, returned unchanged.
+    String JSON1 = "{'a':'\uD83D\uDE00'}";
+
+    try (
+        ColumnVector jsonCv = ColumnVector.fromStrings(JSON1);
+        ColumnVector expected = ColumnVector.fromStrings("\uD83D\uDE00");
+        ColumnVector actual = JSONUtils.getJsonObject(jsonCv, query)) {
+      assertColumnsAreEqual(expected, actual);
+    }
+  }
+
+  // ---- getJsonObjectTest_LoneSurrogateUnderWildcardIsQuotedNotNulled ----
+  /**
+   * The nulling rule is limited to the raw scalar-leaf path: under a wildcard the leaf goes
+   * through the escaped writer instead, so a lone surrogate is re-emitted and the row survives.
+   */
+  @Test
+  void getJsonObjectTest_LoneSurrogateUnderWildcardIsQuotedNotNulled() {
+    JSONUtils.PathInstructionJni[] query = new JSONUtils.PathInstructionJni[] {
+        wildcardPath()
+    };
+
+    // Two elements keep the outer array, so the surrogate sits beside a clean value.
+    String JSON1 = "['\\uD800','ok']";
+    String expectedStr1 = "[\"\\uD800\",\"ok\"]";
+
+    try (
+        ColumnVector jsonCv = ColumnVector.fromStrings(JSON1);
+        ColumnVector expected = ColumnVector.fromStrings(expectedStr1);
+        ColumnVector actual = JSONUtils.getJsonObject(jsonCv, query)) {
+      assertColumnsAreEqual(expected, actual);
+    }
+  }
+
+  // ---- getJsonObjectTest_FieldNameWithLoneSurrogateDoesNotMatch ----
+  /**
+   * A JSON key that contains an escaped lone surrogate must not match a query name that lacks it.
+   * Spark compares field names as full UTF-16 code-unit sequences (Jackson), so a key carrying a
+   * lone surrogate plus 'a' is two code units and cannot equal the single-unit query "a". Pins the
+   * field-name-matching side of lone-surrogate handling: the surrogate is not skipped in a match.
+   */
+  @Test
+  void getJsonObjectTest_FieldNameWithLoneSurrogateDoesNotMatch() {
+    JSONUtils.PathInstructionJni[] query = new JSONUtils.PathInstructionJni[] {
+        namedPath("a")
+    };
+
+    // Key is an escaped lone surrogate followed by 'a'; it must not collapse to "a".
+    String JSON1 = "{'\\uD800a': 1}"; // only key is the surrogate key -> no match -> null
+    String JSON2 = "{'\\uD800a': 1, 'a': 2}"; // real "a" matches, surrogate key does not -> "2"
+
+    try (
+        ColumnVector jsonCv = ColumnVector.fromStrings(JSON1, JSON2);
+        ColumnVector expected = ColumnVector.fromStrings(null, "2");
+        ColumnVector actual = JSONUtils.getJsonObject(jsonCv, query)) {
+      assertColumnsAreEqual(expected, actual);
+    }
+  }
+
+  // ---- getJsonObjectTest_LoneSurrogateDoesNotLeakToLaterValue ----
+  /**
+   * A lone surrogate earlier in the document must not affect a later, clean value. Spark decides
+   * this per string token, so the parser must not carry the flag across token boundaries.
+   */
+  @Test
+  void getJsonObjectTest_LoneSurrogateDoesNotLeakToLaterValue() {
+    JSONUtils.PathInstructionJni[] query = new JSONUtils.PathInstructionJni[] {
+        namedPath("a")
+    };
+
+    // Lone surrogate in an earlier KEY, then in an earlier VALUE; "a" is clean in both.
+    String JSON1 = "{'\\uD800k':'x', 'a':'ok'}";
+    String JSON2 = "{'k':'\\uD800', 'a':'ok'}";
+
+    try (
+        ColumnVector jsonCv = ColumnVector.fromStrings(JSON1, JSON2);
+        ColumnVector expected = ColumnVector.fromStrings("ok", "ok");
+        ColumnVector actual = JSONUtils.getJsonObject(jsonCv, query)) {
+      assertColumnsAreEqual(expected, actual);
+    }
+  }
+
+  // ---- getJsonObjectTest_LoneSurrogateNullsOnlyItsOwnRow ----
+  /**
+   * A row nulled by a lone surrogate must not disturb its neighbours. Each row is written by its
+   * own thread into a shared output buffer, and a nulled row returns before writing so it commits
+   * zero bytes; a row that wrote bytes and then nulled would shift the next row's output.
+   * Alternating nulled and written rows over 70 rows also crosses the 32- and 64-row mask edges.
+   */
+  @Test
+  void getJsonObjectTest_LoneSurrogateNullsOnlyItsOwnRow() {
+    JSONUtils.PathInstructionJni[] query = new JSONUtils.PathInstructionJni[] {
+        namedPath("a")
+    };
+
+    int rowCount = 70;
+    String[] docs = new String[rowCount];
+    String[] expectedRows = new String[rowCount];
+    for (int i = 0; i < rowCount; i++) {
+      if (i % 2 == 0) {
+        docs[i] = "{'a':'\\uD800'}";
+        expectedRows[i] = null;
+      } else {
+        docs[i] = "{'a':'v" + i + "'}";
+        expectedRows[i] = "v" + i;
+      }
+    }
+
+    try (
+        ColumnVector jsonCv = ColumnVector.fromStrings(docs);
+        ColumnVector expected = ColumnVector.fromStrings(expectedRows);
+        ColumnVector actual = JSONUtils.getJsonObject(jsonCv, query)) {
+      assertColumnsAreEqual(expected, actual);
+    }
+  }
+
   // ---- UTF8_DOC_PREFIX ----
   private static final String UTF8_DOC_PREFIX = "7B2261223A22";
 
@@ -1130,6 +1371,8 @@ public class GetJsonObjectTest {
   };
 
   // ---- UTF8_EXPECTED_UNESCAPED ----
+  // Rows 12 and 21 hold astral characters, which the escaped writer re-emits as surrogate-pair
+  // escapes (uppercase); their entries live in UTF8_EXPECTED_ASTRAL_REESCAPED for that path.
   private static final String[] UTF8_EXPECTED_UNESCAPED = {
         "EFBFBD",                            // cesu8_lone_high
         "EFBFBD",                            // cesu8_lone_low
@@ -1152,6 +1395,36 @@ public class GetJsonObjectTest {
         "EFBFBD28",                          // c2_bad_cont
         "EFBFBD28",                          // f0_bad_b4
         "F09F9880",                          // valid_astral
+        "C3A9",                              // valid_2byte
+        "DFBF",                              // valid_2byte_max
+  };
+
+  // The escaped writer re-emits an astral character as its surrogate-pair escape with uppercase
+  // hex digits; the astral rows (12: U+10FFFF, 21: U+1F600) differ from UTF8_EXPECTED_UNESCAPED
+  // on that path only. Lengths stay 23 so the shared hexRows prefix/suffix helpers still index
+  // both arrays in lockstep.
+  private static final String[] UTF8_EXPECTED_ASTRAL_REESCAPED = {
+        "EFBFBD",                            // cesu8_lone_high
+        "EFBFBD",                            // cesu8_lone_low
+        "EFBFBDEFBFBD",                      // cesu8_pair_emoji
+        "EFBFBDEFBFBD",                      // overlong_2byte
+        "EFBFBDEFBFBDEFBFBD",                // overlong_3byte
+        "EFBFBD",                            // truncated_3byte
+        "EFBFBD",                            // truncated_4byte
+        "EFBFBD",                            // truncated_4byte_short
+        "EFBFBD",                            // bare_continuation
+        "EFBFBD",                            // bad_lead_F5
+        "EFBFBD",                            // bad_lead_FF
+        "ED9FBF",                            // valid_below_surr
+        "5C75444246465C7544464646",          // valid_max_astral -> \uDBFF\uDFFF
+        "EFBFBDEFBFBDEFBFBDEFBFBD",          // above_10FFFF
+        "41EFBFBD42",                        // mixed_A_bad_B
+        "EFBFBD28EFBFBD",                    // b2_not_cont
+        "EFBFBD28",                          // b3_not_cont
+        "E4B8AD",                            // valid_3byte_cjk
+        "EFBFBD28",                          // c2_bad_cont
+        "EFBFBD28",                          // f0_bad_b4
+        "5C75443833445C7544453030",          // valid_astral -> \uD83D\uDE00
         "C3A9",                              // valid_2byte
         "DFBF",                              // valid_2byte_max
   };
@@ -1203,15 +1476,16 @@ public class GetJsonObjectTest {
 
   // ---- getJsonObjectTest_MalformedUtf8ReplacedOnEscapedPath ----
   /**
-   * The same corpus on the escaped path, which an empty query takes. Both write styles share one
-   * writer, so the replacement must come out byte-identical; only the quoting differs.
+   * The same corpus on the escaped path, which an empty query takes. The replacement bytes are
+   * identical across styles, but a valid astral character re-emits as its surrogate-pair escape
+   * on this path, so rows 12 and 21 carry the re-escaped expectations.
    */
   @Test
   void getJsonObjectTest_MalformedUtf8ReplacedOnEscapedPath() {
     JSONUtils.PathInstructionJni[] query = new JSONUtils.PathInstructionJni[0];
-    String[] expectedDocs = new String[UTF8_EXPECTED_UNESCAPED.length];
+    String[] expectedDocs = new String[UTF8_EXPECTED_ASTRAL_REESCAPED.length];
     for (int i = 0; i < expectedDocs.length; i++) {
-      expectedDocs[i] = UTF8_DOC_PREFIX + UTF8_EXPECTED_UNESCAPED[i] + UTF8_DOC_SUFFIX;
+      expectedDocs[i] = UTF8_DOC_PREFIX + UTF8_EXPECTED_ASTRAL_REESCAPED[i] + UTF8_DOC_SUFFIX;
     }
     try (ColumnVector jsonCv = ColumnVector.fromUTF8Strings(hexRows(UTF8_INPUT_DOCS));
          ColumnVector expected = ColumnVector.fromUTF8Strings(hexRows(expectedDocs));
@@ -1223,7 +1497,8 @@ public class GetJsonObjectTest {
   // ---- getJsonObjectTest_MalformedUtf8ReplacedInFieldName ----
   /**
    * The same writer produces field names, so the corpus must be replaced identically in a key.
-   * Each document is one corpus sequence used as the key of {"<key>":"v"}.
+   * Each document is one corpus sequence used as the key of {"<key>":"v"}. As on the value
+   * escaped path, the astral key rows re-emit as surrogate-pair escapes.
    */
   @Test
   void getJsonObjectTest_MalformedUtf8ReplacedInFieldName() {
@@ -1233,7 +1508,7 @@ public class GetJsonObjectTest {
     for (int i = 0; i < inputDocs.length; i++) {
       // The two literals are hex for {" and ":"v"} around the key.
       inputDocs[i] = "7B22" + utf8Sequence(UTF8_INPUT_DOCS[i]) + "223A2276227D";
-      expectedDocs[i] = "7B22" + UTF8_EXPECTED_UNESCAPED[i] + "223A2276227D";
+      expectedDocs[i] = "7B22" + UTF8_EXPECTED_ASTRAL_REESCAPED[i] + "223A2276227D";
     }
     try (ColumnVector jsonCv = ColumnVector.fromUTF8Strings(hexRows(inputDocs));
          ColumnVector expected = ColumnVector.fromUTF8Strings(hexRows(expectedDocs));

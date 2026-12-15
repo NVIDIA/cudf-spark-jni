@@ -119,6 +119,9 @@ __device__ inline void set_device_flag(int8_t* flag)
   ref.store(1, cuda::memory_order_relaxed);
 }
 
+// Mirrors Spark's WriteStyle: RAW writes the bare decoded leaf (the writeRaw branch), QUOTED
+// buffers it through the escaping writer, FLATTEN unwraps one array level. A raw string leaf
+// that cannot survive writeRaw (a lone surrogate) nulls the row instead of emitting it.
 enum class write_style : int8_t { RAW, QUOTED, FLATTEN };
 
 struct path_instruction {
@@ -203,13 +206,19 @@ class json_generator {
     return b;
   }
 
-  // String escapes must be decoded into output rather than exposed as a source span.
-  __device__ void write_raw(json_parser& parser, char* out_begin)
+  // String escapes must be decoded into output rather than exposed as a source span. A string
+  // whose escapes decode to an unpaired surrogate cannot be written raw: Jackson's writeRaw
+  // throws "split surrogate" and Spark maps the whole row to null, so the caller must reject
+  // the row BEFORE any byte lands in the shared buffer (a null row commits zero bytes).
+  __device__ bool write_raw(json_parser& parser, char* out_begin)
   {
+    if (parser.current_token_has_lone_surrogate()) { return false; }
+
     if (array_depth > 0) { is_curr_array_empty = false; }
 
     auto copied = parser.write_token_text(out_begin + offset + output_len, escape_style::UNESCAPED);
     output_len += copied;
+    return true;
   }
 
   /**
@@ -415,10 +424,14 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
   while (stack_size > 0) {
     auto& ctx = stack[stack_size - 1];
     if (!ctx.task_is_done) {
-      // Case 1: terminal string with raw output.
+      // Case 1: terminal string with raw output. A lone surrogate makes Spark's writeRaw throw,
+      // which the evaluator catches per row: the whole row nulls and never aborts the batch.
       if (json_token::VALUE_STRING == ctx.token && path_is_empty(ctx.path.size()) &&
           ctx.style == write_style::RAW) {
-        ctx.g.write_raw(p, out_buf);
+        if (!ctx.g.write_raw(p, out_buf)) {
+          ctx.g.set_output_len_zero();
+          return parse_failure(ctx.g);
+        }
         ctx.dirty        = 1;
         ctx.task_is_done = true;
       }
@@ -1398,11 +1411,12 @@ struct alignas(8) merged_path_out {
   int8_t kind    = 0;
 };
 
-constexpr int8_t k_merged_kind_string     = 1;
-constexpr int8_t k_merged_kind_subtree    = 2;
-constexpr int8_t k_merged_kind_dead       = 3;
-constexpr int8_t k_merged_kind_string_raw = 4;
-constexpr int8_t k_merged_kind_value_raw  = 5;
+constexpr int8_t k_merged_kind_string      = 1;
+constexpr int8_t k_merged_kind_subtree     = 2;
+constexpr int8_t k_merged_kind_dead        = 3;
+constexpr int8_t k_merged_kind_string_raw  = 4;
+constexpr int8_t k_merged_kind_value_raw   = 5;
+constexpr int8_t k_merged_kind_lone_string = 6;
 
 constexpr int k_merged_block_size        = 128;
 constexpr int k_merged_min_blocks_per_sm = 8;
@@ -1499,8 +1513,10 @@ __device__ __forceinline__ bool signature_match(merged_trie_view const& trie,
 /**
  * Certifies byte-identical serialization of a parsed subtree; this is not a JSON validator.
  * Requires double quotes, simple round-trip escapes, compact separators, canonical
- * integers/literals and string bytes the JDK decoder accepts unchanged. Other forms (including
- * floats, -0, Unicode/slash escapes, malformed UTF-8) use the writer, which rewrites them.
+ * integers/literals and string bytes the writer copies through: sequences the JDK decoder
+ * accepts unchanged that are not astral, since the escaped writer re-emits an astral character
+ * as its surrogate-pair escape. Other forms (including floats, -0, Unicode/slash escapes, astral
+ * or malformed UTF-8) use the writer, which rewrites them.
  */
 // Out-of-line so `merged_named` does not inline `swar_safe_run<true, true>` into the walk or
 // materialization body; the bitmask replaces a 64-byte local-memory stack frame with one register.
@@ -1531,16 +1547,27 @@ __device__ __noinline__ bool certify_raw_subtree(char const* data, int32_t len)
         ++i;
       } else if (static_cast<uint8_t>(b) < 0x20) {
         return false;
-      } else if (static_cast<unsigned char>(b) >= 0x80) {
-        // Malformed UTF-8 is rewritten to U+FFFD by the writer, so it can never round-trip.
-        auto const seq_len = detail::utf8::valid_utf8_sequence_len(data + i, len - i);
-        if (seq_len == 0) { return false; }
-        i += seq_len;
-      } else {
-        // run >= 1: data[i] is safe because the aligned head load masks bytes before the
-        // cursor; StopOnHighBit stops at the first non-ASCII byte so pure-ASCII strings scan once.
+      } else if (static_cast<uint8_t>(b) < 0x80) {
+        // run >= 1 for an ASCII lead: data[i] is safe because the aligned head load masks bytes
+        // before the cursor; the outer scanner consumes the stop byte. StopOnHighBit ends the
+        // run at the first high-bit byte so it takes the classified branch below.
         char_range_reader r{char_range(data + i, len - i)};
-        i += json_parser::swar_safe_run<true, true>(r, nullptr, '"', false);
+        int const run = json_parser::swar_safe_run<true, true>(r, nullptr, '"', false);
+        // StopOnHighBit bounds this run to plain ASCII bytes, so a long run is exactly the shape
+        // the writer copies through — borrowing it is the point of this branch. Malformed or
+        // astral bytes stop the run and take the classified branch below; the explicit
+        // contains_malformed_utf8 stays as a cheap belt on the run itself.
+        if (detail::utf8::contains_malformed_utf8(char_range(data + i, run))) { return false; }
+        i += run;
+        if (i >= len) { return false; }  // unterminated string: parse would have failed
+        continue;                        // scalar decisions handle the stop byte
+      } else {
+        // A high-bit lead classifies here: astral or malformed bytes the writer rewrites
+        // reject, a valid 2/3-byte sequence advances one sequence per turn, so the scan can
+        // never stick on a byte (the pre-fix hang when the stop run came back zero).
+        auto const sequence = detail::utf8::classify_utf8_sequence(char_range(data + i, len - i));
+        if (sequence.malformed || sequence.length == 4) { return false; }
+        i += sequence.length;
         if (i >= len) { return false; }  // unterminated string: parse would have failed
         continue;                        // scalar decisions handle the stop byte
       }
@@ -1839,8 +1866,16 @@ __launch_bounds__(k_merged_block_size, k_merged_min_blocks_per_sm) JNI_KERNEL
             auto const end = begin + static_cast<int32_t>(p.current_range().size());
             int8_t kind    = 0;
             if (value == json_token::VALUE_STRING) {
-              kind = p.current_token_is_escaped_string() ? k_merged_kind_string
-                                                         : k_merged_kind_string_raw;
+              // Raw borrowing requires bytes the writer copies through: no backslash escapes,
+              // no malformed UTF-8 the writer would replace, and no lone surrogate whose raw
+              // write Spark nulls the row for. A lone surrogate still records its own kind so
+              // the write arm can null just this row the way the general route does.
+              kind = (!p.current_token_is_escaped_string() &&
+                      !detail::utf8::contains_malformed_utf8(p.current_range()) &&
+                      !p.current_token_has_lone_surrogate())
+                       ? k_merged_kind_string_raw
+                     : p.current_token_has_lone_surrogate() ? k_merged_kind_lone_string
+                                                            : k_merged_kind_string;
             } else if (value == json_token::VALUE_TRUE || value == json_token::VALUE_FALSE ||
                        (value == json_token::VALUE_NUMBER_INT &&
                         !(end - begin == 2 && str.data()[begin] == '-' &&
@@ -1891,6 +1926,11 @@ __launch_bounds__(k_merged_block_size, k_merged_min_blocks_per_sm) JNI_KERNEL
     } else if (rec.kind == k_merged_kind_string || rec.kind == k_merged_kind_string_raw) {
       char_range_reader reader{value};
       size = json_parser::write_string(reader, dest, escape_style::UNESCAPED);
+    } else if (rec.kind == k_merged_kind_lone_string) {
+      // A lone surrogate nulls the whole row here exactly as the general route does: the parser
+      // still decodes the token's best-effort bytes, but Spark's raw write throws on it, so the
+      // row commits no output. Recorded per path so sibling paths in the same row keep theirs.
+      ok = false;
     } else {
       auto const result = emit_merged_subtree(value.data(), value.size(), dest);
       ok                = result.first;

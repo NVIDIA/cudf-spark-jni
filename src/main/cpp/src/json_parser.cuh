@@ -34,7 +34,9 @@ namespace cudf_spark_jni {
 enum class escape_style {
   // Omits quotes and decodes escapes, e.g. \r becomes one carriage-return byte.
   UNESCAPED,
-  // Adds quotes and re-escapes: a lone double quote becomes four bytes; Unicode stays decoded.
+  // Adds quotes and re-escapes: a lone double quote becomes four bytes, a control char takes its
+  // short or \u00XX form, and a surrogate code unit re-emits as an uppercase \uXXXX escape, while
+  // other Unicode stays decoded.
   ESCAPED
 };
 
@@ -1034,6 +1036,9 @@ struct utf8 {
  * accepted, but whitespace is only space, tab, CR or LF. Scans accept bytes at or above 0x80
  * without UTF-8 validation; the writer rewrites a malformed run to U+FFFD and field-name
  * matching compares it as U+FFFD, mirroring the JDK decoder Spark reads every document through.
+ * The escaped writer additionally re-emits astral characters and every surrogate code unit as
+ * uppercase \uXXXX escapes, and a lone surrogate on the unescaped raw path flags the token for
+ * row nulling.
  * Valid strings: "\"" , '\'' , '\"' , "\'" and bare ' or "; ASCII control chars [0, 32) are
  * accepted inside strings. Numbers accept -0 and 1e01, but reject 01, +1, 1., 1e and 1e+.
  * Success covers the first root value; trailing bytes after a root string or container are
@@ -1087,6 +1092,22 @@ class json_parser_impl {
   static __device__ inline bool is_whitespace(char c)
   {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+  }
+
+  // Writes one UTF-16 code unit as an uppercase \uXXXX escape; Jackson's hex digits are uppercase
+  // by default. Always six bytes, so sizing and writing agree without a destination.
+  static __device__ inline int write_unicode_escape(uint16_t code_unit, char* output)
+  {
+    if (output != nullptr) {
+      output[0]            = '\\';
+      output[1]            = 'u';
+      constexpr char hex[] = "0123456789ABCDEF";
+      for (int digit = 0; digit < 4; ++digit) {
+        auto const shift  = static_cast<unsigned int>((3 - digit) * 4);
+        output[2 + digit] = hex[(code_unit >> shift) & 0x0F];
+      }
+    }
+    return 6;
   }
 
   __device__ inline void skip_whitespaces()
@@ -1185,15 +1206,19 @@ class json_parser_impl {
   __device__ inline bool parse_string_token(char_range to_match = char_range::null())
   {
     auto const str_reader = char_range_reader{chars.slice(curr_pos, chars.size() - curr_pos)};
+    // Cleared here so the flag describes only the token being parsed, never an earlier one.
+    token_has_lone_surrogate = false;
     if constexpr (CoopSkip) {
       bool escaped                       = false;
+      bool lone                          = false;
       auto const [success, matched, end] = try_parse_string<!IsValueString>(
         str_reader,
         char_range_reader{IsValueString ? char_range::null() : to_match},
         &escaped,
         coop.lane,
         coop.width,
-        coop.mask);
+        coop.mask,
+        &lone);
       if (!success) {
         set_current_error();
         return false;
@@ -1201,10 +1226,17 @@ class json_parser_impl {
       curr_pos                 = static_cast<cudf::size_type>(end - chars.data());
       current_token            = IsValueString ? json_token::VALUE_STRING : json_token::FIELD_NAME;
       coop.token_has_backslash = escaped;
+      token_has_lone_surrogate = lone;
       return matched;
     } else {
       auto const [success, matched, end] =
-        IsValueString ? try_parse_string<false>(str_reader)
+        IsValueString ? try_parse_string<false>(str_reader,
+                                                char_range_reader{char_range::null()},
+                                                nullptr,
+                                                -1,
+                                                0,
+                                                0u,
+                                                &token_has_lone_surrogate)
                       : try_parse_string<true>(str_reader, char_range_reader{to_match});
       if (!success) {
         set_current_error();
@@ -1360,7 +1392,9 @@ class json_parser_impl {
   /**
    * Decodes a previously validated quoted token and consumes its closing quote in the local reader.
    * A null destination only counts bytes. UNESCAPED omits quotes; ESCAPED emits double quotes and
-   * re-escapes controls and simple escapes. Unicode escapes decode in either style.
+   * re-escapes controls, simple escapes, and decoded quotes and backslashes. Unicode escapes
+   * decode in either style, except that under ESCAPED every surrogate code unit re-emits as its
+   * own uppercase escape and a decoded quote, backslash, or control re-escapes.
    * Every sequence the JDK UTF-8 decoder accepts copies through unchanged; a malformed run
    * rewrites to the three U+FFFD bytes in both styles, so the output can outgrow the token.
    * Invalid input can return a partial byte count; callers must validate before using this writer.
@@ -1416,8 +1450,13 @@ class json_parser_impl {
         str.next();
         char_range_reader to_match(char_range::null());
         bool matched_field_name{false};
-        if (!try_skip_escape_part(
-              str, to_match, copy_destination, w_style, output_size_bytes, matched_field_name)) {
+        if (!try_skip_escape_part(str,
+                                  to_match,
+                                  copy_destination,
+                                  w_style,
+                                  output_size_bytes,
+                                  matched_field_name,
+                                  nullptr)) {
           return output_size_bytes;
         }
       } else if (static_cast<unsigned char>(c) >= 0x80) {
@@ -1451,6 +1490,9 @@ class json_parser_impl {
    * Only the merged walk arms collective skip; named lanes share cursor, quote, width, and
    * mask. A negative coop_lane selects serial skip; otherwise it is group-relative.
    * Initialize non-null has_backslash to false; true marks raw backslashes, not byte changes.
+   * Initialize non-null has_lone_surrogate to false; it reports a `\uXXXX` escape that decoded to
+   * an unpaired surrogate, and sits last so the historical positional call sites keep their
+   * meaning.
    */
   template <bool RequireQuote = false>
   static __device__ inline cuda::std::tuple<bool, bool, char const*> try_parse_string(
@@ -1459,7 +1501,8 @@ class json_parser_impl {
     bool* has_backslash        = nullptr,
     int coop_lane              = -1,
     int coop_width             = 0,
-    unsigned coop_mask         = 0u)
+    unsigned coop_mask         = 0u,
+    bool* has_lone_surrogate   = nullptr)
   {
     if (str.is_empty()) { return cuda::std::make_tuple(false, false, nullptr); }
     char const quote_char = str.current_char();
@@ -1512,7 +1555,8 @@ class json_parser_impl {
                                   copy_dest_nullptr,
                                   escape_style::UNESCAPED,
                                   output_size_bytes,
-                                  matched_field_name)) {
+                                  matched_field_name,
+                                  has_lone_surrogate)) {
           return cuda::std::make_tuple(false, false, nullptr);
         }
       } else if (static_cast<unsigned char>(c) < 0x80) {
@@ -1561,8 +1605,12 @@ class json_parser_impl {
                                                      char*& copy_dest,
                                                      escape_style w_style,
                                                      int& output_size_bytes,
-                                                     bool& matched_field_name)
+                                                     bool& matched_field_name,
+                                                     bool* has_lone_surrogate)
   {
+    // try_skip_unicode writes through its own flag reference, so the optional caller pointer
+    // unwraps to it; without one a local receives the flag, and readers keep it token-local.
+    bool local_lone_surrogate = false;
     if (!str.is_empty()) {
       char const c = str.current_char();
       switch (c) {
@@ -1672,7 +1720,22 @@ class json_parser_impl {
           return true;
         case 'u':
           str.next();
-          return try_skip_unicode(str, to_match, copy_dest, output_size_bytes, matched_field_name);
+          if (has_lone_surrogate != nullptr) {
+            return try_skip_unicode(str,
+                                    to_match,
+                                    copy_dest,
+                                    w_style,
+                                    output_size_bytes,
+                                    matched_field_name,
+                                    *has_lone_surrogate);
+          }
+          return try_skip_unicode(str,
+                                  to_match,
+                                  copy_dest,
+                                  w_style,
+                                  output_size_bytes,
+                                  matched_field_name,
+                                  local_lone_surrogate);
         default: return false;
       }
     } else {
@@ -1794,13 +1857,22 @@ class json_parser_impl {
   /**
    * Starts after \u; reads four hex digits.
    * Pairs a high surrogate only with an immediately following \u low surrogate.
-   * E.g. \uD83E\uDD66 becomes U+1F966; unpaired surrogates are encoded directly.
+   * E.g. \uD83E\uDD66 becomes U+1F966. Under UNESCAPED an unpaired surrogate is encoded directly,
+   * which leaves structurally invalid UTF-8; the unescaped raw-leaf caller gates on
+   * current_token_has_lone_surrogate and Spark nulls that row instead of writing it. Under
+   * ESCAPED every surrogate code unit, valid pair or not, re-emits as its own uppercase \uXXXX
+   * escape, and a decoded quote, backslash, or control re-escapes, so the re-serialized output is
+   * valid JSON. A lone surrogate also matches no field name: Spark compares names as UTF-16 code
+   * unit sequences, and the decoded character this writer would emit cannot round-trip through
+   * UTF-8, so no query key can contain it.
    */
   static __device__ bool try_skip_unicode(char_range_reader& str,
                                           char_range_reader& to_match,
                                           char*& copy_dest,
+                                          escape_style w_style,
                                           int& output_size_bytes,
-                                          bool& matched_field_name)
+                                          bool& matched_field_name,
+                                          bool& has_lone_surrogate)
   {
     cudf::char_utf8 code_point = 0;
     for (size_t i = 0; i < 4; i++) {
@@ -1811,17 +1883,23 @@ class json_parser_impl {
       code_point = (code_point * 16) + hex_value(c);
     }
 
+    auto const first_code_unit = static_cast<uint16_t>(code_point);
+    bool has_surrogate_pair    = false;
+    uint16_t low_code_unit     = 0;
+
     if (code_point >= 0xD800 && code_point <= 0xDBFF) {
       if (str.size() >= 6) {
         if (str[0] == '\\' && str[1] == 'u' && is_hex_digit(str[2]) && is_hex_digit(str[3]) &&
             is_hex_digit(str[4]) && is_hex_digit(str[5])) {
-          cudf::char_utf8 low_surrogate = 0;
+          uint16_t low_candidate = 0;
           for (size_t i = 0; i < 4; i++) {
             char const c  = str[i + 2];
-            low_surrogate = (low_surrogate * 16) + hex_value(c);
+            low_candidate = static_cast<uint16_t>((low_candidate * 16) + hex_value(c));
           }
-          if (low_surrogate >= 0xDC00 && low_surrogate <= 0xDFFF) {
-            code_point = 0x10000 + ((code_point - 0xD800) << 10) + (low_surrogate - 0xDC00);
+          if (low_candidate >= 0xDC00 && low_candidate <= 0xDFFF) {
+            low_code_unit      = low_candidate;
+            has_surrogate_pair = true;
+            code_point         = 0x10000 + ((code_point - 0xD800) << 10) + (low_code_unit - 0xDC00);
             str.next();
             str.next();
             str.next();
@@ -1833,13 +1911,52 @@ class json_parser_impl {
       }
     }
 
+    // Jackson escapes every surrogate code unit, pair or not, so re-emit the units rather than
+    // the decoded character. Twelve bytes for a pair is this writer's largest expansion.
+    if (w_style == escape_style::ESCAPED &&
+        (has_surrogate_pair || (first_code_unit >= 0xD800 && first_code_unit <= 0xDFFF))) {
+      auto const first_size = write_unicode_escape(first_code_unit, copy_dest);
+      if (copy_dest != nullptr) { copy_dest += first_size; }
+      output_size_bytes += first_size;
+      if (has_surrogate_pair) {
+        auto const second_size = write_unicode_escape(low_code_unit, copy_dest);
+        if (copy_dest != nullptr) { copy_dest += second_size; }
+        output_size_bytes += second_size;
+      }
+      return true;
+    }
+    // An unpaired surrogate has no UTF-8 encoding: flag it so the raw leaf caller can null the
+    // row, and let the caller below still write the best-effort bytes. A consumed pair has both
+    // units — ESCAPED re-emitted it above, UNESCAPED writes the combined code point below — and
+    // must never flag, or a valid astral value would null its row (testUCS2Surrogates).
+    if (!has_surrogate_pair && first_code_unit >= 0xD800 && first_code_unit <= 0xDFFF) {
+      has_lone_surrogate = true;
+    }
+
+    // Only the last branch needs the decoded UTF-8 bytes; the ESCAPED surrogate forms above write
+    // pure ASCII. Field-name matching sits there because it compares those same bytes.
+    if (w_style == escape_style::ESCAPED && (code_point == '"' || code_point == '\\')) {
+      output_size_bytes += 2;
+      if (copy_dest != nullptr) {
+        *copy_dest++ = '\\';
+        *copy_dest++ = static_cast<char>(code_point);
+      }
+      return true;
+    }
+    if (w_style == escape_style::ESCAPED && code_point < 32) {
+      auto const escaped_size = escape_char(static_cast<unsigned char>(code_point), copy_dest);
+      output_size_bytes += escaped_size;
+      if (copy_dest != nullptr) { copy_dest += escaped_size; }
+      return true;
+    }
+
     auto utf_char = codepoint_to_utf8(code_point);
     // One decoded code point, including a combined surrogate pair, needs at most four UTF-8 bytes.
     char buff[4];
     cudf::size_type const bytes = from_char_utf8(utf_char, buff);
     output_size_bytes += bytes;
 
-    // Decoded bytes are not re-escaped, even for quotes, backslashes or controls.
+    // Decoded bytes are not re-escaped further.
     if (nullptr != copy_dest) {
       for (cudf::size_type i = 0; i < bytes; i++) {
         *copy_dest++ = buff[i];
@@ -2159,6 +2276,14 @@ class json_parser_impl {
 
   __device__ json_token get_current_token() const { return current_token; }
 
+  // Valid only while the current token is a string; tells the unescaped raw-leaf writer that
+  // the token's `\uXXXX` escapes decode to an unpaired surrogate, which Spark nulls instead of
+  // writing. Escaped output re-emits surrogates and never needs this.
+  __device__ inline bool current_token_has_lone_surrogate() const
+  {
+    return token_has_lone_surrogate;
+  }
+
   // Requires CoopSkip=true and VALUE_STRING; reports raw backslashes, not decoded-byte changes.
   __device__ inline bool current_token_is_escaped_string() const
   {
@@ -2196,7 +2321,9 @@ class json_parser_impl {
   /**
    * Returns bytes written or counted for the current token without advancing parser state.
    * A null destination only counts bytes; strings follow style, numbers normalize in either style.
-   * UNESCAPED omits quotes; ESCAPED emits double quotes and re-escapes controls and simple escapes.
+   * UNESCAPED omits quotes; ESCAPED emits double quotes and re-escapes controls, simple escapes,
+   * decoded quotes and backslashes, and every surrogate code unit; a raw astral character becomes
+   * its surrogate-pair escape.
    * Unicode escapes decode in either style.
    * E.g. \u4E2D\u56FD becomes six bytes: E4 B8 AD E5 9B BD; quoted output adds two bytes.
    * ESCAPED: a lone double quote becomes four bytes (quote, backslash, quote, quote).
@@ -2370,6 +2497,8 @@ class json_parser_impl {
 
   char_range const chars;
   cudf::size_type curr_pos;
+  // Set during tokenization for the raw-leaf nulling gate; see current_token_has_lone_surrogate.
+  bool token_has_lone_surrogate = false;
   // One bit per nesting level: 1 for object, 0 for array.
   int64_t context_stack{};
   int stack_size = 0;
