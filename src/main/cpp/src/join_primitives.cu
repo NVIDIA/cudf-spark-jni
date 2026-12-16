@@ -35,6 +35,7 @@
 #include <rmm/exec_policy.hpp>
 
 #include <cuda/hierarchy>
+#include <cuda/memory_resource>
 #include <cuda/stream>
 #include <cuda_runtime_api.h>
 #include <thrust/copy.h>
@@ -98,7 +99,7 @@ filter_by_conditional_impl(cudf::device_span<cudf::size_type const> left_indices
                            cudf::ast::detail::expression_device_view device_expression_data,
                            cudf::size_type num_intermediates,
                            cuda::stream_ref stream,
-                           rmm::device_async_resource_ref mr)
+                           cuda::mr::device_resource_ref mr)
 {
   auto const num_pairs = left_indices.size();
   if (num_pairs == 0) {
@@ -186,7 +187,7 @@ sort_merge_inner_join(cudf::table_view const& left_keys,
                       cudf::sorted is_right_sorted,
                       cudf::null_equality compare_nulls,
                       cuda::stream_ref stream,
-                      rmm::device_async_resource_ref mr)
+                      cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -211,7 +212,7 @@ hash_inner_join(cudf::table_view const& left_keys,
                 cudf::table_view const& right_keys,
                 cudf::null_equality compare_nulls,
                 cuda::stream_ref stream,
-                rmm::device_async_resource_ref mr)
+                cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -243,7 +244,7 @@ filter_gather_maps_by_ast(cudf::device_span<cudf::size_type const> left_indices,
                           cudf::table_view const& right_table,
                           cudf::ast::expression const& binary_predicate,
                           cuda::stream_ref stream,
-                          rmm::device_async_resource_ref mr)
+                          cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -372,7 +373,7 @@ make_left_outer(cudf::device_span<cudf::size_type const> left_indices,
                 cudf::size_type left_table_size,
                 cudf::size_type right_table_size,
                 cuda::stream_ref stream,
-                rmm::device_async_resource_ref mr)
+                cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -419,7 +420,7 @@ make_full_outer(cudf::device_span<cudf::size_type const> left_indices,
                 cudf::size_type left_table_size,
                 cudf::size_type right_table_size,
                 cuda::stream_ref stream,
-                rmm::device_async_resource_ref mr)
+                cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -483,7 +484,7 @@ cuda::device_buffer<cudf::size_type> make_semi(
   cudf::device_span<cudf::size_type const> left_indices,
   cudf::size_type left_table_size,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -527,7 +528,7 @@ cuda::device_buffer<cudf::size_type> make_anti(
   cudf::device_span<cudf::size_type const> left_indices,
   cudf::size_type left_table_size,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -574,7 +575,7 @@ cuda::device_buffer<cudf::size_type> make_anti(
 std::unique_ptr<cudf::column> get_matched_rows(cudf::device_span<cudf::size_type const> gather_map,
                                                cudf::size_type table_size,
                                                cuda::stream_ref stream,
-                                               rmm::device_async_resource_ref mr)
+                                               cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 

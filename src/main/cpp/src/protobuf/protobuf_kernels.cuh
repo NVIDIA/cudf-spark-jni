@@ -28,16 +28,17 @@
 #include <cudf/strings/detail/strings_children.cuh>
 #include <cudf/types.hpp>
 #include <cudf/utilities/default_stream.hpp>
+#include <cudf/utilities/memory_resource.hpp>
 #include <cudf/utilities/type_dispatcher.hpp>
 
 #include <rmm/device_uvector.hpp>
 #include <rmm/exec_policy.hpp>
-#include <rmm/resource_ref.hpp>
 
 #include <cub/device/device_memcpy.cuh>
 #include <cuda/buffer>
 #include <cuda/functional>
 #include <cuda/iterator>
+#include <cuda/memory_resource>
 #include <cuda/std/bit>
 #include <cuda/std/limits>
 #include <cuda/std/type_traits>
@@ -505,7 +506,7 @@ inline std::pair<cuda::device_buffer<cudf::bitmask_type>, cudf::size_type>
 make_null_mask_from_valid(rmm::device_uvector<T> const& valid,
                           cudf::size_type num_rows,
                           cuda::stream_ref stream,
-                          rmm::device_async_resource_ref mr)
+                          cuda::mr::device_resource_ref mr)
 {
   JNI_EXPECTS(num_rows >= 0, "num_rows must be non-negative");
   JNI_EXPECTS(valid.size() >= static_cast<size_t>(num_rows),
@@ -561,7 +562,7 @@ std::unique_ptr<cudf::column> extract_and_build_scalar_field_column(
   int num_values,
   protobuf_decode_runtime_context decode_ctx,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   auto const num_rows = num_values;
   if (num_rows == 0) { return cudf::make_empty_column(field.output_type); }
@@ -595,7 +596,7 @@ inline std::unique_ptr<cudf::column> extract_and_build_string_or_bytes_column(
   LocationProvider const& loc_provider,
   ValidityFn validity_fn,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   auto const as_bytes       = field.output_type.id() == cudf::type_id::LIST;
   auto const has_default    = field.schema.has_default_value;
@@ -719,7 +720,7 @@ template <typename LocationProvider>
 inline std::unique_ptr<cudf::column> extract_typed_column(protobuf_field_decode_request request,
                                                           LocationProvider const& loc_provider,
                                                           cuda::stream_ref stream,
-                                                          rmm::device_async_resource_ref mr)
+                                                          cuda::mr::device_resource_ref mr)
 {
   auto const field        = request.context.schema.field(request.schema_idx);
   auto const message_data = request.message_data;
@@ -760,7 +761,7 @@ inline std::unique_ptr<cudf::column> build_protobuf_field_values_column_shared(
   LocationProvider const& loc_provider,
   ValidityFn validity_fn,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   auto const message_data = request.message_data;
   auto const field        = request.context.schema.field(request.schema_idx);
@@ -814,7 +815,7 @@ inline std::unique_ptr<cudf::column> build_repeated_scalar_column(
   recursive_decode_context context,
   repeated_field_work work,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   validate_nonempty_repeated_field_work(work, input.num_rows);
 

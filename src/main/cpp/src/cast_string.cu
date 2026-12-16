@@ -32,6 +32,7 @@
 #include <cub/warp/warp_reduce.cuh>
 #include <cuda/buffer>
 #include <cuda/cmath>
+#include <cuda/memory_resource>
 #include <cuda/std/algorithm>
 #include <cuda/std/limits>
 #include <cuda/std/optional>
@@ -774,7 +775,7 @@ struct string_to_integer_impl {
                                      bool ansi_mode,
                                      bool strip,
                                      cuda::stream_ref stream,
-                                     rmm::device_async_resource_ref mr)
+                                     cuda::mr::device_resource_ref mr)
   {
     JNI_EXPECTS(string_col.offset() == 0, "string_to_integer_impl requires a zero-offset input.");
 
@@ -825,7 +826,7 @@ struct string_to_integer_impl {
                                      bool ansi_mode,
                                      bool strip,
                                      cuda::stream_ref stream,
-                                     rmm::device_async_resource_ref mr)
+                                     cuda::mr::device_resource_ref mr)
   {
     JNI_FAIL("Invalid integer column type");
   }
@@ -855,7 +856,7 @@ struct string_to_decimal_impl {
                                      bool strip,
                                      cudf::device_span<int8_t const> json_quote_counts,
                                      cuda::stream_ref stream,
-                                     rmm::device_async_resource_ref mr)
+                                     cuda::mr::device_resource_ref mr)
   {
     JNI_EXPECTS(string_col.offset() == 0, "string_to_decimal_impl requires a zero-offset input.");
 
@@ -902,7 +903,7 @@ struct string_to_decimal_impl {
                                      bool strip,
                                      cudf::device_span<int8_t const> json_quote_counts,
                                      cuda::stream_ref stream,
-                                     rmm::device_async_resource_ref mr)
+                                     cuda::mr::device_resource_ref mr)
   {
     JNI_FAIL("Invalid decimal column type");
   }
@@ -927,7 +928,7 @@ std::unique_ptr<column> string_to_integer(data_type dtype,
                                           bool ansi_mode,
                                           bool strip,
                                           cuda::stream_ref stream,
-                                          rmm::device_async_resource_ref mr)
+                                          cuda::mr::device_resource_ref mr)
 {
   if (string_col.offset() != 0) {
     auto const normalized = std::make_unique<cudf::column>(
@@ -959,7 +960,7 @@ std::unique_ptr<column> string_to_decimal(int32_t precision,
                                           bool ansi_mode,
                                           bool strip,
                                           cuda::stream_ref stream,
-                                          rmm::device_async_resource_ref mr)
+                                          cuda::mr::device_resource_ref mr)
 {
   return string_to_decimal(precision, scale, string_col, ansi_mode, strip, {}, stream, mr);
 }

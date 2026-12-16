@@ -27,6 +27,7 @@
 #include <rmm/exec_policy.hpp>
 
 #include <cuda/functional>
+#include <cuda/memory_resource>
 #include <cuda/stream>
 #include <thrust/for_each.h>
 
@@ -138,7 +139,7 @@ namespace cudf_spark_jni {
 
 std::unique_ptr<cudf::column> interleave_bits(cudf::table_view const& tbl,
                                               cuda::stream_ref stream,
-                                              rmm::device_async_resource_ref mr)
+                                              cuda::mr::device_resource_ref mr)
 {
   auto num_columns = tbl.num_columns();
   JNI_EXPECTS(num_columns > 0, "The input table must have at least one column.");
@@ -225,7 +226,7 @@ std::unique_ptr<cudf::column> interleave_bits(cudf::table_view const& tbl,
 std::unique_ptr<cudf::column> hilbert_index(int32_t const num_bits_per_entry,
                                             cudf::table_view const& tbl,
                                             cuda::stream_ref stream,
-                                            rmm::device_async_resource_ref mr)
+                                            cuda::mr::device_resource_ref mr)
 {
   auto const num_rows    = tbl.num_rows();
   auto const num_columns = tbl.num_columns();

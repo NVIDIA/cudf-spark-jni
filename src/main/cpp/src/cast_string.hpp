@@ -24,8 +24,7 @@
 #include <cudf/utilities/memory_resource.hpp>
 #include <cudf/utilities/span.hpp>
 
-#include <rmm/resource_ref.hpp>
-
+#include <cuda/memory_resource>
 #include <cuda/stream>
 
 #include <cstdint>
@@ -86,7 +85,7 @@ std::unique_ptr<cudf::column> string_to_integer(
   bool ansi_mode,
   bool strip,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Convert a string column into an decimal column.
@@ -108,7 +107,7 @@ std::unique_ptr<cudf::column> string_to_decimal(
   bool ansi_mode,
   bool strip,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Convert a string column into a decimal column with JSON-specific zero handling.
@@ -163,34 +162,34 @@ std::unique_ptr<cudf::column> string_to_float(
   cudf::strings_column_view const& string_col,
   bool ansi_mode,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 std::unique_ptr<cudf::column> format_float(
   cudf::column_view const& input,
   int const digits,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 std::unique_ptr<cudf::column> float_to_string(
   cudf::column_view const& input,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 [[nodiscard]] std::unique_ptr<cudf::column> float_to_string(
   cudf::column_view const& input,
   bool json_string,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 std::unique_ptr<cudf::column> decimal_to_non_ansi_string(
   cudf::column_view const& input,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 std::unique_ptr<cudf::column> long_to_binary_string(
   cudf::column_view const& input,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Parse a timestamp string column into an intermediate struct column.
@@ -220,8 +219,8 @@ std::unique_ptr<cudf::column> parse_timestamp_strings(
   cudf::column_view const& tz_name_to_index_map,
   cudf::table_view const& tz_info_table,
   cudf_spark_jni::spark_system const& spark_system,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Parse date string column to date column, first trim the input strings.
@@ -242,8 +241,8 @@ std::unique_ptr<cudf::column> parse_timestamp_strings(
  */
 std::unique_ptr<cudf::column> parse_strings_to_date(
   cudf::strings_column_view const& input,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Caller-resolved JDK compatibility options for timestamp formats.
@@ -334,8 +333,8 @@ struct timestamp_parse_timezone {
   bool legacy,
   bool exception_policy,
   timestamp_format_parse_options options,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Compatibility overload using default timestamp format options.
@@ -347,8 +346,8 @@ struct timestamp_parse_timezone {
   std::string const& format,
   bool legacy,
   bool exception_policy,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Parse CORRECTED expression timestamps with checked arithmetic after timezone resolution.
@@ -381,8 +380,8 @@ struct timestamp_parse_timezone {
   std::string const& format,
   timestamp_format_parse_options options,
   timestamp_parse_timezone timezone,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 struct csv_date_parse_options {
   bool enable_fallback;
@@ -422,8 +421,8 @@ struct csv_date_parse_options {
   cudf::strings_column_view const& input,
   std::optional<std::string> const& format,
   csv_date_parse_options options,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Convert a strings column to its hexadecimal representation.
@@ -439,7 +438,7 @@ struct csv_date_parse_options {
 std::unique_ptr<cudf::column> bytes_to_hex(
   cudf::strings_column_view const& input,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Decode hexadecimal strings into binary lists of bytes.
@@ -454,6 +453,6 @@ std::unique_ptr<cudf::column> bytes_to_hex(
 std::unique_ptr<cudf::column> hex_to_bytes(
   cudf::strings_column_view const& input,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 }  // namespace cudf_spark_jni

@@ -31,6 +31,7 @@
 #include <rmm/device_scalar.hpp>
 #include <rmm/exec_policy.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/std/cmath>
 #include <cuda/std/concepts>
 #include <cuda/std/functional>
@@ -931,7 +932,7 @@ std::unique_ptr<cudf::table> multiply_decimal128(cudf::column_view const& a,
                                                  int32_t product_scale,
                                                  bool const cast_interim_result,
                                                  cuda::stream_ref stream,
-                                                 rmm::device_async_resource_ref mr)
+                                                 cuda::mr::device_resource_ref mr)
 {
   check_decimal128_binary_inputs(a, b, product_scale);
   check_scale_divisor(int64_t{a.type().scale()} + b.type().scale(), product_scale);
@@ -968,7 +969,7 @@ std::unique_ptr<cudf::table> divide_decimal128(cudf::column_view const& a,
                                                cudf::column_view const& b,
                                                int32_t quotient_scale,
                                                cuda::stream_ref stream,
-                                               rmm::device_async_resource_ref mr)
+                                               cuda::mr::device_resource_ref mr)
 {
   check_decimal128_binary_inputs(a, b, quotient_scale);
   check_scale_divisor(int64_t{a.type().scale()} - b.type().scale(), quotient_scale);
@@ -1005,7 +1006,7 @@ std::unique_ptr<cudf::table> integer_divide_decimal128(cudf::column_view const& 
                                                        cudf::column_view const& b,
                                                        int32_t quotient_scale,
                                                        cuda::stream_ref stream,
-                                                       rmm::device_async_resource_ref mr)
+                                                       cuda::mr::device_resource_ref mr)
 {
   JNI_EXPECTS(quotient_scale == 0,
               "integer_divide_decimal128 requires quotient_scale == 0",
@@ -1044,7 +1045,7 @@ std::unique_ptr<cudf::table> remainder_decimal128(cudf::column_view const& a,
                                                   cudf::column_view const& b,
                                                   int32_t remainder_scale,
                                                   cuda::stream_ref stream,
-                                                  rmm::device_async_resource_ref mr)
+                                                  cuda::mr::device_resource_ref mr)
 {
   check_decimal128_binary_inputs(a, b, remainder_scale);
   check_scale_divisor(b.type().scale(), remainder_scale);
@@ -1081,7 +1082,7 @@ std::unique_ptr<cudf::table> add_decimal128(cudf::column_view const& a,
                                             cudf::column_view const& b,
                                             int32_t target_scale,
                                             cuda::stream_ref stream,
-                                            rmm::device_async_resource_ref mr)
+                                            cuda::mr::device_resource_ref mr)
 {
   JNI_EXPECTS(a.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
   JNI_EXPECTS(b.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
@@ -1120,7 +1121,7 @@ std::unique_ptr<cudf::table> sub_decimal128(cudf::column_view const& a,
                                             cudf::column_view const& b,
                                             int32_t target_scale,
                                             cuda::stream_ref stream,
-                                            rmm::device_async_resource_ref mr)
+                                            cuda::mr::device_resource_ref mr)
 {
   JNI_EXPECTS(a.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
   JNI_EXPECTS(b.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
@@ -1393,7 +1394,7 @@ std::pair<std::unique_ptr<cudf::column>, cudf::size_type> floating_point_to_deci
   cudf::data_type output_type,
   int32_t precision,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   auto const decimal_places_wide = -static_cast<int64_t>(output_type.scale());
   JNI_EXPECTS(decimal_places_wide >= -38 && decimal_places_wide <= 38,
@@ -1403,7 +1404,7 @@ std::pair<std::unique_ptr<cudf::column>, cudf::size_type> floating_point_to_deci
     output_type, input.size(), cudf::mask_state::UNALLOCATED, stream, mr);
 
   auto const decimal_places         = static_cast<int32_t>(decimal_places_wide);
-  auto const default_mr             = rmm::mr::get_current_device_resource_ref();
+  auto const default_mr             = cudf::get_current_device_resource_ref();
   auto const initial_failure_row_id = cudf::size_type{-1};
 
   rmm::device_uvector<bool> validity(input.size(), stream, default_mr);

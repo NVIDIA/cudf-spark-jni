@@ -39,6 +39,7 @@
 #include <cuda/buffer>
 #include <cuda/cmath>
 #include <cuda/functional>
+#include <cuda/memory_resource>
 #include <cuda/std/execution>
 #include <cuda/std/utility>
 #include <cuda/stream>
@@ -308,7 +309,7 @@ std::unique_ptr<cudf::list_scalar> bloom_filter_create(int version,
                                                        int bloom_filter_longs,
                                                        int seed,
                                                        cuda::stream_ref stream,
-                                                       rmm::device_async_resource_ref mr)
+                                                       cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   JNI_EXPECTS(version == bloom_filter_version_1 || version == bloom_filter_version_2,
@@ -396,7 +397,7 @@ void bloom_filter_put(cudf::list_scalar& bloom_filter,
 
 std::unique_ptr<cudf::list_scalar> bloom_filter_merge(cudf::column_view const& bloom_filters,
                                                       cuda::stream_ref stream,
-                                                      rmm::device_async_resource_ref mr)
+                                                      cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   cudf::lists_column_view lcv(bloom_filters);
@@ -483,7 +484,7 @@ std::unique_ptr<cudf::list_scalar> bloom_filter_merge(cudf::column_view const& b
 std::unique_ptr<cudf::column> bloom_filter_probe(cudf::column_view const& input,
                                                  cudf::device_span<uint8_t const> bloom_filter,
                                                  cuda::stream_ref stream,
-                                                 rmm::device_async_resource_ref mr)
+                                                 cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   JNI_EXPECTS(input.type().id() == cudf::type_id::INT64,
@@ -524,7 +525,7 @@ std::unique_ptr<cudf::column> bloom_filter_probe(cudf::column_view const& input,
 std::unique_ptr<cudf::column> bloom_filter_probe(cudf::column_view const& input,
                                                  cudf::list_scalar& bloom_filter,
                                                  cuda::stream_ref stream,
-                                                 rmm::device_async_resource_ref mr)
+                                                 cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return bloom_filter_probe(input, bloom_filter.view(), stream, mr);

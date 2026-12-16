@@ -36,6 +36,7 @@
 #include <cudf/utilities/memory_resource.hpp>
 
 #include <cuda/atomic>
+#include <cuda/memory_resource>
 #include <cuda/std/functional>
 #include <cuda/std/limits>
 #include <cuda/stream>
@@ -216,7 +217,7 @@ struct percentile_dispatcher {
                          bool has_null,
                          cudf::size_type num_histograms,
                          cuda::stream_ref stream,
-                         rmm::device_async_resource_ref mr) const
+                         cuda::mr::device_resource_ref mr) const
   {
     // Returns all nulls for totally empty input.
     if (data.size() == 0 || percentages.size() == 0) {
@@ -311,7 +312,7 @@ std::unique_ptr<cudf::column> wrap_in_list(std::unique_ptr<cudf::column>&& input
                                            cudf::size_type num_histograms,
                                            cudf::size_type num_percentages,
                                            cuda::stream_ref stream,
-                                           rmm::device_async_resource_ref mr)
+                                           cuda::mr::device_resource_ref mr)
 {
   if (input->size() == 0) { return cudf::make_empty_lists_column(input->type()); }
 
@@ -331,7 +332,7 @@ std::unique_ptr<cudf::column> create_histogram_if_valid(cudf::column_view const&
                                                         cudf::column_view const& frequencies,
                                                         bool output_as_lists,
                                                         cuda::stream_ref stream,
-                                                        rmm::device_async_resource_ref mr)
+                                                        cuda::mr::device_resource_ref mr)
 {
   JNI_EXPECTS(frequencies.type().id() == cudf::type_id::INT64,
               "The input frequencies must be of type INT64.",
@@ -352,7 +353,7 @@ std::unique_ptr<cudf::column> create_histogram_if_valid(cudf::column_view const&
     }
   }
 
-  auto const default_mr = rmm::mr::get_current_device_resource_ref();
+  auto const default_mr = cudf::get_current_device_resource_ref();
 
   // Check for negative frequencies among rows Spark considers, and remember whether any frequency
   // must be sanitized because it is null or non-positive. Null values with positive frequencies
@@ -496,7 +497,7 @@ std::unique_ptr<cudf::column> percentile_from_histogram(cudf::column_view const&
                                                         bool output_as_list,
                                                         percentile_interpolation interpolation,
                                                         cuda::stream_ref stream,
-                                                        rmm::device_async_resource_ref mr)
+                                                        cuda::mr::device_resource_ref mr)
 {
   return percentile_from_histogram(
     input, percentages, output_as_list, interpolation, value_order::ASCENDING, stream, mr);
@@ -508,7 +509,7 @@ std::unique_ptr<cudf::column> percentile_from_histogram(cudf::column_view const&
                                                         percentile_interpolation interpolation,
                                                         value_order order,
                                                         cuda::stream_ref stream,
-                                                        rmm::device_async_resource_ref mr)
+                                                        cuda::mr::device_resource_ref mr)
 {
   JNI_EXPECTS(input.type().id() == cudf::type_id::LIST,
               "The input column must be of type LIST.",
@@ -544,7 +545,7 @@ std::unique_ptr<cudf::column> percentile_from_histogram(cudf::column_view const&
               "Child of the input column must have its second child of type INT64.",
               std::invalid_argument);
 
-  auto const default_mr    = rmm::mr::get_current_device_resource_ref();
+  auto const default_mr    = cudf::get_current_device_resource_ref();
   auto const d_data        = cudf::column_device_view::create(data_col, stream, default_mr);
   auto const d_percentages = cudf::detail::make_device_uvector(percentages, stream, default_mr);
 

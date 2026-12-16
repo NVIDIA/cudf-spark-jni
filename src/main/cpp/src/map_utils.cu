@@ -37,11 +37,11 @@
 #include <rmm/device_scalar.hpp>
 #include <rmm/device_uvector.hpp>
 #include <rmm/exec_policy.hpp>
-#include <rmm/resource_ref.hpp>
 
 #include <cub/device/device_reduce.cuh>
 #include <cuda/buffer>
 #include <cuda/cmath>
+#include <cuda/memory_resource>
 #include <cuda/stream>
 #include <thrust/iterator/counting_iterator.h>
 #include <thrust/scan.h>
@@ -178,7 +178,7 @@ struct phase1_state_summary {
 phase1_state_summary run_phase1_state(cudf::column_view const& input,
                                       bool throw_on_null_key,
                                       cuda::stream_ref stream,
-                                      rmm::device_async_resource_ref temp_mr)
+                                      cuda::mr::device_resource_ref temp_mr)
 {
   auto const num_rows = input.size();
   auto const lists_cv = cudf::lists_column_view(input);
@@ -246,7 +246,7 @@ phase1_state_summary run_phase1_state(cudf::column_view const& input,
 bool is_valid_map(cudf::column_view const& input,
                   bool throw_on_null_key,
                   cuda::stream_ref stream,
-                  rmm::device_async_resource_ref mr)
+                  cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   validate_map_from_entries_input(input, "is_valid_map");
@@ -266,7 +266,7 @@ bool is_valid_map(cudf::column_view const& input,
 std::unique_ptr<cudf::column> map_from_entries(cudf::column_view const& input,
                                                bool throw_on_null_key,
                                                cuda::stream_ref stream,
-                                               rmm::device_async_resource_ref mr)
+                                               cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   validate_map_from_entries_input(input, "map_from_entries");

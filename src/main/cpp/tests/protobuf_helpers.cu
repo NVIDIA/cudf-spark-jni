@@ -592,7 +592,7 @@ namespace protobuf_test_detail {
 class tracking_pinned_resource {
  public:
   explicit tracking_pinned_resource(
-    rmm::host_device_async_resource_ref upstream,
+    cuda::mr::host_device_resource_ref upstream,
     std::atomic<int>& alloc_count,
     std::function<void(void*, std::size_t, cuda::stream_ref)> on_free = {})
     : upstream_(upstream), alloc_count_(&alloc_count), on_free_(std::move(on_free))
@@ -635,14 +635,14 @@ class tracking_pinned_resource {
   friend void get_property(tracking_pinned_resource const&, cuda::mr::device_accessible) noexcept {}
 
  private:
-  rmm::host_device_async_resource_ref upstream_;
+  cuda::mr::host_device_resource_ref upstream_;
   std::atomic<int>* alloc_count_;
   std::function<void(void*, std::size_t, cuda::stream_ref)> on_free_;
 };
 
 class scoped_pinned_memory_resource {
  public:
-  explicit scoped_pinned_memory_resource(rmm::host_device_async_resource_ref mr)
+  explicit scoped_pinned_memory_resource(cuda::mr::host_device_resource_ref mr)
     : previous_(cudf::set_pinned_memory_resource(mr))
   {
   }
@@ -653,7 +653,7 @@ class scoped_pinned_memory_resource {
   scoped_pinned_memory_resource& operator=(scoped_pinned_memory_resource const&) = delete;
 
  private:
-  rmm::host_device_async_resource_ref previous_;
+  cuda::mr::host_device_resource_ref previous_;
 };
 
 void enqueue_delay_marker(cuda::stream_ref stream, std::atomic<int>& completed)
@@ -677,7 +677,7 @@ cudf::detail::host_vector<uint8_t> make_pinned_bytes(std::string const& s, cuda:
 std::unique_ptr<cudf::column> make_repeated_binary_column(std::vector<uint8_t> const& row,
                                                           int num_rows,
                                                           cuda::stream_ref stream,
-                                                          rmm::device_async_resource_ref mr)
+                                                          cuda::mr::device_resource_ref mr)
 {
   std::vector<int32_t> h_offsets(static_cast<std::size_t>(num_rows) + 1);
   std::vector<uint8_t> h_bytes;

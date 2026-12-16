@@ -28,6 +28,7 @@
 #include <rmm/exec_policy.hpp>
 
 #include <cuda/functional>
+#include <cuda/memory_resource>
 #include <cuda/std/functional>
 #include <cuda/std/numeric>
 #include <cuda/std/type_traits>
@@ -198,7 +199,7 @@ std::unique_ptr<cudf::column> murmur_hash3_32_impl(cudf::table_view const& input
                                                    uint32_t seed,
                                                    OutputTransform transform,
                                                    cuda::stream_ref stream,
-                                                   rmm::device_async_resource_ref mr)
+                                                   cuda::mr::device_resource_ref mr)
 {
   auto output =
     cudf::make_numeric_column(cudf::data_type(cudf::type_to_id<murmur_hash_value_type>()),
@@ -234,7 +235,7 @@ std::unique_ptr<cudf::column> murmur_hash3_32_impl(cudf::table_view const& input
 std::unique_ptr<cudf::column> murmur_hash3_32(cudf::table_view const& input,
                                               uint32_t seed,
                                               cuda::stream_ref stream,
-                                              rmm::device_async_resource_ref mr)
+                                              cuda::mr::device_resource_ref mr)
 {
   return murmur_hash3_32_impl(input, seed, cuda::std::identity{}, stream, mr);
 }
@@ -243,7 +244,7 @@ std::unique_ptr<cudf::column> murmur_hash3_32_pmod(cudf::table_view const& input
                                                    cudf::size_type num_partitions,
                                                    uint32_t seed,
                                                    cuda::stream_ref stream,
-                                                   rmm::device_async_resource_ref mr)
+                                                   cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   JNI_EXPECTS(num_partitions > 0, "Number of partitions must be positive");

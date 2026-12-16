@@ -38,6 +38,7 @@
 
 #include <cuda/cmath>
 #include <cuda/launch>
+#include <cuda/memory_resource>
 #include <cuda/std/bit>
 #include <cuda/std/chrono>
 #include <cuda/std/functional>
@@ -100,7 +101,7 @@ auto convert_timestamp_tz(column_view const& input,
                           size_type tz_index,
                           bool to_utc,
                           cuda::stream_ref stream,
-                          rmm::device_async_resource_ref mr)
+                          cuda::mr::device_resource_ref mr)
 {
   // get the fixed transitions
   auto const ft_cdv_ptr = column_device_view::create(
@@ -211,7 +212,7 @@ std::unique_ptr<column> convert_to_utc_with_multiple_timezones(
   table_view const& transitions,
   column_view const tz_indices,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   JNI_EXPECTS(input_seconds.type().id() == cudf::type_id::INT64,
               "seconds column must be of type INT64");
@@ -736,7 +737,7 @@ std::unique_ptr<column> convert_timezones(cudf::column_view const& input,
                                           cudf_spark_jni::orc_tz_side writer,
                                           cudf_spark_jni::orc_tz_side reader,
                                           cuda::stream_ref stream,
-                                          rmm::device_async_resource_ref mr,
+                                          cuda::mr::device_resource_ref mr,
                                           bool writer_reader_rules_differ,
                                           bool writer_borrow_applied)
 {
@@ -974,7 +975,7 @@ template <typename T>
 std::unique_ptr<column> convert_orc_from_utc_typed(cudf::column_view const& input,
                                                    cudf_spark_jni::orc_tz_side reader,
                                                    cuda::stream_ref stream,
-                                                   rmm::device_async_resource_ref mr)
+                                                   cuda::mr::device_resource_ref mr)
 {
   auto results = cudf::make_fixed_width_column(input.type(),
                                                input.size(),
@@ -1128,7 +1129,7 @@ std::unique_ptr<column> convert_orc_to_spark_typed(
   bool writer_reader_rules_differ,
   bool writer_borrow_applied,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   auto results = cudf::make_timestamp_column(input.type(),
                                              input.size(),
@@ -1195,7 +1196,7 @@ std::unique_ptr<column> convert_timestamp(column_view const& input,
                                           size_type tz_index,
                                           bool to_utc,
                                           cuda::stream_ref stream,
-                                          rmm::device_async_resource_ref mr)
+                                          cuda::mr::device_resource_ref mr)
 {
   auto const type = input.type().id();
 
@@ -1223,7 +1224,7 @@ std::unique_ptr<column> convert_timestamp_to_utc(column_view const& input,
                                                  table_view const& transitions,
                                                  size_type tz_index,
                                                  cuda::stream_ref stream,
-                                                 rmm::device_async_resource_ref mr)
+                                                 cuda::mr::device_resource_ref mr)
 {
   return convert_timestamp(input, transitions, tz_index, true, stream, mr);
 }
@@ -1232,7 +1233,7 @@ std::unique_ptr<column> convert_utc_timestamp_to_timezone(column_view const& inp
                                                           table_view const& transitions,
                                                           size_type tz_index,
                                                           cuda::stream_ref stream,
-                                                          rmm::device_async_resource_ref mr)
+                                                          cuda::mr::device_resource_ref mr)
 {
   return convert_timestamp(input, transitions, tz_index, false, stream, mr);
 }
@@ -1245,7 +1246,7 @@ std::unique_ptr<column> convert_timestamp_to_utc(column_view const& input_second
                                                  table_view const& transitions,
                                                  column_view const tz_indices,
                                                  cuda::stream_ref stream,
-                                                 rmm::device_async_resource_ref mr)
+                                                 cuda::mr::device_resource_ref mr)
 {
   return convert_to_utc_with_multiple_timezones(input_seconds,
                                                 input_microseconds,
@@ -1264,7 +1265,7 @@ std::unique_ptr<cudf::column> convert_orc_writer_reader_timezones(
   orc_tz_side writer,
   orc_tz_side reader,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr,
+  cuda::mr::device_resource_ref mr,
   bool writer_reader_rules_differ,
   bool writer_borrow_applied)
 {
@@ -1281,7 +1282,7 @@ std::unique_ptr<cudf::column> convert_orc_writer_reader_timezones(
 std::unique_ptr<cudf::column> convert_orc_from_utc(cudf::column_view const& input,
                                                    orc_tz_side reader,
                                                    cuda::stream_ref stream,
-                                                   rmm::device_async_resource_ref mr)
+                                                   cuda::mr::device_resource_ref mr)
 {
   validate_timezone_table(reader.tz_info_table);
   switch (input.type().id()) {
@@ -1302,7 +1303,7 @@ std::unique_ptr<cudf::column> convert_orc_to_spark(cudf::column_view const& inpu
                                                    cudf::size_type java_time_tz_index,
                                                    orc_to_spark_options options,
                                                    cuda::stream_ref stream,
-                                                   rmm::device_async_resource_ref mr)
+                                                   cuda::mr::device_resource_ref mr)
 {
   JNI_EXPECTS(input.type().id() == cudf::type_id::TIMESTAMP_MICROSECONDS,
               "ORC-to-Spark input must be TIMESTAMP_MICROSECONDS");
@@ -1363,7 +1364,7 @@ std::unique_ptr<cudf::column> convert_orc_writer_reader_timezones(
   cudf::table_view const* reader_tz_info_table,
   int32_t reader_raw_offset,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   // Java passes the exact ORC 2015 writer base offset, so this path does not infer it from
   // raw_offset. Passing initial_offset == raw_offset preserves the previous before-first-transition

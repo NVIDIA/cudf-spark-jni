@@ -27,6 +27,7 @@
 #include <rmm/device_scalar.hpp>
 
 #include <cuda/atomic>
+#include <cuda/memory_resource>
 #include <cuda/stream>
 
 #include <stdexcept>
@@ -205,7 +206,7 @@ struct gbk_decode_fn {
 decode_result decode_gbk(cudf::column_view const& input,
                          error_action action,
                          cuda::stream_ref stream,
-                         rmm::device_async_resource_ref mr)
+                         cuda::mr::device_resource_ref mr)
 {
   JNI_EXPECTS(input.type().id() == cudf::type_id::LIST,
               "Input must be LIST type (BinaryType)",
@@ -260,7 +261,7 @@ decode_result decode_charset(cudf::column_view const& input,
                              charset_type charset,
                              error_action action,
                              cuda::stream_ref stream,
-                             rmm::device_async_resource_ref mr)
+                             cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   JNI_EXPECTS(action == error_action::REPLACE || action == error_action::REPORT,

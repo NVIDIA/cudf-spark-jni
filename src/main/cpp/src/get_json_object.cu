@@ -47,6 +47,7 @@
 #include <cuda/functional>
 #include <cuda/hierarchy>
 #include <cuda/iterator>
+#include <cuda/memory_resource>
 #include <cuda/std/algorithm>
 #include <cuda/std/execution>
 #include <cuda/std/functional>
@@ -2226,7 +2227,7 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
   bool use_segmented_gather,
   batch_workspace& workspace,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr,
+  cuda::mr::device_resource_ref mr,
   std::vector<char>* routes_out,
   int* rows_per_warp_out)
 {
@@ -2426,7 +2427,7 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
   int32_t parallel_override,
   bool use_last_non_null,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr,
+  cuda::mr::device_resource_ref mr,
   std::vector<char>* routes_out,
   int* rows_per_warp_out,
   gjo_scan_mode* scan_mode)
@@ -2635,7 +2636,7 @@ std::unique_ptr<cudf::column> get_json_object(
   cudf::strings_column_view const& input,
   std::vector<std::tuple<path_instruction_type, std::string, int32_t>> const& instructions,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return std::move(
@@ -2649,7 +2650,7 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object_multiple_paths(
   int64_t memory_budget_bytes,
   int32_t parallel_override,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return detail::get_json_object(
@@ -2664,7 +2665,7 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object_multiple_paths(
   int32_t parallel_override,
   named_field_match_policy match_policy,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   JNI_EXPECTS(match_policy == named_field_match_policy::LAST_NON_NULL,

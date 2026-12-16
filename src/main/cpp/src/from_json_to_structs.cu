@@ -46,6 +46,7 @@
 #include <cuda/atomic>
 #include <cuda/buffer>
 #include <cuda/functional>
+#include <cuda/memory_resource>
 #include <cuda/std/functional>
 #include <cuda/std/tuple>
 #include <cuda/std/utility>
@@ -214,7 +215,7 @@ std::pair<cudf::io::schema_element, schema_element_with_precision> generate_stru
 std::unique_ptr<cudf::column> make_empty_column_from_schema(
   schema_element_with_precision const& schema,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   if (schema.type.id() == cudf::type_id::LIST) {
     JNI_EXPECTS(schema.child_types.size() == 1,
@@ -250,7 +251,7 @@ std::unique_ptr<cudf::column> make_empty_column_from_schema(
 void nullify_rows(cudf::column& input,
                   std::span<cudf::size_type const> row_indices,
                   cuda::stream_ref stream,
-                  rmm::device_async_resource_ref mr)
+                  cuda::mr::device_resource_ref mr)
 {
   if (row_indices.empty()) { return; }
 
@@ -324,7 +325,7 @@ void nullify_rows(cudf::column& input,
   cuda::device_buffer<cudf::bitmask_type>&& null_mask,
   bool did_nullify_schema_mismatch_rows,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   std::vector<std::unique_ptr<cudf::column>> children;
   children.emplace_back(std::move(offsets_column));
@@ -350,7 +351,7 @@ void nullify_rows(cudf::column& input,
   cuda::device_buffer<cudf::bitmask_type>&& null_mask,
   bool did_nullify_schema_mismatch_rows,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   if (did_nullify_schema_mismatch_rows && null_count > 0) {
     // make_structs_column superimposes parent nulls onto children for a consistent nested column.
@@ -388,7 +389,7 @@ __device__ char unicode_decimal_digit_to_ascii(cudf::char_utf8 character)
 
 std::unique_ptr<cudf::column> cast_strings_to_booleans(cudf::column_view const& input,
                                                        cuda::stream_ref stream,
-                                                       rmm::device_async_resource_ref mr)
+                                                       cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -445,7 +446,7 @@ std::unique_ptr<cudf::column> cast_strings_to_booleans(cudf::column_view const& 
 std::unique_ptr<cudf::column> cast_strings_to_integers(cudf::column_view const& input,
                                                        cudf::data_type output_type,
                                                        cuda::stream_ref stream,
-                                                       rmm::device_async_resource_ref mr)
+                                                       cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -512,7 +513,7 @@ std::unique_ptr<cudf::column> cast_strings_to_integers(cudf::column_view const& 
 }
 
 std::pair<std::unique_ptr<cudf::column>, bool> try_remove_quotes_for_floats(
-  cudf::column_view const& input, cuda::stream_ref stream, rmm::device_async_resource_ref mr)
+  cudf::column_view const& input, cuda::stream_ref stream, cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -599,7 +600,7 @@ std::unique_ptr<cudf::column> cast_strings_to_floats(cudf::column_view const& in
                                                      cudf::data_type output_type,
                                                      bool allow_nonnumeric_numbers,
                                                      cuda::stream_ref stream,
-                                                     rmm::device_async_resource_ref mr)
+                                                     cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -625,7 +626,7 @@ std::unique_ptr<cudf::column> cast_strings_to_decimals(cudf::column_view const& 
                                                        int precision,
                                                        bool is_us_locale,
                                                        cuda::stream_ref stream,
-                                                       rmm::device_async_resource_ref mr)
+                                                       cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -799,7 +800,7 @@ std::pair<std::unique_ptr<cudf::column>, bool> try_remove_quotes(
   cudf::strings_column_view const& input,
   bool nullify_if_not_quoted,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -885,7 +886,7 @@ std::unique_ptr<cudf::column> convert_data_type(InputType&& input,
                                                 bool is_us_locale,
                                                 bool did_nullify_schema_mismatch_rows,
                                                 cuda::stream_ref stream,
-                                                rmm::device_async_resource_ref mr)
+                                                cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -1103,7 +1104,7 @@ std::unique_ptr<cudf::column> from_json_to_structs(cudf::strings_column_view con
                                                    bool is_us_locale,
                                                    std::span<int8_t const> decimal_digit_values,
                                                    cuda::stream_ref stream,
-                                                   rmm::device_async_resource_ref mr)
+                                                   cuda::mr::device_resource_ref mr)
 {
   auto const [concat_input, delimiter, should_be_nullified] =
     concat_json(input, false, stream, cudf::get_current_device_resource_ref());
@@ -1207,7 +1208,7 @@ std::unique_ptr<cudf::column> from_json_to_structs(cudf::strings_column_view con
                                                    bool is_us_locale,
                                                    std::span<int8_t const> decimal_digit_values,
                                                    cuda::stream_ref stream,
-                                                   rmm::device_async_resource_ref mr)
+                                                   cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -1236,7 +1237,7 @@ std::unique_ptr<cudf::column> convert_from_strings(cudf::strings_column_view con
                                                    bool is_us_locale,
                                                    std::span<int8_t const> decimal_digit_values,
                                                    cuda::stream_ref stream,
-                                                   rmm::device_async_resource_ref mr)
+                                                   cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -1278,7 +1279,7 @@ std::unique_ptr<cudf::column> convert_from_strings(cudf::strings_column_view con
 std::unique_ptr<cudf::column> remove_quotes(cudf::strings_column_view const& input,
                                             bool nullify_if_not_quoted,
                                             cuda::stream_ref stream,
-                                            rmm::device_async_resource_ref mr)
+                                            cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 

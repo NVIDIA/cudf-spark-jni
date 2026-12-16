@@ -33,6 +33,7 @@
 #include <rmm/exec_policy.hpp>
 
 #include <cuda/functional>
+#include <cuda/memory_resource>
 #include <cuda/std/array>
 #include <cuda/std/bit>
 #include <cuda/std/cstddef>
@@ -398,7 +399,7 @@ void generate_buckets(GeneratorFunc generator,
 std::unique_ptr<cudf::column> compute_bucket_impl(cudf::column_view const& input,
                                                   int32_t num_buckets,
                                                   cuda::stream_ref stream,
-                                                  rmm::device_async_resource_ref mr)
+                                                  cuda::mr::device_resource_ref mr)
 {
   JNI_EXPECTS(num_buckets > 0, "num_buckets must be positive");
 
@@ -472,7 +473,7 @@ std::unique_ptr<cudf::column> compute_bucket_impl(cudf::column_view const& input
 std::unique_ptr<cudf::column> compute_bucket(cudf::column_view const& input,
                                              int32_t num_buckets,
                                              cuda::stream_ref stream,
-                                             rmm::device_async_resource_ref mr)
+                                             cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return compute_bucket_impl(input, num_buckets, stream, mr);
