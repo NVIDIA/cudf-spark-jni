@@ -145,13 +145,13 @@ std::unique_ptr<cudf::column> generate_uuids(cudf::size_type row_count,
 
   constexpr int block_size = 128;
   int current_device       = 0;
-  CUDF_CUDA_TRY(cudaGetDevice(&current_device));
+  JNI_CUDA_TRY(cudaGetDevice(&current_device));
   auto const num_sms =
     cuda::device_attributes::multiprocessor_count(cuda::device_ref{current_device});
   int num_blocks_per_sm = -1;
 
   // Calculate the maximum number of blocks per multiprocessor
-  CUDF_CUDA_TRY(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+  JNI_CUDA_TRY(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
     &num_blocks_per_sm, generate_uuids_kernel<block_size>, block_size, 0));
   auto num_states = num_sms * num_blocks_per_sm * block_size;
 

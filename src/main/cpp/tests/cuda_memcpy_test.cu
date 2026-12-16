@@ -22,6 +22,7 @@
 // primary-exception preservation when unwind draining fails.
 
 #include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 
 #include <cudf_test/base_fixture.hpp>
 
@@ -297,7 +298,7 @@ TEST_F(CudaMemcpyTests, BatchAllInvalidEntriesCopiesNothing)
   // Sentinel-fill: the test asserts the batch left the buffer untouched, so any
   // stray write (including RMM pool reuse handing back dirty memory) fails
   // loudly instead of passing by luck.
-  CUDF_CUDA_TRY(cudaMemsetAsync(dst.data(), 0x5A, dst.size(), stream.get()));
+  JNI_CUDA_TRY(cudaMemsetAsync(dst.data(), 0x5A, dst.size(), stream.get()));
   std::vector<char> dst_host(2 * kBlock, '\x5A');
 
   // Every entry is invalid: one with a null destination, one with a null
@@ -333,7 +334,7 @@ TEST_F(CudaMemcpyTests, BatchFiltersInvalidEntries)
   rmm::device_buffer dst(dst_host.size(), stream);
   // Sentinel-fill so the skipped middle slice proves the batch skipped it
   // rather than the allocation happening to be zero.
-  CUDF_CUDA_TRY(cudaMemsetAsync(dst.data(), 0x5A, dst.size(), stream.get()));
+  JNI_CUDA_TRY(cudaMemsetAsync(dst.data(), 0x5A, dst.size(), stream.get()));
   auto* dst_base = static_cast<char*>(dst.data());
 
   // The middle entry is invalid and must be skipped; the surrounding valid
@@ -382,7 +383,7 @@ TEST_F(CudaMemcpyTests, BatchErrorPropagatesAsRawErrorCode)
 {
   // The CUDA 13 batch path filters null entries (and an unmapped pointer wedges the CUDA 13
   // driver), so exercise the raw cudaError_t contract on the legacy default-stream fallback loop;
-  // callers wrap memcpy_batch_async in CUDF_CUDA_TRY themselves.
+  // callers wrap memcpy_batch_async in JNI_CUDA_TRY themselves.
   auto const stream = cuda::stream_ref{cudaStreamLegacy};
   rmm::device_buffer dst(kBlock, stream);
   std::vector<void*> dsts{dst.data()};
@@ -417,7 +418,7 @@ TEST_F(CudaMemcpyTests, FallbackErrorDrainsEarlierPendingCopy)
   constexpr std::size_t kLarge = 64u * 1024u * 1024u;
   rmm::device_buffer dst(2 * kLarge, stream);
   rmm::device_buffer src(kLarge, stream);
-  CUDF_CUDA_TRY(cudaMemsetAsync(dst.data(), 0, dst.size(), stream.get()));
+  JNI_CUDA_TRY(cudaMemsetAsync(dst.data(), 0, dst.size(), stream.get()));
   // Allocate host buffers and copy descriptors up front so nothing can throw between enqueue and
   // drain.
   std::vector<char> src_host(kLarge, 'b');

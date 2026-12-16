@@ -1593,21 +1593,21 @@ batch_data build_batches(size_type num_rows,
                            output_batch_row_offsets.begin());
 
     size_type batch_bytes;
-    CUDF_CUDA_TRY(cudaMemcpyAsync(&batch_bytes,
-                                  output_batch_row_offsets.data() + num_rows_in_batch,
-                                  sizeof(size_type),
-                                  cudaMemcpyDefault,
-                                  stream.get()));
+    JNI_CUDA_TRY(cudaMemcpyAsync(&batch_bytes,
+                                 output_batch_row_offsets.data() + num_rows_in_batch,
+                                 sizeof(size_type),
+                                 cudaMemcpyDefault,
+                                 stream.get()));
     cudf::detail::sync_stream(stream);
 
     // The output_batch_row_offsets vector is used as the offset column of the returned data. This
     // needs to be individually allocated, but the kernel needs a contiguous array of offsets or
     // more global lookups are necessary.
     if (!all_fixed_width) {
-      CUDF_CUDA_TRY(memcpy_async(batch_row_offsets.data() + last_row_end,
-                                 output_batch_row_offsets.data(),
-                                 num_rows_in_batch * sizeof(size_type),
-                                 stream));
+      JNI_CUDA_TRY(memcpy_async(batch_row_offsets.data() + last_row_end,
+                                output_batch_row_offsets.data(),
+                                num_rows_in_batch * sizeof(size_type),
+                                stream));
     }
 
     batch_row_boundaries.push_back(row_end);
@@ -1839,9 +1839,9 @@ std::vector<std::unique_ptr<column>> convert_to_rows(
   cuda::mr::device_resource_ref mr)
 {
   int device_id;
-  CUDF_CUDA_TRY(cudaGetDevice(&device_id));
+  JNI_CUDA_TRY(cudaGetDevice(&device_id));
   int total_shmem_in_bytes;
-  CUDF_CUDA_TRY(
+  JNI_CUDA_TRY(
     cudaDeviceGetAttribute(&total_shmem_in_bytes, cudaDevAttrMaxSharedMemoryPerBlock, device_id));
 
 #ifndef __CUDA_ARCH__  // __host__ code.
@@ -2329,9 +2329,9 @@ std::unique_ptr<table> convert_from_rows(lists_column_view const& input,
   auto const num_rows    = input.parent().size();
 
   int device_id;
-  CUDF_CUDA_TRY(cudaGetDevice(&device_id));
+  JNI_CUDA_TRY(cudaGetDevice(&device_id));
   int total_shmem_in_bytes;
-  CUDF_CUDA_TRY(
+  JNI_CUDA_TRY(
     cudaDeviceGetAttribute(&total_shmem_in_bytes, cudaDevAttrMaxSharedMemoryPerBlock, device_id));
 
 #ifndef __CUDA_ARCH__  // __host__ code.
@@ -2552,11 +2552,11 @@ std::unique_ptr<table> convert_from_rows(lists_column_view const& input,
 
       // allocate destination string column
       size_type chars_size;
-      CUDF_CUDA_TRY(cudaMemcpyAsync(&chars_size,
-                                    output_string_offsets.data() + num_rows,
-                                    sizeof(size_type),
-                                    cudaMemcpyDefault,
-                                    stream.get()));
+      JNI_CUDA_TRY(cudaMemcpyAsync(&chars_size,
+                                   output_string_offsets.data() + num_rows,
+                                   sizeof(size_type),
+                                   cudaMemcpyDefault,
+                                   stream.get()));
       cudf::detail::sync_stream(stream);
       cuda::device_buffer<char> string_data(stream, mr, chars_size, cuda::no_init);
 

@@ -762,7 +762,7 @@ std::unique_ptr<cudf::column> parse_timestamp_strings_with_format_impl(
   constexpr auto no_error = cuda::std::numeric_limits<uint32_t>::max();
   rmm::device_uvector<uint32_t> error(check_overflow || exception_policy ? 1 : 0, stream, temp_mr);
   if (!error.is_empty()) {
-    CUDF_CUDA_TRY(cudaMemsetAsync(error.data(), 0xff, sizeof(uint32_t), stream.get()));
+    JNI_CUDA_TRY(cudaMemsetAsync(error.data(), 0xff, sizeof(uint32_t), stream.get()));
   }
   auto device_tokens = upload_tokens(compiled.tokens, stream, temp_mr);
 

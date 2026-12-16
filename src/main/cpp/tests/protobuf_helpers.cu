@@ -162,7 +162,7 @@ TEST_F(ProtobufHelpersTest, AtomicFlagBufferIsPaddedAndZeroed)
     }
     EXPECT_EQ(0u, reinterpret_cast<std::uintptr_t>(flags.data()) % alignof(uint32_t));
     std::vector<uint8_t> bytes(flags.size());
-    CUDF_CUDA_TRY(cudf_spark_jni::memcpy_async(bytes.data(), flags.data(), bytes.size(), stream));
+    JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(bytes.data(), flags.data(), bytes.size(), stream));
     stream.sync();
     EXPECT_EQ(std::vector<uint8_t>(bytes.size(), 0), bytes);
   }
@@ -174,7 +174,7 @@ TEST_F(ProtobufHelpersTest, NullMaskFromPaddedValidUsesZeroLogicalRows)
 
   std::array<bool, 1> h_valid{false};
   rmm::device_uvector<bool> valid(h_valid.size(), stream);
-  CUDF_CUDA_TRY(cudf_spark_jni::memcpy_async(
+  JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
     valid.data(), h_valid.data(), h_valid.size() * sizeof(bool), stream));
 
   auto [mask, null_count] = cudf_spark_jni::protobuf::detail::make_null_mask_from_valid(
@@ -194,7 +194,7 @@ TEST_F(ProtobufHelpersTest, NullMaskFromPaddedValidIgnoresTail)
 
   std::array<bool, 3> h_valid{true, false, false};
   rmm::device_uvector<bool> valid(h_valid.size(), stream);
-  CUDF_CUDA_TRY(cudf_spark_jni::memcpy_async(
+  JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
     valid.data(), h_valid.data(), h_valid.size() * sizeof(bool), stream));
 
   auto [mask, null_count] = cudf_spark_jni::protobuf::detail::make_null_mask_from_valid(
@@ -204,7 +204,7 @@ TEST_F(ProtobufHelpersTest, NullMaskFromPaddedValidIgnoresTail)
   EXPECT_EQ(1, null_count);
 
   std::vector<cudf::bitmask_type> h_mask(mask.size());
-  CUDF_CUDA_TRY(cudf_spark_jni::memcpy_async(
+  JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
     h_mask.data(), mask.data(), mask.size() * sizeof(cudf::bitmask_type), stream));
   // The batch API defers both operations: the H2D source read of `h_valid` above, and the D2H
   // destination write into `h_mask` here. The sync completes both before `h_valid` is destroyed
@@ -221,7 +221,7 @@ TEST_F(ProtobufHelpersTest, NullMaskFromAllValidRowsIsEmpty)
 
   std::array<bool, 2> h_valid{true, true};
   rmm::device_uvector<bool> valid(h_valid.size(), stream);
-  CUDF_CUDA_TRY(cudf_spark_jni::memcpy_async(
+  JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
     valid.data(), h_valid.data(), h_valid.size() * sizeof(bool), stream));
 
   auto [mask, null_count] = cudf_spark_jni::protobuf::detail::make_null_mask_from_valid(
@@ -289,7 +289,7 @@ auto invoke_provider(std::vector<Provider> const& providers, Args... args)
   rmm::device_uvector<result_t> d_output(num_probes, stream, mr);
   invoke_provider_kernel<Accessor>
     <<<1, num_probes, 0, stream.get()>>>(d_providers.data(), num_probes, d_output.data(), args...);
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
   return cudf::detail::make_std_vector(d_output, stream);
 }
 
@@ -484,7 +484,7 @@ TEST_F(ProtobufHelpersTest, RebaseLocationChecksBoundsAndReportsOverflow)
   auto const num_probes = static_cast<int>(probes.size());
   rebase_locations_kernel<<<1, num_probes, 0, stream.get()>>>(
     d_probes.data(), num_probes, output.data());
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
   expect_locations(cudf::detail::make_std_vector(output, stream), expected);
   std::vector<protobuf_error> const expected_errors{protobuf_error::NONE,
                                                     protobuf_error::OVERFLOW,
@@ -508,11 +508,11 @@ TEST_F(ProtobufHelpersTest, ByteLengthsUseDefaultOnlyForMissingFields)
     offsets.data(), 0, locations.data(), 0, 1};
   rmm::device_uvector<int32_t> lengths(3, stream, mr);
   protobuf_detail::extract_lengths_kernel<<<1, 3, 0, stream.get()>>>(provider, 3, lengths.data());
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
   EXPECT_EQ(cudf::detail::make_std_vector(lengths, stream), (std::vector<int32_t>{3, 0, 0}));
   protobuf_detail::extract_lengths_kernel<<<1, 3, 0, stream.get()>>>(
     provider, 3, lengths.data(), {.length = 7});
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
   EXPECT_EQ(cudf::detail::make_std_vector(lengths, stream), (std::vector<int32_t>{3, 7, 0}));
 }
 
@@ -676,7 +676,7 @@ class scoped_pinned_memory_resource {
 
 void enqueue_delay_marker(cuda::stream_ref stream, std::atomic<int>& completed)
 {
-  CUDF_CUDA_TRY(cudaLaunchHostFunc(
+  JNI_CUDA_TRY(cudaLaunchHostFunc(
     stream.get(),
     [](void* state) {
       std::this_thread::sleep_for(std::chrono::milliseconds{40});

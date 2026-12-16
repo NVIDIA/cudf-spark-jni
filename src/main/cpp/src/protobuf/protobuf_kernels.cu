@@ -936,7 +936,7 @@ JNI_KERNEL void copy_enum_string_chars_kernel(enum_value_device_view input,
 void set_error_once_async(protobuf_error* error_flag, protobuf_error error, cuda::stream_ref stream)
 {
   set_error_if_unset_kernel<<<1, 1, 0, stream.get()>>>(error_flag, error);
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
 }
 
 void launch_scan_all_fields(cudf::column_device_view const& d_in,
@@ -951,7 +951,7 @@ void launch_scan_all_fields(cudf::column_device_view const& d_in,
   auto const blocks = static_cast<int>((num_rows + THREADS_PER_BLOCK - 1u) / THREADS_PER_BLOCK);
   scan_all_fields_kernel<<<blocks, THREADS_PER_BLOCK, 0, stream.get()>>>(
     d_in, fields, error_flag, deferred_enum_error, row_has_invalid_data);
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
 }
 
 void launch_count_repeated_fields(cudf::column_device_view const& d_in,
@@ -966,7 +966,7 @@ void launch_count_repeated_fields(cudf::column_device_view const& d_in,
   auto const blocks = static_cast<int>((num_rows + THREADS_PER_BLOCK - 1u) / THREADS_PER_BLOCK);
   count_repeated_fields_kernel<<<blocks, THREADS_PER_BLOCK, 0, stream.get()>>>(
     d_in, fields, error_flag, deferred_enum_error, row_has_invalid_data);
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
 }
 
 void launch_scan_all_field_occurrences(cudf::column_device_view const& d_in,
@@ -979,7 +979,7 @@ void launch_scan_all_field_occurrences(cudf::column_device_view const& d_in,
   auto const blocks = static_cast<int>((num_rows + THREADS_PER_BLOCK - 1u) / THREADS_PER_BLOCK);
   scan_all_field_occurrences_kernel<wire_type_mismatch_policy::report_error_and_abort>
     <<<blocks, THREADS_PER_BLOCK, 0, stream.get()>>>(d_in, fields, error_flag);
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
 }
 
 void launch_scan_singular_message_occurrences(cudf::column_device_view const& d_in,
@@ -993,7 +993,7 @@ void launch_scan_singular_message_occurrences(cudf::column_device_view const& d_
   // Match the singular-message count pass so every counted fragment is initialized.
   scan_all_field_occurrences_kernel<wire_type_mismatch_policy::report_error_and_continue>
     <<<blocks, THREADS_PER_BLOCK, 0, stream.get()>>>(d_in, fields, error_flag);
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
 }
 
 void launch_extract_strided_locations(field_location const* nested_locations,
@@ -1007,7 +1007,7 @@ void launch_extract_strided_locations(field_location const* nested_locations,
   auto const blocks = static_cast<int>((num_rows + THREADS_PER_BLOCK - 1u) / THREADS_PER_BLOCK);
   extract_strided_locations_kernel<<<blocks, THREADS_PER_BLOCK, 0, stream.get()>>>(
     nested_locations, field_idx, num_fields, parent_locs, num_rows);
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
 }
 
 void launch_scan_nested_message_fields(protobuf_input_view input,
@@ -1024,7 +1024,7 @@ void launch_scan_nested_message_fields(protobuf_input_view input,
     static_cast<int>((input.num_rows + THREADS_PER_BLOCK - 1u) / THREADS_PER_BLOCK);
   scan_nested_message_fields_kernel<<<blocks, THREADS_PER_BLOCK, 0, stream.get()>>>(
     input, parent, fields, error_flag, row_has_invalid_data, max_group_depth);
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
 }
 
 void launch_scan_all_field_occurrences_in_nested(protobuf_input_view input,
@@ -1040,7 +1040,7 @@ void launch_scan_all_field_occurrences_in_nested(protobuf_input_view input,
     static_cast<int>((input.num_rows + THREADS_PER_BLOCK - 1u) / THREADS_PER_BLOCK);
   scan_all_field_occurrences_in_nested_kernel<<<blocks, THREADS_PER_BLOCK, 0, stream.get()>>>(
     input, parent, fields, error_flag, max_group_depth);
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
 }
 
 void launch_validate_message_fragments(field_occurrence_location_provider locations,
@@ -1064,7 +1064,7 @@ void launch_validate_message_fragments(field_occurrence_location_provider locati
     row_has_invalid_data,
     error_flag,
     max_group_depth);
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
 }
 
 void launch_compute_grandchild_parent_locations(nested_location_provider loc_provider,
@@ -1077,7 +1077,7 @@ void launch_compute_grandchild_parent_locations(nested_location_provider loc_pro
   auto const blocks = static_cast<int>((num_rows + THREADS_PER_BLOCK - 1u) / THREADS_PER_BLOCK);
   compute_grandchild_parent_locations_kernel<<<blocks, THREADS_PER_BLOCK, 0, stream.get()>>>(
     loc_provider, gc_parent_locs, num_rows, error_flag);
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
 }
 
 void launch_compute_virtual_parents_for_nested_repeated(protobuf_input_view input,
@@ -1101,7 +1101,7 @@ void launch_compute_virtual_parents_for_nested_repeated(protobuf_input_view inpu
                                                                        virtual_parent_locs,
                                                                        work.total_count,
                                                                        decode_ctx.error->data());
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
 }
 
 void launch_compute_msg_locations_from_occurrences(protobuf_input_view input,
@@ -1122,7 +1122,7 @@ void launch_compute_msg_locations_from_occurrences(protobuf_input_view input,
     msg_row_offsets,
     work.total_count,
     decode_ctx.error->data());
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
 }
 
 void launch_validate_enum_values(enum_value_device_view input,
@@ -1132,7 +1132,7 @@ void launch_validate_enum_values(enum_value_device_view input,
   if (input.size == 0) return;
   auto const blocks = static_cast<int>((input.size + THREADS_PER_BLOCK - 1u) / THREADS_PER_BLOCK);
   validate_enum_values_kernel<<<blocks, THREADS_PER_BLOCK, 0, stream.get()>>>(input, domain);
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
 }
 
 void launch_compute_enum_string_lengths(enum_value_device_view input,
@@ -1144,7 +1144,7 @@ void launch_compute_enum_string_lengths(enum_value_device_view input,
   auto const blocks = static_cast<int>((input.size + THREADS_PER_BLOCK - 1u) / THREADS_PER_BLOCK);
   compute_enum_string_lengths_kernel<<<blocks, THREADS_PER_BLOCK, 0, stream.get()>>>(
     input, lookup, lengths);
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
 }
 
 void launch_copy_enum_string_chars(enum_value_device_view input,
@@ -1157,7 +1157,7 @@ void launch_copy_enum_string_chars(enum_value_device_view input,
   auto const blocks = static_cast<int>((input.size + THREADS_PER_BLOCK - 1u) / THREADS_PER_BLOCK);
   copy_enum_string_chars_kernel<<<blocks, THREADS_PER_BLOCK, 0, stream.get()>>>(
     input, lookup, output_offsets, out_chars);
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
 }
 
 void maybe_check_required_fields(required_field_input_view input,
@@ -1189,7 +1189,7 @@ void maybe_check_required_fields(required_field_input_view input,
     static_cast<int>(field_indices.size()),
     row_force_null,
     decode_ctx.error->data());
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
 }
 
 void validate_enum_values(cudf::device_span<int32_t const> values,
