@@ -908,24 +908,41 @@ TEST_F(GetJsonObjectTest, MergedRouteMixedDepthCapParity)
   }
 }
 
-TEST_F(GetJsonObjectTest, MergedRouteDeadPathDepthErrorDoesNotThrow)
+TEST_F(GetJsonObjectTest, MergedRouteDeadPathDepthErrorParity)
 {
-  // A scalar first match kills all descendants; the live control still throws.
+  // The depth wall is row-fatal on both routes: a killed record must not mute it, or the same
+  // row would throw or not depending on which route the batch took.
   auto const nested   = R"({"v":)" + std::string(65, '[') + '0' + std::string(65, ']') + '}';
   auto const dead_col = col_from(same_rows(32, R"({"a":1,"a":)" + nested + '}'));
   auto const live_col = col_from(same_rows(32, R"({"a":)" + nested + '}'));
+  // The scalar first match exhausts the object scan without a wall, so dead paths stay null.
+  // The flat row is also wall-free, so the sampled probe completes and prices a nonzero
+  // threshold; only rows whose probe clips at the merge-walk depth budget re-price to exact.
+  auto const miss_col =
+    col_from(same_rows(32, R"({"a":1,"pad":")" + std::string(300, 'p') + "\"}"));
   multi_paths paths{named({"a", "v"})};
   for (int i = 1; i < 16; ++i) {
     paths.push_back(named({"a", "missing" + std::to_string(i)}));
   }
   auto const routes = std::vector<char>(16, 1);
-  auto const out = routed(cudf::strings_column_view{dead_col}, paths, routes, gjo_scan_mode::exact);
+  EXPECT_THROW(routed(cudf::strings_column_view{dead_col}, paths, routes, gjo_scan_mode::exact),
+               cudf::logic_error);
+  EXPECT_THROW(routed(cudf::strings_column_view{live_col}, paths, routes, gjo_scan_mode::exact),
+               cudf::logic_error);
+  // The single-path API routes the general engine, proving the same row throws on both routes.
+  EXPECT_THROW(cudf_spark_jni::get_json_object(cudf::strings_column_view{dead_col}, paths.front()),
+               cudf::logic_error);
+  auto const out =
+    routed(cudf::strings_column_view{miss_col}, paths, routes, gjo_scan_mode::sampled);
   auto const nulls = expected_column(same_rows(32, ""), std::vector<bool>(32, false));
   for (auto const& col : out) {
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(nulls, *col);
   }
-  EXPECT_THROW(routed(cudf::strings_column_view{live_col}, paths, routes, gjo_scan_mode::exact),
-               cudf::logic_error);
+  // The general route parses the same wall-free row without tripping the depth wall, so the
+  // same path returns the same nulls on both routes in the no-throw flow.
+  auto const miss_single =
+    cudf_spark_jni::get_json_object(cudf::strings_column_view{miss_col}, paths.front());
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(nulls, *miss_single);
 }
 
 TEST_F(GetJsonObjectTest, LastNonNullWideNamedBatches)

@@ -1774,16 +1774,9 @@ __launch_bounds__(k_merged_block_size, k_merged_min_blocks_per_sm) JNI_KERNEL
     }
   }
   if (__shfl_sync(mask, static_cast<int>(p.max_nesting_depth_exceeded()), 0, width)) {
-    // Depth overflow throws only for a path that produced output; a record still unset or dead
-    // at walk end never did, even if an earlier duplicate killed it.
-    if (owner) {
-      for (int32_t i = 0; i < count; ++i) {
-        if (load_record(out[i]).kind != k_merged_kind_dead) {
-          set_device_flag(depth_error);
-          break;
-        }
-      }
-    }
+    // The general route throws on any depth wall for the row, so the merged walk must too;
+    // exempting dead records would make results depend on the batch's routing.
+    if (owner) { set_device_flag(depth_error); }
     valid = false;
   }
   valid = __shfl_sync(mask, static_cast<int>(valid), 0, width) != 0;
