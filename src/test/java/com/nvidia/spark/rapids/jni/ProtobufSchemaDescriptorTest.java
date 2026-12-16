@@ -68,10 +68,10 @@ public class ProtobufSchemaDescriptorTest {
   }
 
   @Test
-  void testListFieldCannotCarryDefaultValue() {
+  void testRepeatedBytesFieldCannotCarryDefaultValue() {
     assertThrows(IllegalArgumentException.class, () ->
         new ProtobufSchemaDescriptorBuilder()
-            .addField(1, DType.LIST).hasDefault()
+            .addField(1, DType.LIST).repeated().defaultValue(new byte[0])
             .build());
   }
 
@@ -267,12 +267,15 @@ public class ProtobufSchemaDescriptorTest {
 
   @Test
   void testSerializationRoundTripPreservesContentsAndIsolation() throws Exception {
+    byte[] raw = {0, (byte) 0x80, (byte) 0xff};
     ProtobufSchemaDescriptor original = new ProtobufSchemaDescriptorBuilder()
         .addField(1, DType.STRING)
             .enumMetadata("A", "B")
             .defaultValue(1)
         .addField(2, DType.STRING).defaultValue("def")
         .addField(3, DType.INT32).defaultValue(7)
+        .addField(4, DType.LIST).defaultValue(raw)
+        .addField(5, DType.LIST).defaultValue(new byte[0])
         .build();
 
     ByteArrayOutputStream baos = new ByteArrayOutputStream();
@@ -289,11 +292,15 @@ public class ProtobufSchemaDescriptorTest {
     assertArrayEquals(original.fieldNumbers, roundTrip.fieldNumbers);
     assertArrayEquals(original.defaultInts, roundTrip.defaultInts);
     assertArrayEquals(original.defaultStrings[1], roundTrip.defaultStrings[1]);
+    assertArrayEquals(new boolean[]{true, true, true, true, true}, roundTrip.hasDefaultValue);
+    assertArrayEquals(raw, roundTrip.defaultStrings[3]);
+    assertArrayEquals(new byte[0], roundTrip.defaultStrings[4]);
     assertArrayEquals(original.enumValidValues[0], roundTrip.enumValidValues[0]);
     assertArrayEquals(original.enumNames[0][0], roundTrip.enumNames[0][0]);
     assertArrayEquals(original.enumNames[0][1], roundTrip.enumNames[0][1]);
     assertNotSame(original.defaultStrings, roundTrip.defaultStrings);
     assertNotSame(original.defaultStrings[1], roundTrip.defaultStrings[1]);
+    assertNotSame(original.defaultStrings[3], roundTrip.defaultStrings[3]);
     assertNotSame(original.enumValidValues, roundTrip.enumValidValues);
     assertNotSame(original.enumValidValues[0], roundTrip.enumValidValues[0]);
     assertNotSame(original.enumNames, roundTrip.enumNames);

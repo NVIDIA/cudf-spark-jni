@@ -32,6 +32,7 @@
 
 #include <algorithm>
 #include <array>
+#include <exception>
 #include <functional>
 #include <optional>
 #include <ranges>
@@ -320,9 +321,8 @@ void validate_decode_context(protobuf_decode_context const& context)
                 "protobuf decode context: repeated field cannot carry default value at field " +
                   std::to_string(i),
                 std::invalid_argument);
-    JNI_EXPECTS(!(field.has_default_value &&
-                  (type.id() == cudf::type_id::STRUCT || type.id() == cudf::type_id::LIST)),
-                "protobuf decode context: STRUCT/LIST field cannot carry default value at field " +
+    JNI_EXPECTS(!(field.has_default_value && type.id() == cudf::type_id::STRUCT),
+                "protobuf decode context: STRUCT field cannot carry default value at field " +
                   std::to_string(i),
                 std::invalid_argument);
     JNI_EXPECTS(is_encoding_compatible(field, type),
@@ -415,6 +415,7 @@ bool protobuf_schema::is_output(int schema_idx) const
 
 std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const& binary_input,
                                                         protobuf_decode_context const& context,
+                                                        std::exception_ptr* deferred_overflow,
                                                         cuda::stream_ref stream,
                                                         cuda::mr::device_resource_ref mr)
 {
@@ -486,8 +487,9 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
   auto d_row_force_null_storage = make_zeroed_atomic_flag_buffer(num_flags, stream, scratch_mr);
   auto const d_row_force_null =
     cudf::device_span<bool>{static_cast<bool*>(d_row_force_null_storage.data()), num_flags};
-  auto const decode_ctx        = protobuf_decode_runtime_context{d_row_force_null, &d_error};
-  auto const recursive_context = recursive_decode_context{schema_context, decode_ctx};
+  auto const decode_ctx = protobuf_decode_runtime_context{d_row_force_null, &d_error};
+  auto const recursive_context =
+    recursive_decode_context{schema_context, decode_ctx, deferred_overflow};
 
   auto const threads = THREADS_PER_BLOCK;
 
@@ -705,8 +707,8 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
       auto const has_default = field_meta.schema.has_default_value;
       top_level_location_provider loc_provider{
         list_offsets, base_offset, d_locations.data(), i, num_scalar};
-      auto valid_fn = [loc_provider, has_default] __device__(cudf::size_type row) {
-        return loc_provider.input_location(row).is_present() || has_default;
+      auto valid_fn = [loc_provider, has_default, input = *d_in] __device__(cudf::size_type row) {
+        return has_default ? input.is_valid(row) : loc_provider.input_location(row).is_present();
       };
       column_map[schema_idx] = build_protobuf_field_values_column_shared(
         protobuf_field_decode_request{recursive_context, message_data, schema_idx, num_rows},
@@ -959,7 +961,25 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
                                                         cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
-  return detail::decode_protobuf_to_struct(binary_input, context, stream, mr);
+  std::exception_ptr overflow;
+  auto result = detail::decode_protobuf_to_struct(binary_input, context, &overflow, stream, mr);
+  if (!overflow) { return result; }
+
+  auto const null_count = result->null_count();
+  if (null_count == binary_input.null_count()) { std::rethrow_exception(overflow); }
+  if (null_count == binary_input.size()) { return result; }
+
+  // Only newly invalidated rows can reduce the output size. Discard the partial columns
+  // before retrying once with these messages excluded, even from repeated-field counts.
+  auto const mask       = result->release().null_mask;
+  auto const scratch_mr = cudf::get_current_device_resource_ref();
+  auto const masked     = cudf::structs::detail::superimpose_and_sanitize_nulls(
+    mask->data(),
+    null_count,
+    std::make_unique<cudf::column>(binary_input, stream, scratch_mr),
+    stream,
+    scratch_mr);
+  return detail::decode_protobuf_to_struct(*masked, context, nullptr, stream, mr);
 }
 
 }  // namespace cudf_spark_jni::protobuf
