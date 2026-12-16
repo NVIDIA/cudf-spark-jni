@@ -62,7 +62,6 @@ function(ConfigureTest CMAKE_TEST_NAME)
                                                        $<$<NOT:$<BOOL:${_ARG_PUBLIC_HEADERS_ONLY}>>:cudf_spark::internal_support>)
     else()
       target_link_libraries(${CMAKE_TEST_NAME} PRIVATE cudf_spark_jni_test_common
-                                                       cudf_spark::cudf_spark_lib
                                                        cudf_spark::internal_support
                                                        cudf_spark_jni)
     endif()

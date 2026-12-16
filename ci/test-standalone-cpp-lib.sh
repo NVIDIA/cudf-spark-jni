@@ -12,6 +12,19 @@ CUDF_PIN_PATH=${CUDF_PIN_PATH:-"$REPO_ROOT/thirdparty/cudf-pins"}
 CMAKE_CUDA_ARCHITECTURES=${CMAKE_CUDA_ARCHITECTURES:-NATIVE}
 export CMAKE_GENERATOR=${CMAKE_GENERATOR:-Ninja}
 
+PROJECT_VERSION=$(sed -n 's/^[[:space:]]*project(CUDF_SPARK_LIB[[:space:]][[:space:]]*VERSION[[:space:]][[:space:]]*\([0-9][0-9.]*\).*/\1/p' "$REPO_ROOT/cpp/lib/CMakeLists.txt")
+: "${PROJECT_VERSION:?Unable to extract PROJECT_VERSION from cpp/lib/CMakeLists.txt}"
+
+CMAKE_BIN=$(command -v cmake)
+CTEST_BIN=$(command -v ctest || true)
+if [[ -z "$CTEST_BIN" ]]; then
+  cmake_real_dir=$(dirname "$(readlink -f "$CMAKE_BIN")")
+  if [[ -x "$cmake_real_dir/ctest" ]]; then
+    CTEST_BIN="$cmake_real_dir/ctest"
+  fi
+fi
+: "${CTEST_BIN:?Unable to locate ctest alongside $CMAKE_BIN}"
+
 optional_netrc_args=()
 if [[ -n "${CMAKE_NETRC:-}" || -n "${CMAKE_NETRC_FILE:-}" ]]; then
   optional_netrc_args=(
@@ -38,6 +51,8 @@ for dir in "${path_entries[@]}"; do
       case "$base" in
         java|javac|javadoc|javah|javap|jar|jarsigner|jcmd|jconsole|jdb|jdeprscan|jdeps|jfr|jhsdb|jimage|jinfo|jjs|jlink|jmap|jmod|jps|jrunscript|jshell|jstack|jstat|jstatd|keytool|pack200|rmic|rmid|rmiregistry|serialver|unpack200)
           continue
+          ;;
+        *)
           ;;
       esac
       [[ -e "$masked_bin/$base" ]] || ln -s "$tool" "$masked_bin/$base"
@@ -107,7 +122,7 @@ project(cudf_spark_external_gpu_consumer LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS ON)
-find_package(cudf_spark_lib 27.02.00 EXACT REQUIRED CONFIG)
+find_package(cudf_spark_lib ${PROJECT_VERSION} EXACT REQUIRED CONFIG)
 add_executable(external_gpu_consumer main.cpp ${hdr_tus[*]})
 target_link_libraries(external_gpu_consumer PRIVATE cudf_spark::cudf_spark_lib)
 EOF
@@ -235,7 +250,7 @@ verify_linkage_pair() {
   run_jdk_masked cmake --build "$pair_dir/build" "-j$PARALLEL_LEVEL"
 
   LD_LIBRARY_PATH="$cudf_prefix/lib64:$cudf_prefix/lib:$pair_dir/build:${LD_LIBRARY_PATH:-}" \
-    run_jdk_masked ctest --test-dir "$pair_dir/build" --output-on-failure
+    run_jdk_masked "$CTEST_BIN" --test-dir "$pair_dir/build" --output-on-failure
 
   run_jdk_masked cmake --install "$pair_dir/build" --prefix "$pair_dir/stage"
 

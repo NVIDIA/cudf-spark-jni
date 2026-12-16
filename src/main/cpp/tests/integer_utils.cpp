@@ -29,8 +29,7 @@ class IntegerUtilsTest : public cudf::test::BaseFixture {};
 
 TEST_F(IntegerUtilsTest, RoundUpSafe)
 {
-  auto const check = [](auto zero) {
-    using T              = decltype(zero);
+  auto const check = []<typename T>(T zero) {
     constexpr T multiple = 8;
     constexpr T largest  = std::numeric_limits<T>::max() / multiple * multiple;
 

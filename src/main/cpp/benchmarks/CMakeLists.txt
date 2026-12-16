@@ -23,7 +23,7 @@ target_compile_options(
 )
 
 target_link_libraries(
-  cudf_spark_jni_datagen PUBLIC cudf::cudf nvtx3::nvtx3-cpp cudf_spark::cudf_spark_lib cudf_spark::internal_support
+  cudf_spark_jni_datagen PUBLIC cudf::cudf nvtx3::nvtx3-cpp cudf_spark::internal_support
 )
 
 target_include_directories(

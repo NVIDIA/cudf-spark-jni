@@ -122,11 +122,16 @@ if(NOT _cfg_rc EQUAL 0)
 endif()
 
 execute_process(
-  COMMAND "${CMAKE_COMMAND}" --build "${_bld_dir}"
+  COMMAND "${CMAKE_COMMAND}" --build "${_bld_dir}" --config Release
   RESULT_VARIABLE _bld_rc
 )
 if(NOT _bld_rc EQUAL 0)
   message(FATAL_ERROR "External consumer build failed with exit code ${_bld_rc}")
+endif()
+
+set(_consumer_exe "${_bld_dir}/consumer_smoke${CMAKE_EXECUTABLE_SUFFIX}")
+if(EXISTS "${_bld_dir}/Release/consumer_smoke${CMAKE_EXECUTABLE_SUFFIX}")
+  set(_consumer_exe "${_bld_dir}/Release/consumer_smoke${CMAKE_EXECUTABLE_SUFFIX}")
 endif()
 
 set(_ld_path "${_reloc_dir}/lib64:${_reloc_dir}/lib")
@@ -139,7 +144,7 @@ endif()
 
 execute_process(
   COMMAND "${CMAKE_COMMAND}" -E env "LD_LIBRARY_PATH=${_ld_path}" "JAVA_HOME="
-          "${_bld_dir}/consumer_smoke"
+          "${_consumer_exe}"
   RESULT_VARIABLE _run_rc
 )
 if(NOT _run_rc EQUAL 0)

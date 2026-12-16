@@ -466,18 +466,19 @@ if(CUDF_USE_PER_THREAD_DEFAULT_STREAM)
 endif()
 
 target_link_libraries(
-  cudf_spark_jni PRIVATE
-  "$<LINK_LIBRARY:WHOLE_ARCHIVE,cudf_spark::cudf_spark_lib>"
-  -Wl,--whole-archive
-    ${CUDFJNI_LIB}
-    cudf::cudf
-  -Wl,--no-whole-archive
-    cudf_spark::nvtx
-    cudf_spark::internal_support
-    cuco::cuco
-    spdlog::spdlog_header_only
-    ${ARROW_LIB}
-    zstd::libzstd_static
+  cudf_spark_jni
+  PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,cudf_spark::cudf_spark_lib>"
+          -Wl,--whole-archive
+            ${CUDFJNI_LIB}
+            cudf::cudf
+          -Wl,--no-whole-archive
+            cudf_spark::nvtx
+            cudf_spark::internal_support
+            cuco::cuco
+            spdlog::spdlog_header_only
+            ${ARROW_LIB}
+            zstd::libzstd_static
+  INTERFACE "$<COMPILE_ONLY:cudf_spark::cudf_spark_lib>"
 )
 if(HIDE_PRIVATE_CUDA_SYMBOLS)
   # These toolkit implementation symbols are not part of the cuDF or JNI ABI. Localizing them keeps
