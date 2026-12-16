@@ -25,12 +25,14 @@
 #include <cudf/lists/lists_column_view.hpp>
 #include <cudf/null_mask.hpp>
 #include <cudf/utilities/default_stream.hpp>
+#include <cudf/utilities/memory_resource.hpp>
 
 #include <rmm/device_buffer.hpp>
 #include <rmm/device_uvector.hpp>
 #include <rmm/exec_policy.hpp>
 
 #include <cuda/buffer>
+#include <cuda/memory_resource>
 #include <cuda/stream>
 #include <thrust/fill.h>
 #include <thrust/iterator/counting_iterator.h>
@@ -893,7 +895,7 @@ struct repeated_child_count_scan_work {
   repeated_child_count_scan_work(int num_rows,
                                  int32_t count,
                                  cuda::stream_ref stream,
-                                 rmm::device_async_resource_ref mr)
+                                 cuda::mr::device_resource_ref mr)
     : total_count(count), offsets(num_rows + 1, stream, mr), occurrences(count, stream, mr)
   {
   }
@@ -907,7 +909,7 @@ struct repeated_child_build_work {
   repeated_child_build_work(int num_rows,
                             int32_t count,
                             cuda::stream_ref stream,
-                            rmm::device_async_resource_ref mr)
+                            cuda::mr::device_resource_ref mr)
     : total_count(count), counts(num_rows, stream, mr), occurrences(count, stream, mr)
   {
   }

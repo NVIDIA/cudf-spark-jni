@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -27,6 +27,7 @@
 
 #include <rmm/exec_policy.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/stream>
 #include <thrust/tabulate.h>
 
@@ -139,7 +140,7 @@ struct hours_from_epoch_for_ts_fn {
 
 std::unique_ptr<cudf::column> compute_years_from_epoch(cudf::column_view const& input,
                                                        cuda::stream_ref stream,
-                                                       rmm::device_async_resource_ref mr)
+                                                       cuda::mr::device_resource_ref mr)
 {
   if (input.is_empty()) { return cudf::make_empty_column(cudf::data_type{cudf::type_id::INT32}); }
 
@@ -168,7 +169,7 @@ std::unique_ptr<cudf::column> compute_years_from_epoch(cudf::column_view const& 
 
 std::unique_ptr<cudf::column> compute_months_from_epoch(cudf::column_view const& input,
                                                         cuda::stream_ref stream,
-                                                        rmm::device_async_resource_ref mr)
+                                                        cuda::mr::device_resource_ref mr)
 {
   if (input.is_empty()) { return cudf::make_empty_column(cudf::data_type{cudf::type_id::INT32}); }
 
@@ -197,7 +198,7 @@ std::unique_ptr<cudf::column> compute_months_from_epoch(cudf::column_view const&
 
 std::unique_ptr<cudf::column> compute_days_from_epoch(cudf::column_view const& input,
                                                       cuda::stream_ref stream,
-                                                      rmm::device_async_resource_ref mr)
+                                                      cuda::mr::device_resource_ref mr)
 {
   if (input.is_empty()) {
     return cudf::make_empty_column(cudf::data_type{cudf::type_id::TIMESTAMP_DAYS});
@@ -228,7 +229,7 @@ std::unique_ptr<cudf::column> compute_days_from_epoch(cudf::column_view const& i
 
 std::unique_ptr<cudf::column> compute_hours_from_epoch(cudf::column_view const& input,
                                                        cuda::stream_ref stream,
-                                                       rmm::device_async_resource_ref mr)
+                                                       cuda::mr::device_resource_ref mr)
 {
   if (input.is_empty()) { return cudf::make_empty_column(cudf::data_type{cudf::type_id::INT32}); }
 
@@ -254,7 +255,7 @@ std::unique_ptr<cudf::column> compute_hours_from_epoch(cudf::column_view const& 
 
 std::unique_ptr<cudf::column> years_from_epoch(cudf::column_view const& input,
                                                cuda::stream_ref stream,
-                                               rmm::device_async_resource_ref mr)
+                                               cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return compute_years_from_epoch(input, stream, mr);
@@ -262,7 +263,7 @@ std::unique_ptr<cudf::column> years_from_epoch(cudf::column_view const& input,
 
 std::unique_ptr<cudf::column> months_from_epoch(cudf::column_view const& input,
                                                 cuda::stream_ref stream,
-                                                rmm::device_async_resource_ref mr)
+                                                cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return compute_months_from_epoch(input, stream, mr);
@@ -270,7 +271,7 @@ std::unique_ptr<cudf::column> months_from_epoch(cudf::column_view const& input,
 
 std::unique_ptr<cudf::column> days_from_epoch(cudf::column_view const& input,
                                               cuda::stream_ref stream,
-                                              rmm::device_async_resource_ref mr)
+                                              cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return compute_days_from_epoch(input, stream, mr);
@@ -278,7 +279,7 @@ std::unique_ptr<cudf::column> days_from_epoch(cudf::column_view const& input,
 
 std::unique_ptr<cudf::column> hours_from_epoch(cudf::column_view const& input,
                                                cuda::stream_ref stream,
-                                               rmm::device_async_resource_ref mr)
+                                               cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return compute_hours_from_epoch(input, stream, mr);

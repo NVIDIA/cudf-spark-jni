@@ -30,6 +30,7 @@
 
 #include <cub/device/device_histogram.cuh>
 #include <cuda/buffer>
+#include <cuda/memory_resource>
 #include <cuda/std/functional>
 #include <cuda/std/iterator>
 #include <cuda/std/tuple>
@@ -122,7 +123,7 @@ std::tuple<std::unique_ptr<cuda::device_buffer<std::byte>>, char, std::unique_pt
 concat_json(cudf::strings_column_view const& input,
             bool nullify_invalid_rows,
             cuda::stream_ref stream,
-            rmm::device_async_resource_ref mr)
+            cuda::mr::device_resource_ref mr)
 {
   if (input.is_empty()) {
     return {std::make_unique<cuda::device_buffer<std::byte>>(stream, mr),
@@ -132,7 +133,7 @@ concat_json(cudf::strings_column_view const& input,
                                            0)};
   }
 
-  auto const default_mr  = rmm::mr::get_current_device_resource_ref();
+  auto const default_mr  = cudf::get_current_device_resource_ref();
   auto const d_input_ptr = cudf::column_device_view::create(input.parent(), stream, default_mr);
 
   // Check if the input rows are null, empty (containing only whitespaces), and invalid JSON.
@@ -309,7 +310,7 @@ std::tuple<std::unique_ptr<cuda::device_buffer<std::byte>>, char, std::unique_pt
 concat_json(cudf::strings_column_view const& input,
             bool nullify_invalid_rows,
             cuda::stream_ref stream,
-            rmm::device_async_resource_ref mr)
+            cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return detail::concat_json(input, nullify_invalid_rows, stream, mr);

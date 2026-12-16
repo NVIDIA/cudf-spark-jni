@@ -49,7 +49,7 @@ class async_resource_scope {
   ~async_resource_scope() { cudf::set_current_device_resource(std::move(previous)); }
 
  private:
-  cuda::mr::any_resource<cuda::mr::device_accessible> previous;
+  cuda::mr::any_device_resource previous;
 };
 
 }  // namespace

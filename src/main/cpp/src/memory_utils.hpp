@@ -20,8 +20,8 @@
 #include <cudf/utilities/memory_resource.hpp>
 
 #include <rmm/device_buffer.hpp>
-#include <rmm/resource_ref.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/stream>
 
 #include <cstddef>
@@ -73,7 +73,7 @@ pack_plan plan_packs(std::span<std::span<uint8_t const> const> buffers, std::siz
 std::vector<std::unique_ptr<rmm::device_buffer>> copy_packed_async(
   std::span<std::span<uint8_t const> const> buffers,
   pack_plan const& plan,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 }  // namespace cudf_spark_jni

@@ -39,6 +39,7 @@
 #include <cub/device/device_memcpy.cuh>
 #include <cuda/cmath>
 #include <cuda/functional>
+#include <cuda/memory_resource>
 #include <cuda/std/bit>
 #include <cuda/stream>
 #include <thrust/execution_policy.h>
@@ -801,7 +802,7 @@ shuffle_split_metadata compute_metadata(cudf::table_view const& input,
 shuffle_split_output shuffle_split(cudf::table_view const& input,
                                    std::vector<size_type> const& splits,
                                    cuda::stream_ref stream,
-                                   rmm::device_async_resource_ref mr)
+                                   cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -865,7 +866,7 @@ shuffle_split_output shuffle_split(cudf::table_view const& input,
   size_t const offset_stack_size = offset_stack_partition_size * num_partitions * sizeof(size_type);
   rmm::device_buffer d_indices_and_source_info(indices_size + src_buf_info_size + offset_stack_size,
                                                stream,
-                                               rmm::mr::get_current_device_resource_ref());
+                                               cudf::get_current_device_resource_ref());
   auto* d_indices              = static_cast<size_type*>(d_indices_and_source_info.data());
   src_buf_info* d_src_buf_info = reinterpret_cast<src_buf_info*>(
     static_cast<uint8_t*>(d_indices_and_source_info.data()) + indices_size);

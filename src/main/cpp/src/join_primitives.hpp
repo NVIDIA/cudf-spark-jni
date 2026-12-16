@@ -25,6 +25,7 @@
 #include <cudf/utilities/span.hpp>
 
 #include <cuda/buffer>
+#include <cuda/memory_resource>
 #include <cuda/stream>
 
 #include <memory>
@@ -66,7 +67,7 @@ sort_merge_inner_join(cudf::table_view const& left_keys,
                       cudf::sorted is_right_sorted      = cudf::sorted::NO,
                       cudf::null_equality compare_nulls = cudf::null_equality::EQUAL,
                       cuda::stream_ref stream           = cudf::get_default_stream(),
-                      rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+                      cuda::mr::device_resource_ref mr  = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Perform an inner join using hash join algorithm
@@ -87,7 +88,7 @@ hash_inner_join(cudf::table_view const& left_keys,
                 cudf::table_view const& right_keys,
                 cudf::null_equality compare_nulls = cudf::null_equality::EQUAL,
                 cuda::stream_ref stream           = cudf::get_default_stream(),
-                rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+                cuda::mr::device_resource_ref mr  = cudf::get_current_device_resource_ref());
 
 // =============================================================================
 // AST FILTERING
@@ -117,8 +118,8 @@ filter_gather_maps_by_ast(
   cudf::table_view const& left_table,
   cudf::table_view const& right_table,
   cudf::ast::expression const& binary_predicate,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 // =============================================================================
 // MAKE OUTER JOINS
@@ -144,8 +145,8 @@ make_left_outer(cudf::device_span<cudf::size_type const> left_indices,
                 cudf::device_span<cudf::size_type const> right_indices,
                 cudf::size_type left_table_size,
                 cudf::size_type right_table_size,
-                cuda::stream_ref stream           = cudf::get_default_stream(),
-                rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+                cuda::stream_ref stream          = cudf::get_default_stream(),
+                cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Convert inner join gather maps to full outer join gather maps
@@ -168,8 +169,8 @@ make_full_outer(cudf::device_span<cudf::size_type const> left_indices,
                 cudf::device_span<cudf::size_type const> right_indices,
                 cudf::size_type left_table_size,
                 cudf::size_type right_table_size,
-                cuda::stream_ref stream           = cudf::get_default_stream(),
-                rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+                cuda::stream_ref stream          = cudf::get_default_stream(),
+                cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 // =============================================================================
 // MAKE SEMI/ANTI JOINS
@@ -192,8 +193,8 @@ make_full_outer(cudf::device_span<cudf::size_type const> left_indices,
 cuda::device_buffer<cudf::size_type> make_semi(
   cudf::device_span<cudf::size_type const> indices,
   cudf::size_type table_size,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Convert semi join result to anti join result
@@ -211,8 +212,8 @@ cuda::device_buffer<cudf::size_type> make_semi(
 cuda::device_buffer<cudf::size_type> make_anti(
   cudf::device_span<cudf::size_type const> indices,
   cudf::size_type table_size,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 // =============================================================================
 // PARTITIONED JOIN SUPPORT
@@ -235,7 +236,7 @@ cuda::device_buffer<cudf::size_type> make_anti(
 std::unique_ptr<cudf::column> get_matched_rows(
   cudf::device_span<cudf::size_type const> gather_map,
   cudf::size_type table_size,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 }  // namespace cudf_spark_jni

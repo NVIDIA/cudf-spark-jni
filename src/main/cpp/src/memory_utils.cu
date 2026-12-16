@@ -21,6 +21,7 @@
 #include <cudf/utilities/error.hpp>
 #include <cudf/utilities/span.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda_runtime_api.h>
 
 namespace cudf_spark_jni {
@@ -88,7 +89,7 @@ std::vector<std::unique_ptr<rmm::device_buffer>> copy_packed_async(
   std::span<std::span<uint8_t const> const> buffers,
   pack_plan const& plan,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   // Allocate every pack before queueing any copy, so a failed allocation leaves nothing in flight.
   std::vector<std::unique_ptr<rmm::device_buffer>> packs;

@@ -37,6 +37,7 @@
 #include <cuda/atomic>
 #include <cuda/buffer>
 #include <cuda/functional>
+#include <cuda/memory_resource>
 #include <cuda/std/execution>
 #include <cuda/stream>
 #include <thrust/binary_search.h>
@@ -319,7 +320,7 @@ void for_each_hex_row(hex_decode_fn const& decode,
 
 std::unique_ptr<cudf::column> bytes_to_hex(cudf::strings_column_view const& input,
                                            cuda::stream_ref stream,
-                                           rmm::device_async_resource_ref mr)
+                                           cuda::mr::device_resource_ref mr)
 {
   if (input.is_empty()) { return cudf::make_empty_column(cudf::type_id::STRING); }
 
@@ -353,7 +354,7 @@ std::unique_ptr<cudf::column> bytes_to_hex(cudf::strings_column_view const& inpu
 
 std::unique_ptr<cudf::column> hex_to_bytes(cudf::strings_column_view const& input,
                                            cuda::stream_ref stream,
-                                           rmm::device_async_resource_ref mr)
+                                           cuda::mr::device_resource_ref mr)
 {
   if (input.is_empty()) {
     return cudf::make_empty_lists_column(cudf::data_type{cudf::type_id::UINT8});
@@ -457,7 +458,7 @@ std::unique_ptr<cudf::column> hex_to_bytes(cudf::strings_column_view const& inpu
 
 std::unique_ptr<cudf::column> bytes_to_hex(cudf::strings_column_view const& input,
                                            cuda::stream_ref stream,
-                                           rmm::device_async_resource_ref mr)
+                                           cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return detail::bytes_to_hex(input, stream, mr);
@@ -465,7 +466,7 @@ std::unique_ptr<cudf::column> bytes_to_hex(cudf::strings_column_view const& inpu
 
 std::unique_ptr<cudf::column> hex_to_bytes(cudf::strings_column_view const& input,
                                            cuda::stream_ref stream,
-                                           rmm::device_async_resource_ref mr)
+                                           cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return detail::hex_to_bytes(input, stream, mr);

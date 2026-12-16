@@ -30,6 +30,7 @@
 
 #include <rmm/exec_policy.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/std/type_traits>
 #include <cuda/stream>
 #include <thrust/find.h>
@@ -102,7 +103,7 @@ template <typename T, template <typename> typename RoundFunctor>
 std::unique_ptr<cudf::column> round_with(cudf::column_view const& input,
                                          int32_t decimal_places,
                                          cuda::stream_ref stream,
-                                         rmm::device_async_resource_ref mr)
+                                         cuda::mr::device_resource_ref mr)
   requires(std::is_floating_point_v<T>)
 {
   using Functor = RoundFunctor<T>;
@@ -141,7 +142,7 @@ struct round_type_dispatcher {
                                            int32_t decimal_places,
                                            cudf::rounding_method method,
                                            cuda::stream_ref stream,
-                                           rmm::device_async_resource_ref mr)
+                                           cuda::mr::device_resource_ref mr)
     requires(std::is_floating_point_v<T>)
   {
     // clang-format off
@@ -164,7 +165,7 @@ std::unique_ptr<cudf::column> round(cudf::column_view const& input,
                                     int32_t decimal_places,
                                     cudf::rounding_method method,
                                     cuda::stream_ref stream,
-                                    rmm::device_async_resource_ref mr)
+                                    cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   JNI_EXPECTS(cudf::is_numeric(input.type()) || cudf::is_fixed_point(input.type()),
@@ -315,7 +316,7 @@ std::unique_ptr<cudf::column> round(cudf::column_view const& input,
                                     cudf::rounding_method method,
                                     bool is_ansi_mode,
                                     cuda::stream_ref stream,
-                                    rmm::device_async_resource_ref mr)
+                                    cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 

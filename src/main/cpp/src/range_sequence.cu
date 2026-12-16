@@ -21,10 +21,12 @@
 #include <cudf/column/column_factories.hpp>
 #include <cudf/detail/utilities/vector_factories.hpp>
 #include <cudf/utilities/error.hpp>
+#include <cudf/utilities/memory_resource.hpp>
 
 #include <rmm/exec_policy.hpp>
 
 #include <cuda/functional>
+#include <cuda/memory_resource>
 #include <thrust/binary_search.h>
 #include <thrust/execution_policy.h>
 #include <thrust/sequence.h>
@@ -40,7 +42,7 @@ namespace cudf_spark_jni {
 std::unique_ptr<cudf::column> generate_range_sequence(std::span<int64_t const> starts,
                                                       std::span<cudf::size_type const> sizes,
                                                       cuda::stream_ref stream,
-                                                      rmm::device_async_resource_ref mr)
+                                                      cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   auto constexpr max_rows = std::numeric_limits<cudf::size_type>::max();

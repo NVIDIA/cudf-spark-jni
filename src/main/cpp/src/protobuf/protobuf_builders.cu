@@ -21,9 +21,11 @@
 #include <cudf/lists/stream_compaction.hpp>
 #include <cudf/strings/detail/strings_column_factories.cuh>
 #include <cudf/unary.hpp>
+#include <cudf/utilities/memory_resource.hpp>
 
 #include <cuda/buffer>
 #include <cuda/iterator>
+#include <cuda/memory_resource>
 #include <cuda/stream>
 #include <thrust/iterator/counting_iterator.h>
 #include <thrust/iterator/transform_iterator.h>
@@ -56,7 +58,7 @@ enum_string_lookup_tables protobuf_schema::enum_lookup(int schema_idx,
 field_descriptor_bundle make_field_descriptors(std::vector<int> const& field_indices,
                                                protobuf_schema const& schema,
                                                cuda::stream_ref stream,
-                                               rmm::device_async_resource_ref mr,
+                                               cuda::mr::device_resource_ref mr,
                                                std::span<int const> output_indices,
                                                bool build_lookup)
 {
@@ -107,7 +109,7 @@ inline std::pair<cuda::device_buffer<cudf::bitmask_type>, cudf::size_type>
 make_null_mask_from_parent_locations(field_location const* parent_locs,
                                      int num_rows,
                                      cuda::stream_ref stream,
-                                     rmm::device_async_resource_ref mr)
+                                     cuda::mr::device_resource_ref mr)
 {
   JNI_EXPECTS(num_rows >= 0, std::string{__func__} + ": row count must be non-negative");
   auto [mask, null_count] = cudf::detail::valid_if(
@@ -155,7 +157,7 @@ inline std::unique_ptr<cudf::column> make_list_column_with_parent_nulls(
   std::unique_ptr<cudf::column> child_col,
   field_location const* parent_locs,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   auto [list_mask, list_null_count] =
     make_null_mask_from_parent_locations(parent_locs, num_rows, stream, mr);
@@ -164,7 +166,7 @@ inline std::unique_ptr<cudf::column> make_list_column_with_parent_nulls(
 }
 
 std::unique_ptr<cudf::column> drop_unknown_repeated_enum_values_impl(
-  std::unique_ptr<cudf::column> input, cuda::stream_ref stream, rmm::device_async_resource_ref mr)
+  std::unique_ptr<cudf::column> input, cuda::stream_ref stream, cuda::mr::device_resource_ref mr)
 {
   auto const input_view = cudf::lists_column_view{input->view()};
   JNI_EXPECTS(input_view.offset() == 0, "repeated enum filtering requires an unsliced list column");
@@ -191,7 +193,7 @@ std::unique_ptr<cudf::column> build_protobuf_field_values_column(
   LocationProvider const& loc_provider,
   ValidityFn validity_fn,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   return build_protobuf_field_values_column_shared(request, loc_provider, validity_fn, stream, mr);
 }
@@ -200,7 +202,7 @@ std::unique_ptr<cudf::column> build_protobuf_field_values_column(
 
 std::unique_ptr<cudf::column> drop_unknown_repeated_enum_values(std::unique_ptr<cudf::column> input,
                                                                 cuda::stream_ref stream,
-                                                                rmm::device_async_resource_ref mr)
+                                                                cuda::mr::device_resource_ref mr)
 {
   return drop_unknown_repeated_enum_values_impl(std::move(input), stream, mr);
 }
@@ -211,7 +213,7 @@ std::unique_ptr<cudf::column> make_list_column_with_input_nulls(
   std::unique_ptr<cudf::column> child_col,
   cudf::column_view const& binary_input,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   auto const input_null_count = binary_input.null_count();
   if (input_null_count > 0) {
@@ -230,7 +232,7 @@ std::unique_ptr<cudf::column> make_list_column_with_input_nulls(
 
 std::unique_ptr<cudf::column> make_empty_column_safe(cudf::data_type dtype,
                                                      cuda::stream_ref stream,
-                                                     rmm::device_async_resource_ref mr)
+                                                     cuda::mr::device_resource_ref mr)
 {
   switch (dtype.id()) {
     case cudf::type_id::LIST:  // bytes
@@ -244,7 +246,7 @@ std::unique_ptr<cudf::column> make_empty_column_safe(cudf::data_type dtype,
 
 std::unique_ptr<cudf::column> make_empty_list_column(std::unique_ptr<cudf::column> element_col,
                                                      cuda::stream_ref stream,
-                                                     rmm::device_async_resource_ref mr)
+                                                     cuda::mr::device_resource_ref mr)
 {
   return cudf::make_lists_column(0,
                                  make_zero_offsets_column(0, stream, mr),
@@ -305,7 +307,7 @@ std::unique_ptr<cudf::column> build_enum_string_values_column(
   enum_string_lookup_tables const& lookup,
   int num_rows,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   auto const scratch_mr = cudf::get_current_device_resource_ref();
   rmm::device_uvector<int32_t> lengths(num_rows, stream, scratch_mr);
@@ -330,7 +332,7 @@ std::unique_ptr<cudf::column> build_enum_string_column(rmm::device_uvector<int32
                                                        rmm::device_uvector<bool>& valid,
                                                        protobuf_field_decode_request request,
                                                        cuda::stream_ref stream,
-                                                       rmm::device_async_resource_ref mr)
+                                                       cuda::mr::device_resource_ref mr)
 {
   auto const lookup = request.context.schema.enum_lookup(request.schema_idx, stream);
   validate_enum_values(enum_values, valid, lookup.view().domain, stream);
@@ -344,7 +346,7 @@ std::unique_ptr<cudf::column> build_repeated_enum_string_column(
   recursive_decode_context context,
   repeated_field_work work,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   validate_nonempty_repeated_field_work(work, input.num_rows);
 
@@ -384,7 +386,7 @@ std::unique_ptr<cudf::column> build_repeated_string_column(
   repeated_field_work work,
   rmm::device_uvector<protobuf_error>& d_error,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   validate_nonempty_repeated_field_work(work, input.num_rows);
 
@@ -500,7 +502,7 @@ std::unique_ptr<cudf::column> build_merged_singular_struct_column(
   int depth,
   bool materialize_output,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   JNI_EXPECTS(work.total_count > 1, "duplicate merge requires multiple fragments");
   JNI_EXPECTS(work.offsets.size() == static_cast<size_t>(input.num_rows) + 1,
@@ -626,7 +628,7 @@ std::unique_ptr<cudf::column> build_nested_struct_column(
   int depth,
   bool materialize_output,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   auto const& schema_context = context.schema;
   auto const& schema         = schema_context.fields();
@@ -854,7 +856,7 @@ std::unique_ptr<cudf::column> build_repeated_child_list_column(protobuf_input_vi
                                                                repeated_field_work work,
                                                                bool materialize_output,
                                                                cuda::stream_ref stream,
-                                                               rmm::device_async_resource_ref mr)
+                                                               cuda::mr::device_resource_ref mr)
 {
   auto const& schema_context = context.schema;
   auto const& schema         = schema_context.fields();
@@ -953,7 +955,7 @@ std::unique_ptr<cudf::column> build_repeated_struct_column(
   repeated_field_work work,
   bool materialize_output,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   auto const decode_ctx = context.runtime;
   validate_nonempty_repeated_field_work(work, input.num_rows);

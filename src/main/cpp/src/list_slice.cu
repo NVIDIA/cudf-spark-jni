@@ -31,6 +31,7 @@
 #include <cuda/cmath>
 #include <cuda/functional>
 #include <cuda/hierarchy>
+#include <cuda/memory_resource>
 #include <cuda/stream>
 #include <thrust/logical.h>
 
@@ -179,7 +180,7 @@ std::unique_ptr<cudf::column> legal_list_slice(lists_column_view const& input,
                                                column_view const& starts,
                                                column_view const& sizes,
                                                cuda::stream_ref stream,
-                                               rmm::device_async_resource_ref mr)
+                                               cuda::mr::device_resource_ref mr)
 {
   auto const num_rows = input.size();
   // make output_offset
@@ -225,7 +226,7 @@ std::unique_ptr<cudf::column> list_slice(lists_column_view const& input,
                                          size_type const length,
                                          bool check_start_length,
                                          cuda::stream_ref stream,
-                                         rmm::device_async_resource_ref mr)
+                                         cuda::mr::device_resource_ref mr)
 {
   if (check_start_length) {
     JNI_EXPECTS(start != 0, "Invalid start value: start must not be 0");
@@ -249,7 +250,7 @@ std::unique_ptr<cudf::column> list_slice(lists_column_view const& input,
                                          column_view const& length,
                                          bool check_start_length,
                                          cuda::stream_ref stream,
-                                         rmm::device_async_resource_ref mr)
+                                         cuda::mr::device_resource_ref mr)
 {
   JNI_EXPECTS(length.type().id() == type_id::INT32,
               "Invalid length type: length must be INT32",
@@ -282,7 +283,7 @@ std::unique_ptr<cudf::column> list_slice(lists_column_view const& input,
                                          size_type const length,
                                          bool check_start_length,
                                          cuda::stream_ref stream,
-                                         rmm::device_async_resource_ref mr)
+                                         cuda::mr::device_resource_ref mr)
 {
   JNI_EXPECTS(start.type().id() == type_id::INT32,
               "Invalid start type: start must be INT32",
@@ -315,7 +316,7 @@ std::unique_ptr<cudf::column> list_slice(lists_column_view const& input,
                                          column_view const& length,
                                          bool check_start_length,
                                          cuda::stream_ref stream,
-                                         rmm::device_async_resource_ref mr)
+                                         cuda::mr::device_resource_ref mr)
 {
   JNI_EXPECTS(start.type().id() == type_id::INT32,
               "Invalid start type: start must be INT32",
@@ -358,7 +359,7 @@ std::unique_ptr<cudf::column> list_slice(lists_column_view const& input,
                                          size_type const length,
                                          bool check_start_length,
                                          cuda::stream_ref stream,
-                                         rmm::device_async_resource_ref mr)
+                                         cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return detail::list_slice(input, start, length, check_start_length, stream, mr);
@@ -369,7 +370,7 @@ std::unique_ptr<cudf::column> list_slice(lists_column_view const& input,
                                          column_view const& length,
                                          bool check_start_length,
                                          cuda::stream_ref stream,
-                                         rmm::device_async_resource_ref mr)
+                                         cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return detail::list_slice(input, start, length, check_start_length, stream, mr);
@@ -380,7 +381,7 @@ std::unique_ptr<cudf::column> list_slice(lists_column_view const& input,
                                          size_type const length,
                                          bool check_start_length,
                                          cuda::stream_ref stream,
-                                         rmm::device_async_resource_ref mr)
+                                         cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return detail::list_slice(input, start, length, check_start_length, stream, mr);
@@ -391,7 +392,7 @@ std::unique_ptr<cudf::column> list_slice(lists_column_view const& input,
                                          column_view const& length,
                                          bool check_start_length,
                                          cuda::stream_ref stream,
-                                         rmm::device_async_resource_ref mr)
+                                         cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return detail::list_slice(input, start, length, check_start_length, stream, mr);
