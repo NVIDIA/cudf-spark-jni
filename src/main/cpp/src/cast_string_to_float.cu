@@ -535,8 +535,9 @@ class string_to_float {
         _warp_lane < _blen && _c != _csv_tokens.bytes[token_offset + _warp_lane];
       if (__any_sync(0xffffffff, first_mismatch)) { return false; }
 
-      for (size_type offset = 32; offset < _len; offset += 32) {
-        size_type const idx = offset + _warp_lane;
+      // The final 32-byte advance can exceed INT32_MAX even when the token length fits.
+      for (int64_t offset = 32; offset < _len; offset += 32) {
+        int64_t const idx = offset + _warp_lane;
         bool const chunk_mismatch =
           idx < _len && _chars[_row_start + idx] != _csv_tokens.bytes[token_offset + idx];
         if (__any_sync(0xffffffff, chunk_mismatch)) { return false; }

@@ -2635,6 +2635,30 @@ TYPED_TEST(StringToFloatTests, ParseCsvFloatLongTokensAndWindowBoundaries)
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
 }
 
+// Requires about 4 GiB each of host and device memory. Run with --gtest_also_run_disabled_tests.
+TYPED_TEST(StringToFloatTests, DISABLED_ParseCsvFloatTokenNearInt32Max)
+{
+  // The first length for which advancing past the last 32-byte window overflows int32_t.
+  constexpr size_type length = std::numeric_limits<size_type>::max() - 30;
+  auto const stream          = cudf::get_default_stream();
+  cuda::device_buffer<char> chars(
+    stream, cudf::get_current_device_resource_ref(), length, cuda::no_init);
+  CUDF_CUDA_TRY(cudaMemsetAsync(chars.data(), 'x', length, stream.get()));
+  auto const input =
+    make_strings_column(1,
+                        test::fixed_width_column_wrapper<size_type>{0, length}.release(),
+                        std::move(chars),
+                        0,
+                        cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
+
+  cudf_spark_jni::csv_float_parse_options const opts{.positive_inf = std::string(length, 'x')};
+  auto const result = cudf_spark_jni::parse_csv_float_strings(
+    data_type{type_to_id<TypeParam>()}, strings_column_view{input->view()}, opts, stream);
+  test::fixed_width_column_wrapper<TypeParam> expected({std::numeric_limits<TypeParam>::infinity()},
+                                                       {true});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
+}
+
 TYPED_TEST(StringToFloatTests, ParseCsvFloatEmptyNullsAndSliced)
 {
   constexpr TypeParam inf = std::numeric_limits<TypeParam>::infinity();
