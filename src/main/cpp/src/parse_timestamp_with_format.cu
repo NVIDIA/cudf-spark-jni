@@ -544,8 +544,7 @@ __device__ bool walk_tokens(unsigned char const* p,
       }
       case TOK_AMPM: {
         int hour = 0;
-        ok       = read_ampm(input, hour) &&
-             store_field<CheckConflicts>(d, FLD_HOUR, hour, seen_fields);
+        ok = read_ampm(input, hour) && store_field<CheckConflicts>(d, FLD_HOUR, hour, seen_fields);
         break;
       }
       case TOK_LITERAL: ok = input.consume(t.a) || (t.a == 'T' && input.consume('t')); break;

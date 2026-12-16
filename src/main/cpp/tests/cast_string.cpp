@@ -829,7 +829,8 @@ TEST_F(ParseTimestampWithFormatTests, AmPmPolicyInputConsumption)
   auto const strings        = test::strings_column_wrapper{" PM ", "PM!", "PM1"};
   auto const input          = strings_column_view{strings};
   // CORRECTED requires the whole input to match.
-  auto const none = test::fixed_width_column_wrapper<timestamp_us>({0, 0, 0}, {false, false, false});
+  auto const none =
+    test::fixed_width_column_wrapper<timestamp_us>({0, 0, 0}, {false, false, false});
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(
     cudf_spark_jni::parse_timestamp_strings_with_format(input, "a", false, false)->view(), none);
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(
@@ -840,9 +841,9 @@ TEST_F(ParseTimestampWithFormatTests, AmPmPolicyInputConsumption)
     test::fixed_width_column_wrapper<timestamp_us>({noon_us, noon_us, int64_t{0}},
                                                    {true, true, false}));
   // EXCEPTION fails when LEGACY would have parsed a row that CORRECTED rejected.
-  EXPECT_THROW(static_cast<void>(cudf_spark_jni::parse_timestamp_strings_with_format(
-                 input, "a", false, true)),
-               cudf_spark_jni::cast_error);
+  EXPECT_THROW(
+    static_cast<void>(cudf_spark_jni::parse_timestamp_strings_with_format(input, "a", false, true)),
+    cudf_spark_jni::cast_error);
 }
 
 TEST_F(ParseTimestampWithFormatTests, AmPmAppliesBeforeTimezone)
