@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
+
 #include <cudf_test/base_fixture.hpp>
 #include <cudf_test/column_wrapper.hpp>
 #include <cudf_test/iterator_utilities.hpp>
@@ -25,6 +27,7 @@
 #include <cudf/copying.hpp>
 #include <cudf/strings/convert/convert_floats.hpp>
 #include <cudf/utilities/error.hpp>
+#include <cudf/utilities/memory_resource.hpp>
 #include <cudf/utilities/span.hpp>
 
 #include <rmm/cuda_stream.hpp>
@@ -33,6 +36,7 @@
 #include <rmm/mr/cuda_async_memory_resource.hpp>
 
 #include <cuda/buffer>
+#include <cuda/memory_resource>
 
 #include <cast_string.hpp>
 
@@ -77,7 +81,7 @@ constexpr timestamp_test_api timestamp_test_apis[] = {timestamp_test_api::correc
 std::unique_ptr<column> parse_timestamp_for_test(timestamp_test_api api,
                                                  strings_column_view input,
                                                  cuda::stream_ref stream,
-                                                 rmm::device_async_resource_ref mr)
+                                                 cuda::mr::device_resource_ref mr)
 {
   auto const format = "yyyy-MM-dd HH:mm:ss";
   if (api == timestamp_test_api::checked) {
@@ -1458,7 +1462,7 @@ TYPED_TEST(StringToIntegerTests, Ansi)
   try {
     cudf_spark_jni::string_to_integer(
       data_type{type_to_id<TypeParam>()}, scv, true, true, cudf::get_default_stream());
-    CUDF_EXPECTS(false, "expected exception!");
+    JNI_EXPECTS(false, "expected exception!");
   } catch (cudf_spark_jni::cast_error& e) {
     auto const row = [&]() {
       if constexpr (is_signed_type) {
@@ -2223,7 +2227,7 @@ TYPED_TEST(StringToFloatTests, ANSIInvalids)
                                                           strings_column_view{col},
                                                           true,
                                                           cudf::get_default_stream());
-      CUDF_EXPECTS(false, "expected exception!");
+      JNI_EXPECTS(false, "expected exception!");
     } catch (cudf_spark_jni::cast_error& e) {
       EXPECT_EQ(e.get_row_number(), 0);
     }

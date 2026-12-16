@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "exception_with_row_index_utilities.hpp"
 #include "multiply.hpp"
 #include "utilities.hpp"
@@ -27,6 +28,7 @@
 #include <rmm/device_uvector.hpp>
 #include <rmm/exec_policy.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/std/concepts>
 #include <cuda/std/limits>
 #include <cuda/std/type_traits>
@@ -45,11 +47,11 @@ void check_multiply_inputs(cudf::data_type left_type,
                            bool is_ansi_mode,
                            bool is_try_mode)
 {
-  CUDF_EXPECTS(left_type == right_type, "Input columns must have the same data type");
-  CUDF_EXPECTS(is_basic_spark_numeric(left_type), "Unsupported data type for multiplication.");
-  CUDF_EXPECTS(left_size == right_size, "Input columns must have the same size");
-  CUDF_EXPECTS(!(is_ansi_mode && is_try_mode),
-               "Cannot enable both ANSI mode and TRY mode at the same time");
+  JNI_EXPECTS(left_type == right_type, "Input columns must have the same data type");
+  JNI_EXPECTS(is_basic_spark_numeric(left_type), "Unsupported data type for multiplication.");
+  JNI_EXPECTS(left_size == right_size, "Input columns must have the same size");
+  JNI_EXPECTS(!(is_ansi_mode && is_try_mode),
+              "Cannot enable both ANSI mode and TRY mode at the same time");
 }
 
 /**
@@ -184,7 +186,7 @@ std::unique_ptr<cudf::column> multiply_impl(cudf::data_type type,
                                             bool check_overflow,
                                             bool both_inputs_valid,
                                             cuda::stream_ref stream,
-                                            rmm::device_async_resource_ref mr)
+                                            cuda::mr::device_resource_ref mr)
 {
   auto result =
     cudf::make_numeric_column(type, num_rows, cudf::mask_state::UNALLOCATED, stream, mr);
@@ -220,7 +222,7 @@ std::unique_ptr<cudf::column> multiply_impl(cudf::data_type type,
   // collect null mask and set
   auto [null_mask, null_count] =
     cudf::bools_to_mask(cudf::device_span<bool const>(validity), stream, mr);
-  if (null_count > 0) { result->set_null_mask(std::move(*null_mask.release()), null_count); }
+  if (null_count > 0) { result->set_null_mask(std::move(*null_mask), null_count); }
 
   return result;
 }
@@ -243,7 +245,7 @@ struct dispatch_multiply {
                                            cudf::size_type num_rows,
                                            bool check_overflow,
                                            cuda::stream_ref stream,
-                                           rmm::device_async_resource_ref mr) const
+                                           cuda::mr::device_resource_ref mr) const
   {
     if (left_cv != nullptr && right_cv != nullptr) {
       auto const left_cdv =
@@ -277,7 +279,8 @@ struct dispatch_multiply {
       auto const right_accessor = cudf::detail::make_pair_iterator<T>(*right_scalar);
       auto const left_cdv =
         cudf::column_device_view::create(*left_cv, stream, cudf::get_current_device_resource_ref());
-      bool const both_valid = !left_cv->has_nulls() && right_scalar->is_valid();
+      bool const both_valid =
+        !check_overflow && !left_cv->has_nulls() && right_scalar->is_valid(stream);
       if (left_cv->has_nulls()) {
         auto const left_accessor = left_cdv->pair_begin<T, true>();
         return multiply_impl<T, decltype(left_accessor), decltype(right_accessor)>(
@@ -291,7 +294,8 @@ struct dispatch_multiply {
       auto const left_accessor = cudf::detail::make_pair_iterator<T>(*left_scalar);
       auto const right_cdv     = cudf::column_device_view::create(
         *right_cv, stream, cudf::get_current_device_resource_ref());
-      bool const both_valid = left_scalar->is_valid() && !right_cv->has_nulls();
+      bool const both_valid =
+        !check_overflow && !right_cv->has_nulls() && left_scalar->is_valid(stream);
       if (right_cv->has_nulls()) {
         auto const right_accessor = right_cdv->pair_begin<T, true>();
         return multiply_impl<T, decltype(left_accessor), decltype(right_accessor)>(
@@ -302,7 +306,7 @@ struct dispatch_multiply {
           type, num_rows, left_accessor, right_accessor, check_overflow, both_valid, stream, mr);
       }
     } else {
-      CUDF_FAIL("Unsupported combination of inputs for multiplication.");
+      JNI_FAIL("Unsupported combination of inputs for multiplication.");
     }
   }
 
@@ -312,9 +316,9 @@ struct dispatch_multiply {
                                            cudf::size_type num_rows,
                                            bool check_overflow,
                                            cuda::stream_ref stream,
-                                           rmm::device_async_resource_ref mr) const
+                                           cuda::mr::device_resource_ref mr) const
   {
-    CUDF_FAIL("Unsupported type when multiply.");
+    JNI_FAIL("Unsupported type when multiply.");
   }
 };
 
@@ -325,7 +329,7 @@ std::unique_ptr<cudf::column> multiply(cudf::column_view const& left_cv,
                                        bool is_ansi_mode,
                                        bool is_try_mode,
                                        cuda::stream_ref stream,
-                                       rmm::device_async_resource_ref mr)
+                                       cuda::mr::device_resource_ref mr)
 {
   check_multiply_inputs(
     left_cv.type(), right_cv.type(), left_cv.size(), right_cv.size(), is_ansi_mode, is_try_mode);
@@ -349,7 +353,7 @@ std::unique_ptr<cudf::column> multiply(cudf::column_view const& left_cv,
                                        bool is_ansi_mode,
                                        bool is_try_mode,
                                        cuda::stream_ref stream,
-                                       rmm::device_async_resource_ref mr)
+                                       cuda::mr::device_resource_ref mr)
 {
   check_multiply_inputs(
     left_cv.type(), right_scalar.type(), left_cv.size(), left_cv.size(), is_ansi_mode, is_try_mode);
@@ -373,7 +377,7 @@ std::unique_ptr<cudf::column> multiply(cudf::scalar const& left_scalar,
                                        bool is_ansi_mode,
                                        bool is_try_mode,
                                        cuda::stream_ref stream,
-                                       rmm::device_async_resource_ref mr)
+                                       cuda::mr::device_resource_ref mr)
 {
   check_multiply_inputs(left_scalar.type(),
                         right_cv.type(),

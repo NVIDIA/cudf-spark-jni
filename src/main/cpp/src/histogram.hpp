@@ -17,10 +17,10 @@
 #include <cudf/column/column.hpp>
 #include <cudf/column/column_view.hpp>
 #include <cudf/utilities/default_stream.hpp>
+#include <cudf/utilities/memory_resource.hpp>
 
 //
-#include <rmm/resource_ref.hpp>
-
+#include <cuda/memory_resource>
 #include <cuda/stream>
 
 #include <cstdint>
@@ -80,8 +80,8 @@ std::unique_ptr<cudf::column> create_histogram_if_valid(
   cudf::column_view const& values,
   cudf::column_view const& frequencies,
   bool output_as_lists,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = rmm::mr::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Compute percentiles from the given histograms and percentage values.
@@ -104,7 +104,7 @@ std::unique_ptr<cudf::column> percentile_from_histogram(
   bool output_as_lists,
   percentile_interpolation interpolation = percentile_interpolation::WEIGHTED_ENDPOINTS,
   cuda::stream_ref stream                = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr      = rmm::mr::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr       = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Compute percentiles from the given histograms using the specified value ordering.
@@ -128,7 +128,7 @@ std::unique_ptr<cudf::column> percentile_from_histogram(
   bool output_as_lists,
   percentile_interpolation interpolation,
   value_order order,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = rmm::mr::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 }  // namespace cudf_spark_jni

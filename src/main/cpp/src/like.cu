@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, NVIDIA CORPORATION.
+ * Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "exception_with_row_index.hpp"
 #include "like.hpp"
 #include "nvtx_ranges.hpp"
@@ -22,9 +23,11 @@
 #include <cudf/strings/contains.hpp>
 #include <cudf/strings/string_view.cuh>
 #include <cudf/utilities/error.hpp>
+#include <cudf/utilities/memory_resource.hpp>
 
 #include <rmm/exec_policy.hpp>
 
+#include <cuda/memory_resource>
 #include <thrust/find.h>
 #include <thrust/iterator/counting_iterator.h>
 
@@ -65,11 +68,11 @@ void validate_patterns(cudf::strings_column_view const& input,
 {
   if (input.is_empty()) { return; }
 
-  CUDF_EXPECTS(input.size() == patterns.size(), "Number of patterns must match the input size");
-  CUDF_EXPECTS(!patterns.has_nulls(), "Parameter patterns must not contain nulls");
-  CUDF_EXPECTS(escape_character.is_valid(stream), "Escape character must be valid");
+  JNI_EXPECTS(input.size() == patterns.size(), "Number of patterns must match the input size");
+  JNI_EXPECTS(!patterns.has_nulls(), "Parameter patterns must not contain nulls");
+  JNI_EXPECTS(escape_character.is_valid(stream), "Escape character must be valid");
   auto const escape = escape_character.value(stream);
-  CUDF_EXPECTS(escape.size_bytes() == 1, "Escape character must contain exactly one ASCII byte");
+  JNI_EXPECTS(escape.size_bytes() == 1, "Escape character must contain exactly one ASCII byte");
 
   auto const d_input = cudf::column_device_view::create(
     input.parent(), stream, cudf::get_current_device_resource_ref());
@@ -92,7 +95,7 @@ std::unique_ptr<cudf::column> like(cudf::strings_column_view const& input,
                                    cudf::strings_column_view const& patterns,
                                    cudf::string_scalar const& escape_character,
                                    cuda::stream_ref stream,
-                                   rmm::device_async_resource_ref mr)
+                                   cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   detail::validate_patterns(input, patterns, escape_character, stream);

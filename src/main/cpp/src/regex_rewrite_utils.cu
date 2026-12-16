@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2024-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "nvtx_ranges.hpp"
 
 #include <cudf/column/column_device_view.cuh>
@@ -28,6 +29,7 @@
 
 #include <rmm/exec_policy.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/stream>
 #include <thrust/iterator/counting_iterator.h>
 #include <thrust/transform.h>
@@ -70,12 +72,12 @@ std::unique_ptr<cudf::column> find_literal_range_pattern(cudf::strings_column_vi
                                                          int const start,
                                                          int const end,
                                                          cuda::stream_ref stream,
-                                                         rmm::device_async_resource_ref mr)
+                                                         cuda::mr::device_resource_ref mr)
 {
   auto const strings_count = strings.size();
   if (strings_count == 0) { return cudf::make_empty_column(cudf::type_id::BOOL8); }
 
-  CUDF_EXPECTS(prefix.is_valid(stream), "Parameter prefix must be valid.");
+  JNI_EXPECTS(prefix.is_valid(stream), "Parameter prefix must be valid.");
 
   auto const d_prefix       = cudf::string_view(prefix.data(), prefix.size());
   auto const strings_column = cudf::column_device_view::create(
@@ -127,7 +129,7 @@ std::unique_ptr<cudf::column> literal_range_pattern(cudf::strings_column_view co
                                                     int const start,
                                                     int const end,
                                                     cuda::stream_ref stream,
-                                                    rmm::device_async_resource_ref mr)
+                                                    cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return find_literal_range_pattern(input, prefix, range_len, start, end, stream, mr);

@@ -1,7 +1,10 @@
 # Sonar check
 
-Sonar runs for approved PR commits. Each new commit needs approval; title or
-target-branch changes require rerunning the approved workflow.
+Sonar runs for approved PR commits on a verified PR test merge commit
+(`parents == [base, head]`, where `base` is an ancestor of the target branch) while
+reporting status and SCM revision against the PR head commit. Each new commit needs
+approval; target-branch updates during CI do not fail an active run, whereas
+retargeting requires rerunning the approved workflow.
 
 ```mermaid
 flowchart LR

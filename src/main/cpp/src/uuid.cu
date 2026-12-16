@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "nvtx_ranges.hpp"
 #include "uuid.hpp"
 
@@ -28,6 +29,7 @@
 #include <cuda/cmath>
 #include <cuda/devices>
 #include <cuda/hierarchy>
+#include <cuda/memory_resource>
 #include <cuda/stream>
 #include <cuda_runtime_api.h>
 #include <thrust/iterator/counting_iterator.h>
@@ -93,8 +95,10 @@ __device__ void convert_uuid_to_chars(uint64_t most_sig_bits,
 }
 
 template <int block_size>
-__launch_bounds__(block_size) CUDF_KERNEL void generate_uuids_kernel(
-  cudf::size_type const row_count, char* uuid_chars, curandState* state, int const num_states)
+__launch_bounds__(block_size) JNI_KERNEL void generate_uuids_kernel(cudf::size_type const row_count,
+                                                                    char* uuid_chars,
+                                                                    curandState* state,
+                                                                    int const num_states)
 {
   auto const start_idx = cuda::gpu_thread.index_as<cudf::thread_index_type>(cuda::grid).x;
   auto const stride    = cuda::gpu_thread.dims_as<cudf::thread_index_type>(cuda::grid).x;
@@ -130,14 +134,14 @@ __launch_bounds__(block_size) CUDF_KERNEL void generate_uuids_kernel(
 std::unique_ptr<cudf::column> generate_uuids(cudf::size_type row_count,
                                              long seed,
                                              cuda::stream_ref stream,
-                                             rmm::device_async_resource_ref mr)
+                                             cuda::mr::device_resource_ref mr)
 
 {
   // Check if row_count is positive and does not exceed the maximum limit for a column.
-  CUDF_EXPECTS(row_count > 0, "Row count must be positive.");
-  CUDF_EXPECTS(row_count <= std::numeric_limits<cudf::size_type>::max() / CHAR_COUNT_PER_UUID,
-               "Row count exceeds the maximum limit for UUID generation.",
-               std::overflow_error);
+  JNI_EXPECTS(row_count > 0, "Row count must be positive.");
+  JNI_EXPECTS(row_count <= std::numeric_limits<cudf::size_type>::max() / CHAR_COUNT_PER_UUID,
+              "Row count exceeds the maximum limit for UUID generation.",
+              std::overflow_error);
 
   constexpr int block_size = 128;
   int current_device       = 0;
@@ -176,7 +180,7 @@ std::unique_ptr<cudf::column> generate_uuids(cudf::size_type row_count,
   cuda::device_buffer<char> chars(stream, mr, num_chars, cuda::no_init);
   auto const num_blocks =
     cuda::ceil_div(static_cast<cudf::thread_index_type>(num_states), block_size);
-  CUDF_EXPECTS(num_blocks > 0, "num_blocks must be > 0");
+  JNI_EXPECTS(num_blocks > 0, "num_blocks must be > 0");
   generate_uuids_kernel<block_size><<<num_blocks, block_size, 0, stream.get()>>>(
     row_count, chars.data(), states.data(), num_states);
 
@@ -195,7 +199,7 @@ std::unique_ptr<cudf::column> generate_uuids(cudf::size_type row_count,
 std::unique_ptr<cudf::column> random_uuids(int row_count,
                                            long seed,
                                            cuda::stream_ref stream,
-                                           rmm::device_async_resource_ref mr)
+                                           cuda::mr::device_resource_ref mr)
 
 {
   SRJ_FUNC_RANGE();

@@ -16,6 +16,7 @@
 
 #include "cast_string.hpp"
 #include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 
 #include <cudf/column/column.hpp>
 #include <cudf/column/column_factories.hpp>
@@ -25,12 +26,13 @@
 #include <cudf/strings/detail/convert/string_to_float.cuh>
 #include <cudf/utilities/bit.hpp>
 #include <cudf/utilities/error.hpp>
+#include <cudf/utilities/memory_resource.hpp>
 
 #include <rmm/device_uvector.hpp>
-#include <rmm/resource_ref.hpp>
 
 #include <cub/warp/warp_reduce.cuh>
 #include <cuda/cmath>
+#include <cuda/memory_resource>
 #include <cuda/std/bit>
 #include <cuda/std/cassert>
 #include <cuda/std/cmath>
@@ -1139,14 +1141,14 @@ class string_to_float {
 };
 
 template <typename T, size_type block_size>
-CUDF_KERNEL void string_to_float_kernel(T* out,
-                                        bitmask_type* validity,
-                                        int32_t* ansi_except,
-                                        size_type* valid_count,
-                                        char const* const chars,
-                                        size_type const* offsets,
-                                        bitmask_type const* incoming_null_mask,
-                                        size_type const num_rows)
+JNI_KERNEL void string_to_float_kernel(T* out,
+                                       bitmask_type* validity,
+                                       int32_t* ansi_except,
+                                       size_type* valid_count,
+                                       char const* const chars,
+                                       size_type const* offsets,
+                                       bitmask_type const* incoming_null_mask,
+                                       size_type const num_rows)
 {
   static_assert(block_size % 32 == 0, "block_size must be a multiple of warp size");
 
@@ -1187,14 +1189,14 @@ CUDF_KERNEL void string_to_float_kernel(T* out,
 }
 
 template <typename T, size_type block_size>
-CUDF_KERNEL void csv_string_to_float_kernel(T* out,
-                                            bitmask_type* validity,
-                                            size_type* valid_count,
-                                            char const* const chars,
-                                            size_type const* offsets,
-                                            bitmask_type const* incoming_null_mask,
-                                            size_type const num_rows,
-                                            csv_special_tokens_param const csv_tokens)
+JNI_KERNEL void csv_string_to_float_kernel(T* out,
+                                           bitmask_type* validity,
+                                           size_type* valid_count,
+                                           char const* const chars,
+                                           size_type const* offsets,
+                                           bitmask_type const* incoming_null_mask,
+                                           size_type const num_rows,
+                                           csv_special_tokens_param const csv_tokens)
 {
   static_assert(block_size % 32 == 0, "block_size must be a multiple of warp size");
 
@@ -1279,10 +1281,10 @@ std::unique_ptr<column> string_to_float(data_type dtype,
                                         strings_column_view const& string_col,
                                         bool ansi_mode,
                                         cuda::stream_ref stream,
-                                        rmm::device_async_resource_ref mr)
+                                        cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(dtype == data_type{type_id::FLOAT32} || dtype == data_type{type_id::FLOAT64},
-               "invalid float data type");
+  JNI_EXPECTS(dtype == data_type{type_id::FLOAT32} || dtype == data_type{type_id::FLOAT64},
+              "invalid float data type");
   if (string_col.size() == 0) { return cudf::make_empty_column(dtype); }
 
   if (string_col.offset() != 0) {
@@ -1362,10 +1364,10 @@ std::unique_ptr<column> parse_csv_float_strings(data_type dtype,
                                                 strings_column_view const& string_col,
                                                 csv_float_parse_options const& options,
                                                 cuda::stream_ref stream,
-                                                rmm::device_async_resource_ref mr)
+                                                cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(dtype == data_type{type_id::FLOAT32} || dtype == data_type{type_id::FLOAT64},
-               "invalid float data type");
+  JNI_EXPECTS(dtype == data_type{type_id::FLOAT32} || dtype == data_type{type_id::FLOAT64},
+              "invalid float data type");
   if (string_col.size() == 0) { return cudf::make_empty_column(dtype); }
 
   if (string_col.offset() != 0) {
@@ -1379,10 +1381,10 @@ std::unique_ptr<column> parse_csv_float_strings(data_type dtype,
   size_t const neg_inf_len = options.negative_inf.size();
   size_t const pos_inf_len = options.positive_inf.size();
   auto const max_size      = static_cast<size_t>(std::numeric_limits<size_type>::max());
-  CUDF_EXPECTS(nan_len <= max_size && neg_inf_len <= max_size && pos_inf_len <= max_size &&
-                 nan_len <= max_size - neg_inf_len &&
-                 nan_len + neg_inf_len <= max_size - pos_inf_len,
-               "CSV special float tokens exceed maximum supported size");
+  JNI_EXPECTS(nan_len <= max_size && neg_inf_len <= max_size && pos_inf_len <= max_size &&
+                nan_len <= max_size - neg_inf_len &&
+                nan_len + neg_inf_len <= max_size - pos_inf_len,
+              "CSV special float tokens exceed maximum supported size");
   size_t const total_len = nan_len + neg_inf_len + pos_inf_len;
 
   detail::csv_special_tokens_param csv_tokens{};

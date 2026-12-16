@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -21,6 +21,7 @@
 #include <cudf/utilities/default_stream.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/stream>
 
 namespace cudf_spark_jni {
@@ -71,9 +72,9 @@ std::unique_ptr<cudf::column> list_slice(
   cudf::lists_column_view const& input,
   cudf::size_type const start,
   cudf::size_type const length,
-  bool check_start_length           = true,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  bool check_start_length          = true,
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Slices each row of a lists column according to the requested `start` and `length`.
@@ -124,9 +125,9 @@ std::unique_ptr<cudf::column> list_slice(
   cudf::lists_column_view const& input,
   cudf::size_type const start,
   cudf::column_view const& length,
-  bool check_start_length           = true,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  bool check_start_length          = true,
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Slices each row of a lists column according to the requested `start` and `length`.
@@ -177,9 +178,9 @@ std::unique_ptr<cudf::column> list_slice(
   cudf::lists_column_view const& input,
   cudf::column_view const& start,
   cudf::size_type const length,
-  bool check_start_length           = true,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  bool check_start_length          = true,
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Slices each row of a lists column according to the requested `start` and `length`.
@@ -240,8 +241,8 @@ std::unique_ptr<cudf::column> list_slice(
   cudf::lists_column_view const& input,
   cudf::column_view const& start,
   cudf::column_view const& length,
-  bool check_start_length           = true,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  bool check_start_length          = true,
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 }  // namespace cudf_spark_jni

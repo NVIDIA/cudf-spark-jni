@@ -30,8 +30,8 @@
 
 #include <rmm/device_uvector.hpp>
 #include <rmm/exec_policy.hpp>
-#include <rmm/resource_ref.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/std/bit>
 #include <cuda/std/limits>
 #include <cuda/stream>
@@ -184,7 +184,7 @@ template <typename Parser>
 [[nodiscard]] std::unique_ptr<cudf::column> parse_dates(cudf::strings_column_view const& input,
                                                         Parser parser,
                                                         cuda::stream_ref stream,
-                                                        rmm::device_async_resource_ref mr)
+                                                        cuda::mr::device_resource_ref mr)
 {
   auto const dtype = cudf::data_type{cudf::type_id::TIMESTAMP_DAYS};
   auto const size  = input.size();

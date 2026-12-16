@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
+
 #include <cudf_test/base_fixture.hpp>
 #include <cudf_test/column_wrapper.hpp>
 
@@ -29,6 +31,7 @@
 
 #include <rmm/device_uvector.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/stream>
 
 #include <hyper_log_log_plus_plus.hpp>
@@ -49,7 +52,7 @@ namespace {
  * @param num_scalars Number of struct scalars
  * @param num_longs_in_scalar Number of long columns in each struct scalar
  */
-CUDF_KERNEL void concat_struct_scalars_to_struct_column_kernel(
+JNI_KERNEL void concat_struct_scalars_to_struct_column_kernel(
   cudf::device_span<int64_t const*> scalar_col_ptrs,
   int num_scalars,
   int num_longs_in_scalar,
@@ -88,7 +91,7 @@ std::unique_ptr<cudf::column> make_struct_column_from_scalars(
   std::vector<std::unique_ptr<cudf::scalar>>& scalars,
   int num_longs_in_scalar,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   // asserts
   for (auto const& s : scalars) {
@@ -142,7 +145,7 @@ std::unique_ptr<cudf::column> make_struct_column_from_scalars(
 std::unique_ptr<cudf::column> make_struct_column_from_scalar(std::unique_ptr<cudf::scalar>& scalar,
                                                              int num_longs_in_scalar,
                                                              cuda::stream_ref stream,
-                                                             rmm::device_async_resource_ref mr)
+                                                             cuda::mr::device_resource_ref mr)
 {
   std::vector<std::unique_ptr<cudf::scalar>> scalars;
   scalars.push_back(std::move(scalar));

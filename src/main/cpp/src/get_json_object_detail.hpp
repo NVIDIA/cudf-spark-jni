@@ -20,8 +20,7 @@
 
 #include <cudf/strings/strings_column_view.hpp>
 
-#include <rmm/resource_ref.hpp>
-
+#include <cuda/memory_resource>
 #include <cuda/stream>
 
 #include <cstdint>
@@ -48,7 +47,7 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
   int32_t parallel_override,
   bool use_last_non_null,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr,
+  cuda::mr::device_resource_ref mr,
   std::vector<char>* merged_routed_out = nullptr,
   int* merged_rows_per_warp            = nullptr,
   gjo_scan_mode* scan_mode             = nullptr);

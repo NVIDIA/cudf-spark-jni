@@ -15,6 +15,7 @@
  */
 
 #include "common/generate_input.hpp"
+#include "definitions.hpp"
 #include "json_utils.hpp"
 
 #include <cudf_test/column_wrapper.hpp>
@@ -157,14 +158,14 @@ std::unique_ptr<cudf::column> generate_input(std::size_t size_bytes,
     }
   } else {
     auto const num_digits = options.key_name_len - 1;
-    CUDF_EXPECTS(num_digits > 0, "key_name_len must be at least 2 to hold 'k' plus one digit");
+    JNI_EXPECTS(num_digits > 0, "key_name_len must be at least 2 to hold 'k' plus one digit");
     // The largest index (num_keys - 1) must fit in `num_digits` decimal digits without truncation.
     auto max_representable = std::size_t{1};
     for (int d = 0; d < num_digits && max_representable < num_keys; ++d) {
       max_representable *= 10;
     }
-    CUDF_EXPECTS(num_keys <= max_representable,
-                 "key_name_len has too few digits to keep all key names unique");
+    JNI_EXPECTS(num_keys <= max_representable,
+                "key_name_len has too few digits to keep all key names unique");
     std::string name_str(static_cast<std::size_t>(options.key_name_len), '\0');
     for (std::size_t i = 0; i < num_keys; ++i) {
       std::snprintf(name_str.data(), name_str.size() + 1, "k%0*zu", num_digits, i);
@@ -873,7 +874,7 @@ void BM_from_json_to_raw_map_row_shape(nvbench::state& state)
     if (shape == "few_wide") { return {.value_width = 2'000, .row_count = 2'000}; }
     if (shape == "balanced") { return {.value_width = 100, .row_count = 40'000}; }
     if (shape == "many_narrow") { return {.value_width = 1, .row_count = 4'000'000}; }
-    CUDF_FAIL("Unknown shape: " + shape);
+    JNI_FAIL("Unknown shape: " + shape);
   }();
 
   auto const json_strings =
@@ -1035,7 +1036,7 @@ void BM_from_json_to_raw_map_number_types(nvbench::state& state)
     if (mix == "float_norm") { return {4, 3}; }
     if (mix == "nonnumeric") { return {7, 2}; }
     if (mix == "full") { return {0, 10}; }
-    CUDF_FAIL("Unknown value_mix: " + mix);
+    JNI_FAIL("Unknown value_mix: " + mix);
   }();
   auto const leading_zero_pct = static_cast<int>(state.get_int64("leading_zero_pct"));
   auto const num_rows         = static_cast<std::size_t>(state.get_int64("num_rows"));

@@ -13,6 +13,8 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "definitions.hpp"
+
 #include <cudf_test/base_fixture.hpp>
 #include <cudf_test/column_wrapper.hpp>
 
@@ -27,7 +29,7 @@ using int_col  = cudf::test::fixed_width_column_wrapper<int32_t>;
 struct MapUtilsTests : public cudf::test::BaseFixture {};
 
 // ---------------------------------------------------------------------------
-// Input-validation branches: covers the three CUDF_EXPECTS at map_utils.cpp:
+// Input-validation branches: covers the three JNI_EXPECTS at map_utils.cpp:
 // non-LIST input, LIST child not STRUCT, STRUCT not 2 children.
 // ---------------------------------------------------------------------------
 
@@ -123,7 +125,7 @@ TEST_F(MapUtilsTests, StringKeyNonNullIsValidMap)
 }
 
 // Pins the validation order: a zero-row LIST<INT32> input must throw on the
-// "list child must be a STRUCT column" CUDF_EXPECTS — not silently take the
+// "list child must be a STRUCT column" JNI_EXPECTS — not silently take the
 // empty-input fast-path.  Without this test, swapping the order of the
 // validation block and the `input.size() == 0` early return would let
 // invalid-shape empty inputs through.
