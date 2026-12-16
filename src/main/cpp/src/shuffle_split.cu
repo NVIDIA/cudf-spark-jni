@@ -15,6 +15,7 @@
  */
 
 #include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 #include "nvtx_ranges.hpp"
 #include "shuffle_split.hpp"
 #include "shuffle_split_detail.hpp"
@@ -38,6 +39,7 @@
 #include <cub/device/device_memcpy.cuh>
 #include <cuda/cmath>
 #include <cuda/functional>
+#include <cuda/memory_resource>
 #include <cuda/std/bit>
 #include <cuda/stream>
 #include <thrust/execution_policy.h>
@@ -321,7 +323,7 @@ struct buf_info_functor {
   template <typename T, typename... Args>
   std::enable_if_t<std::is_same_v<T, cudf::dictionary32>, void> operator()(Args&&...)
   {
-    CUDF_FAIL("Unsupported type");
+    JNI_FAIL("Unsupported type");
   }
 
  private:
@@ -383,11 +385,11 @@ void buf_info_functor::operator()<cudf::string_view>(column_view const& col,
   offset_stack_pos += has_offsets_child ? offset_depth + 1 : offset_depth;
 
   if (has_offsets_child) {
-    CUDF_EXPECTS(col.num_children() == 1, "Encountered malformed string column");
+    JNI_EXPECTS(col.num_children() == 1, "Encountered malformed string column");
     strings_column_view scv(col);
 
     // info for the offsets buffer
-    CUDF_EXPECTS(not scv.offsets().nullable(), "Encountered nullable string offsets column");
+    JNI_EXPECTS(not scv.offsets().nullable(), "Encountered nullable string offsets column");
     *offset_cur = src_buf_info(
       type_id::INT32,
       offset_stack_pos,
@@ -436,7 +438,7 @@ void buf_info_functor::operator()<cudf::list_view>(column_view const& col,
   data_cur++;
   offset_stack_pos += offset_depth;
 
-  CUDF_EXPECTS(col.num_children() == 2, "Encountered malformed list column");
+  JNI_EXPECTS(col.num_children() == 2, "Encountered malformed list column");
 
   // info for the offsets buffer
   *offset_cur = src_buf_info(
@@ -800,12 +802,12 @@ shuffle_split_metadata compute_metadata(cudf::table_view const& input,
 shuffle_split_output shuffle_split(cudf::table_view const& input,
                                    std::vector<size_type> const& splits,
                                    cuda::stream_ref stream,
-                                   rmm::device_async_resource_ref mr)
+                                   cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
   // empty inputs
-  CUDF_EXPECTS(input.num_columns() != 0, "Encountered input with no columns.");
+  JNI_EXPECTS(input.num_columns() != 0, "Encountered input with no columns.");
   if (input.num_rows() == 0) {
     rmm::device_uvector<size_t> empty_offsets(1, stream, mr);
     thrust::fill(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
@@ -817,16 +819,16 @@ shuffle_split_output shuffle_split(cudf::table_view const& input,
             shuffle_split_metadata{compute_metadata(input, 0)}};
   }
   if (splits.size() > 0) {
-    CUDF_EXPECTS(splits.back() <= input.column(0).size(),
-                 "splits can't exceed size of input columns");
+    JNI_EXPECTS(splits.back() <= input.column(0).size(),
+                "splits can't exceed size of input columns");
   }
   {
     size_type begin = 0;
     for (size_t i = 0; i < splits.size(); i++) {
       size_type end = splits[i];
-      CUDF_EXPECTS(begin >= 0, "Starting index cannot be negative.");
-      CUDF_EXPECTS(end >= begin, "End index cannot be smaller than the starting index.");
-      CUDF_EXPECTS(end <= input.column(0).size(), "Slice range out of bounds.");
+      JNI_EXPECTS(begin >= 0, "Starting index cannot be negative.");
+      JNI_EXPECTS(end >= begin, "End index cannot be smaller than the starting index.");
+      JNI_EXPECTS(end <= input.column(0).size(), "Slice range out of bounds.");
       begin = end;
     }
   }
@@ -864,7 +866,7 @@ shuffle_split_output shuffle_split(cudf::table_view const& input,
   size_t const offset_stack_size = offset_stack_partition_size * num_partitions * sizeof(size_type);
   rmm::device_buffer d_indices_and_source_info(indices_size + src_buf_info_size + offset_stack_size,
                                                stream,
-                                               rmm::mr::get_current_device_resource_ref());
+                                               cudf::get_current_device_resource_ref());
   auto* d_indices              = static_cast<size_type*>(d_indices_and_source_info.data());
   src_buf_info* d_src_buf_info = reinterpret_cast<src_buf_info*>(
     static_cast<uint8_t*>(d_indices_and_source_info.data()) + indices_size);

@@ -15,6 +15,7 @@
  */
 
 #include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 #include "nvtx_ranges.hpp"
 #include "protobuf/protobuf_kernels.cuh"
 
@@ -25,6 +26,7 @@
 #include <cudf/utilities/type_dispatcher.hpp>
 
 #include <cuda/buffer>
+#include <cuda/memory_resource>
 #include <cuda/stream>
 #include <thrust/iterator/counting_iterator.h>
 
@@ -113,7 +115,7 @@ std::unique_ptr<cudf::column> make_null_column_with_schema(protobuf_schema const
                                                            int schema_idx,
                                                            cudf::size_type num_rows,
                                                            cuda::stream_ref stream,
-                                                           rmm::device_async_resource_ref mr)
+                                                           cuda::mr::device_resource_ref mr)
 {
   auto const& field  = schema[schema_idx];
   auto const dtype   = cudf::data_type{field.output_type};
@@ -162,8 +164,8 @@ std::unique_ptr<cudf::column> make_null_column_with_schema(protobuf_schema const
         num_rows, std::move(children), num_rows, all_null_mask(), stream, mr);
     }
     default:
-      CUDF_FAIL("Protobuf decode internal error: unsupported output type " +
-                cudf::type_to_name(dtype));
+      JNI_FAIL("Protobuf decode internal error: unsupported output type " +
+               cudf::type_to_name(dtype));
   }
 }
 
@@ -175,23 +177,23 @@ std::unique_ptr<cudf::column> make_struct_column_with_schema(
   cudf::size_type null_count,
   cuda::device_buffer<cudf::bitmask_type> null_mask,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(children.size() == child_indices.size(),
-               "Protobuf decode internal error: struct child count mismatch");
+  JNI_EXPECTS(children.size() == child_indices.size(),
+              "Protobuf decode internal error: struct child count mismatch");
   for (std::size_t i = 0; i < children.size(); ++i) {
     auto const schema_idx = child_indices[i];
     auto& child           = children[i];
     if (!schema.is_output(schema_idx)) {
-      CUDF_EXPECTS(child == nullptr,
-                   "Protobuf decode internal error: hidden field " + std::to_string(schema_idx) +
-                     " was decoded");
+      JNI_EXPECTS(child == nullptr,
+                  "Protobuf decode internal error: hidden field " + std::to_string(schema_idx) +
+                    " was decoded");
       child = make_null_column_with_schema(schema, schema_idx, num_rows, stream, mr);
       continue;
     }
-    CUDF_EXPECTS(child != nullptr,
-                 "Protobuf decode internal error: visible field " + std::to_string(schema_idx) +
-                   " was not decoded");
+    JNI_EXPECTS(child != nullptr,
+                "Protobuf decode internal error: visible field " + std::to_string(schema_idx) +
+                  " was not decoded");
     if (null_count > 0) {
       child = cudf::structs::detail::superimpose_and_sanitize_nulls(
         null_mask.data(), null_count, std::move(child), stream, mr);
@@ -241,113 +243,113 @@ void validate_decode_context(protobuf_decode_context const& context)
 {
   auto const& schema    = context.schema;
   auto const num_fields = schema.size();
-  CUDF_EXPECTS(context.default_ints.size() == num_fields,
-               "protobuf decode context: default_ints size mismatch",
-               std::invalid_argument);
-  CUDF_EXPECTS(context.default_floats.size() == num_fields,
-               "protobuf decode context: default_floats size mismatch",
-               std::invalid_argument);
-  CUDF_EXPECTS(context.default_bools.size() == num_fields,
-               "protobuf decode context: default_bools size mismatch",
-               std::invalid_argument);
-  CUDF_EXPECTS(context.default_strings.size() == num_fields,
-               "protobuf decode context: default_strings size mismatch",
-               std::invalid_argument);
-  CUDF_EXPECTS(context.enum_valid_values.size() == num_fields,
-               "protobuf decode context: enum_valid_values size mismatch",
-               std::invalid_argument);
-  CUDF_EXPECTS(context.enum_names.size() == num_fields,
-               "protobuf decode context: enum_names size mismatch",
-               std::invalid_argument);
-  CUDF_EXPECTS(context.output_fields.empty() || context.output_fields.size() == num_fields,
-               "protobuf decode context: output_fields size mismatch",
-               std::invalid_argument);
+  JNI_EXPECTS(context.default_ints.size() == num_fields,
+              "protobuf decode context: default_ints size mismatch",
+              std::invalid_argument);
+  JNI_EXPECTS(context.default_floats.size() == num_fields,
+              "protobuf decode context: default_floats size mismatch",
+              std::invalid_argument);
+  JNI_EXPECTS(context.default_bools.size() == num_fields,
+              "protobuf decode context: default_bools size mismatch",
+              std::invalid_argument);
+  JNI_EXPECTS(context.default_strings.size() == num_fields,
+              "protobuf decode context: default_strings size mismatch",
+              std::invalid_argument);
+  JNI_EXPECTS(context.enum_valid_values.size() == num_fields,
+              "protobuf decode context: enum_valid_values size mismatch",
+              std::invalid_argument);
+  JNI_EXPECTS(context.enum_names.size() == num_fields,
+              "protobuf decode context: enum_names size mismatch",
+              std::invalid_argument);
+  JNI_EXPECTS(context.output_fields.empty() || context.output_fields.size() == num_fields,
+              "protobuf decode context: output_fields size mismatch",
+              std::invalid_argument);
 
   std::set<std::pair<int, int>> seen_field_numbers;
   for (size_t i = 0; i < num_fields; ++i) {
     auto const& field = schema[i];
     auto const type   = cudf::data_type{field.output_type};
-    CUDF_EXPECTS(field.field_number > 0 && field.field_number <= MAX_FIELD_NUMBER,
-                 "protobuf decode context: invalid field number at field " + std::to_string(i),
-                 std::invalid_argument);
-    CUDF_EXPECTS(field.depth >= 0 && field.depth < MAX_NESTING_DEPTH,
-                 "protobuf decode context: field depth exceeds limit at field " + std::to_string(i),
-                 std::invalid_argument);
-    CUDF_EXPECTS(field.parent_idx >= -1 && field.parent_idx < static_cast<int>(i),
-                 "protobuf decode context: invalid parent index at field " + std::to_string(i),
-                 std::invalid_argument);
-    CUDF_EXPECTS(seen_field_numbers.emplace(field.parent_idx, field.field_number).second,
-                 "protobuf decode context: duplicate field number under same parent at field " +
-                   std::to_string(i),
-                 std::invalid_argument);
+    JNI_EXPECTS(field.field_number > 0 && field.field_number <= MAX_FIELD_NUMBER,
+                "protobuf decode context: invalid field number at field " + std::to_string(i),
+                std::invalid_argument);
+    JNI_EXPECTS(field.depth >= 0 && field.depth < MAX_NESTING_DEPTH,
+                "protobuf decode context: field depth exceeds limit at field " + std::to_string(i),
+                std::invalid_argument);
+    JNI_EXPECTS(field.parent_idx >= -1 && field.parent_idx < static_cast<int>(i),
+                "protobuf decode context: invalid parent index at field " + std::to_string(i),
+                std::invalid_argument);
+    JNI_EXPECTS(seen_field_numbers.emplace(field.parent_idx, field.field_number).second,
+                "protobuf decode context: duplicate field number under same parent at field " +
+                  std::to_string(i),
+                std::invalid_argument);
 
     if (field.parent_idx == -1) {
-      CUDF_EXPECTS(
+      JNI_EXPECTS(
         field.depth == 0,
         "protobuf decode context: top-level field must have depth 0 at field " + std::to_string(i),
         std::invalid_argument);
     } else {
       auto const& parent = schema[field.parent_idx];
-      CUDF_EXPECTS(field.depth == parent.depth + 1,
-                   "protobuf decode context: child depth mismatch at field " + std::to_string(i),
-                   std::invalid_argument);
-      CUDF_EXPECTS(schema[field.parent_idx].output_type == cudf::type_id::STRUCT,
-                   "protobuf decode context: parent must be STRUCT at field " + std::to_string(i),
-                   std::invalid_argument);
+      JNI_EXPECTS(field.depth == parent.depth + 1,
+                  "protobuf decode context: child depth mismatch at field " + std::to_string(i),
+                  std::invalid_argument);
+      JNI_EXPECTS(schema[field.parent_idx].output_type == cudf::type_id::STRUCT,
+                  "protobuf decode context: parent must be STRUCT at field " + std::to_string(i),
+                  std::invalid_argument);
       // A hidden STRUCT is returned as all nulls, so it cannot have visible descendants.
-      CUDF_EXPECTS(context.output_fields.empty() || !context.output_fields[i] ||
-                     context.output_fields[field.parent_idx],
-                   "protobuf decode context: visible field under a hidden parent at field " +
-                     std::to_string(i),
-                   std::invalid_argument);
+      JNI_EXPECTS(context.output_fields.empty() || !context.output_fields[i] ||
+                    context.output_fields[field.parent_idx],
+                  "protobuf decode context: visible field under a hidden parent at field " +
+                    std::to_string(i),
+                  std::invalid_argument);
     }
 
-    CUDF_EXPECTS(
+    JNI_EXPECTS(
       field.wire_type == proto_wire_type::VARINT || field.wire_type == proto_wire_type::I64BIT ||
         field.wire_type == proto_wire_type::LEN || field.wire_type == proto_wire_type::I32BIT,
       "protobuf decode context: invalid wire type at field " + std::to_string(i),
       std::invalid_argument);
-    CUDF_EXPECTS(
+    JNI_EXPECTS(
       field.encoding >= proto_encoding::DEFAULT && field.encoding <= proto_encoding::ENUM_STRING,
       "protobuf decode context: invalid encoding at field " + std::to_string(i),
       std::invalid_argument);
-    CUDF_EXPECTS(!(field.is_repeated && field.is_required),
-                 "protobuf decode context: field cannot be both repeated and required at field " +
-                   std::to_string(i),
-                 std::invalid_argument);
-    CUDF_EXPECTS(!(field.is_repeated && field.has_default_value),
-                 "protobuf decode context: repeated field cannot carry default value at field " +
-                   std::to_string(i),
-                 std::invalid_argument);
-    CUDF_EXPECTS(!(field.has_default_value && type.id() == cudf::type_id::STRUCT),
-                 "protobuf decode context: STRUCT field cannot carry default value at field " +
-                   std::to_string(i),
-                 std::invalid_argument);
-    CUDF_EXPECTS(is_encoding_compatible(field, type),
-                 "protobuf decode context: incompatible wire type/encoding/output type at field " +
-                   std::to_string(i),
-                 std::invalid_argument);
+    JNI_EXPECTS(!(field.is_repeated && field.is_required),
+                "protobuf decode context: field cannot be both repeated and required at field " +
+                  std::to_string(i),
+                std::invalid_argument);
+    JNI_EXPECTS(!(field.is_repeated && field.has_default_value),
+                "protobuf decode context: repeated field cannot carry default value at field " +
+                  std::to_string(i),
+                std::invalid_argument);
+    JNI_EXPECTS(!(field.has_default_value && type.id() == cudf::type_id::STRUCT),
+                "protobuf decode context: STRUCT field cannot carry default value at field " +
+                  std::to_string(i),
+                std::invalid_argument);
+    JNI_EXPECTS(is_encoding_compatible(field, type),
+                "protobuf decode context: incompatible wire type/encoding/output type at field " +
+                  std::to_string(i),
+                std::invalid_argument);
 
     auto const has_enum_metadata = !context.enum_valid_values[i].empty();
     auto const is_numeric_enum =
       type.id() == cudf::type_id::INT32 && field.encoding == proto_encoding::DEFAULT;
     auto const is_string_enum =
       type.id() == cudf::type_id::STRING && field.encoding == proto_encoding::ENUM_STRING;
-    CUDF_EXPECTS(!has_enum_metadata || is_numeric_enum || is_string_enum,
-                 "protobuf decode context: enum metadata requires INT32/DEFAULT or "
-                 "STRING/ENUM_STRING at field " +
-                   std::to_string(i) + " (output_type=" + cudf::type_to_name(type) +
-                   ", encoding=" + std::to_string(static_cast<int>(field.encoding)) + ")",
-                 std::invalid_argument);
+    JNI_EXPECTS(!has_enum_metadata || is_numeric_enum || is_string_enum,
+                "protobuf decode context: enum metadata requires INT32/DEFAULT or "
+                "STRING/ENUM_STRING at field " +
+                  std::to_string(i) + " (output_type=" + cudf::type_to_name(type) +
+                  ", encoding=" + std::to_string(static_cast<int>(field.encoding)) + ")",
+                std::invalid_argument);
 
     auto const& enum_values_for_field = context.enum_valid_values[i];
-    CUDF_EXPECTS(std::ranges::is_sorted(enum_values_for_field, std::less_equal{}),
-                 "protobuf decode context: enum_valid_values must be strictly sorted at field " +
-                   std::to_string(i),
-                 std::invalid_argument);
+    JNI_EXPECTS(std::ranges::is_sorted(enum_values_for_field, std::less_equal{}),
+                "protobuf decode context: enum_valid_values must be strictly sorted at field " +
+                  std::to_string(i),
+                std::invalid_argument);
     if (!enum_values_for_field.empty() && field.has_default_value) {
       auto const default_value = context.default_ints[i];
-      CUDF_EXPECTS(
+      JNI_EXPECTS(
         std::in_range<int32_t>(default_value) &&
           std::ranges::binary_search(enum_values_for_field, static_cast<int32_t>(default_value)),
         "protobuf decode context: enum default must be present in enum_valid_values "
@@ -357,12 +359,12 @@ void validate_decode_context(protobuf_decode_context const& context)
     }
 
     if (field.encoding == proto_encoding::ENUM_STRING) {
-      CUDF_EXPECTS(
+      JNI_EXPECTS(
         !(enum_values_for_field.empty() || context.enum_names[i].empty()),
         "protobuf decode context: enum-as-string field requires non-empty metadata at field " +
           std::to_string(i),
         std::invalid_argument);
-      CUDF_EXPECTS(
+      JNI_EXPECTS(
         enum_values_for_field.size() == context.enum_names[i].size(),
         "protobuf decode context: enum-as-string metadata mismatch at field " + std::to_string(i),
         std::invalid_argument);
@@ -400,8 +402,8 @@ protobuf_field_meta_view protobuf_schema::field(int schema_idx) const
 
 std::vector<int> const& protobuf_schema::children(int parent_schema_idx) const
 {
-  CUDF_EXPECTS(parent_schema_idx >= -1 && parent_schema_idx < static_cast<int>(size()),
-               "protobuf schema parent index is out of bounds");
+  JNI_EXPECTS(parent_schema_idx >= -1 && parent_schema_idx < static_cast<int>(size()),
+              "protobuf schema parent index is out of bounds");
   return children_by_parent_[parent_schema_idx + 1];
 }
 
@@ -415,17 +417,17 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
                                                         protobuf_decode_context const& context,
                                                         std::exception_ptr* deferred_overflow,
                                                         cuda::stream_ref stream,
-                                                        rmm::device_async_resource_ref mr)
+                                                        cuda::mr::device_resource_ref mr)
 {
   protobuf_schema schema_context{context};
   auto const& schema  = schema_context.fields();
   bool fail_on_errors = context.fail_on_errors;
-  CUDF_EXPECTS(binary_input.type().id() == cudf::type_id::LIST,
-               "binary_input must be a LIST<INT8/UINT8> column");
+  JNI_EXPECTS(binary_input.type().id() == cudf::type_id::LIST,
+              "binary_input must be a LIST<INT8/UINT8> column");
   cudf::lists_column_view const in_list(binary_input);
   auto const child_type = in_list.child().type().id();
-  CUDF_EXPECTS(child_type == cudf::type_id::INT8 || child_type == cudf::type_id::UINT8,
-               "binary_input must be a LIST<INT8/UINT8> column");
+  JNI_EXPECTS(child_type == cudf::type_id::INT8 || child_type == cudf::type_id::UINT8,
+              "binary_input must be a LIST<INT8/UINT8> column");
 
   auto const num_rows   = binary_input.size();
   auto const num_fields = static_cast<int>(schema.size());
@@ -816,10 +818,10 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
           if (encoding == proto_encoding::ENUM_STRING) {
             // Same host-side schema check as the scalar enum path — fail loudly instead of
             // silently emitting a null column.
-            CUDF_EXPECTS(!field_meta.enum_valid_values.empty() &&
-                           field_meta.enum_valid_values.size() == field_meta.enum_names.size(),
-                         "Protobuf decode error: missing or mismatched enum metadata for "
-                         "enum-as-string field");
+            JNI_EXPECTS(!field_meta.enum_valid_values.empty() &&
+                          field_meta.enum_valid_values.size() == field_meta.enum_names.size(),
+                        "Protobuf decode error: missing or mismatched enum metadata for "
+                        "enum-as-string field");
             column_map[schema_idx] = build_repeated_enum_string_column(
               binary_input, input, recursive_context, std::move(w), stream, mr);
           } else {
@@ -846,8 +848,8 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
         }
         default:
           // Schema validation rejects unsupported output types before dispatch.
-          CUDF_FAIL("Protobuf decode internal error: unsupported repeated element type " +
-                    cudf::type_to_name(cudf::data_type{element_type}));
+          JNI_FAIL("Protobuf decode internal error: unsupported repeated element type " +
+                   cudf::type_to_name(cudf::data_type{element_type}));
       }
     }  // for (ri)
   }
@@ -956,7 +958,7 @@ std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const&
 std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const& binary_input,
                                                         protobuf_decode_context const& context,
                                                         cuda::stream_ref stream,
-                                                        rmm::device_async_resource_ref mr)
+                                                        cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   std::exception_ptr overflow;

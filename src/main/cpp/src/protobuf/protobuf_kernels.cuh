@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include "definitions.hpp"
 #include "protobuf/protobuf_device_helpers.cuh"
 #include "protobuf/protobuf_host_helpers.hpp"
 
@@ -27,16 +28,17 @@
 #include <cudf/strings/detail/strings_children.cuh>
 #include <cudf/types.hpp>
 #include <cudf/utilities/default_stream.hpp>
+#include <cudf/utilities/memory_resource.hpp>
 #include <cudf/utilities/type_dispatcher.hpp>
 
 #include <rmm/device_uvector.hpp>
 #include <rmm/exec_policy.hpp>
-#include <rmm/resource_ref.hpp>
 
 #include <cub/device/device_memcpy.cuh>
 #include <cuda/buffer>
 #include <cuda/functional>
 #include <cuda/iterator>
+#include <cuda/memory_resource>
 #include <cuda/std/bit>
 #include <cuda/std/limits>
 #include <cuda/std/type_traits>
@@ -258,19 +260,19 @@ template <typename T>
 inline scalar_decode_kind get_scalar_decode_kind(proto_encoding encoding)
 {
   if constexpr (std::is_floating_point_v<T>) {
-    CUDF_EXPECTS(encoding == proto_encoding::DEFAULT || encoding == proto_encoding::FIXED,
-                 "Floating-point protobuf extraction requires default or fixed encoding");
+    JNI_EXPECTS(encoding == proto_encoding::DEFAULT || encoding == proto_encoding::FIXED,
+                "Floating-point protobuf extraction requires default or fixed encoding");
   } else if (encoding == proto_encoding::FIXED) {
-    CUDF_EXPECTS(sizeof(T) == 4 || sizeof(T) == 8,
-                 "Fixed-width protobuf extraction requires a 32-bit or 64-bit output type");
+    JNI_EXPECTS(sizeof(T) == 4 || sizeof(T) == 8,
+                "Fixed-width protobuf extraction requires a 32-bit or 64-bit output type");
   } else if constexpr (std::is_signed_v<T>) {
-    CUDF_EXPECTS(encoding == proto_encoding::DEFAULT || encoding == proto_encoding::ZIGZAG,
-                 "Signed varint protobuf extraction requires default or zigzag encoding");
+    JNI_EXPECTS(encoding == proto_encoding::DEFAULT || encoding == proto_encoding::ZIGZAG,
+                "Signed varint protobuf extraction requires default or zigzag encoding");
   } else if constexpr (std::is_integral_v<T>) {
-    CUDF_EXPECTS(encoding == proto_encoding::DEFAULT,
-                 "Unsigned varint protobuf extraction requires default encoding");
+    JNI_EXPECTS(encoding == proto_encoding::DEFAULT,
+                "Unsigned varint protobuf extraction requires default encoding");
   } else {
-    CUDF_FAIL("Varint protobuf extraction requires an integral output type");
+    JNI_FAIL("Varint protobuf extraction requires an integral output type");
   }
   return get_scalar_decode_kind(
     std::is_floating_point_v<T> ? cudf::type_id::FLOAT32 : cudf::type_id::INT32, encoding);
@@ -312,7 +314,7 @@ inline void dispatch_scalar_decoder(scalar_decode_kind decode, F&& f)
       }
       break;
   }
-  CUDF_UNREACHABLE("Invalid protobuf scalar decode kind/type combination");
+  JNI_UNREACHABLE("Invalid protobuf scalar decode kind/type combination");
 }
 
 template <typename OutputType, auto DecodeFn, typename LocationProvider>
@@ -331,7 +333,7 @@ __device__ void extract_scalar_kernel_impl(uint8_t const* message_data,
 
 // Kernel parameters stay by value because forwarding references preserve host lvalue references.
 template <typename OutputType, auto DecodeFn, typename... Args>
-CUDF_KERNEL void extract_scalar_kernel(Args... args)
+JNI_KERNEL void extract_scalar_kernel(Args... args)
 {
   extract_scalar_kernel_impl<OutputType, DecodeFn>(cuda::std::forward<Args>(args)...);
 }
@@ -341,7 +343,7 @@ CUDF_KERNEL void extract_scalar_kernel(Args... args)
 // ============================================================================
 
 template <typename OutputType, auto DecodeFn>
-CUDF_KERNEL void extract_scalar_batched_kernel(batched_scalar_input_view<OutputType> input)
+JNI_KERNEL void extract_scalar_batched_kernel(batched_scalar_input_view<OutputType> input)
 {
   int fi = static_cast<int>(blockIdx.y);
   if (fi >= input.num_descriptors) return;
@@ -371,10 +373,10 @@ struct string_or_bytes_default {
 };
 
 template <typename LocationProvider>
-CUDF_KERNEL void extract_lengths_kernel(LocationProvider loc_provider,
-                                        int total_items,
-                                        int32_t* out_lengths,
-                                        string_or_bytes_default default_value = {})
+JNI_KERNEL void extract_lengths_kernel(LocationProvider loc_provider,
+                                       int total_items,
+                                       int32_t* out_lengths,
+                                       string_or_bytes_default default_value = {})
 {
   auto idx = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
   if (idx >= total_items) return;
@@ -385,12 +387,12 @@ CUDF_KERNEL void extract_lengths_kernel(LocationProvider loc_provider,
 }
 
 template <typename LocationProvider>
-CUDF_KERNEL void extract_utf8_lengths_kernel(uint8_t const* message_data,
-                                             LocationProvider loc_provider,
-                                             int total_items,
-                                             int32_t* out_lengths,
-                                             protobuf_error* error,
-                                             string_or_bytes_default default_value = {})
+JNI_KERNEL void extract_utf8_lengths_kernel(uint8_t const* message_data,
+                                            LocationProvider loc_provider,
+                                            int total_items,
+                                            int32_t* out_lengths,
+                                            protobuf_error* error,
+                                            string_or_bytes_default default_value = {})
 {
   auto idx = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
   if (idx >= total_items) return;
@@ -413,12 +415,12 @@ CUDF_KERNEL void extract_utf8_lengths_kernel(uint8_t const* message_data,
 }
 
 template <typename LocationProvider>
-CUDF_KERNEL void copy_repaired_utf8_kernel(uint8_t const* message_data,
-                                           LocationProvider loc_provider,
-                                           int total_items,
-                                           int32_t const* output_offsets,
-                                           char* output,
-                                           string_or_bytes_default default_value = {})
+JNI_KERNEL void copy_repaired_utf8_kernel(uint8_t const* message_data,
+                                          LocationProvider loc_provider,
+                                          int total_items,
+                                          int32_t const* output_offsets,
+                                          char* output,
+                                          string_or_bytes_default default_value = {})
 {
   auto idx = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
   if (idx >= total_items) return;
@@ -512,11 +514,11 @@ inline std::pair<cuda::device_buffer<cudf::bitmask_type>, cudf::size_type>
 make_null_mask_from_valid(rmm::device_uvector<T> const& valid,
                           cudf::size_type num_rows,
                           cuda::stream_ref stream,
-                          rmm::device_async_resource_ref mr)
+                          cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(num_rows >= 0, "num_rows must be non-negative");
-  CUDF_EXPECTS(valid.size() >= static_cast<size_t>(num_rows),
-               "valid buffer smaller than requested null mask");
+  JNI_EXPECTS(num_rows >= 0, "num_rows must be non-negative");
+  JNI_EXPECTS(valid.size() >= static_cast<size_t>(num_rows),
+              "valid buffer smaller than requested null mask");
   auto begin = thrust::make_counting_iterator<cudf::size_type>(0);
   auto end   = begin + num_rows;
   auto pred  = [ptr = valid.data()] __device__(cudf::size_type i) {
@@ -568,7 +570,7 @@ std::unique_ptr<cudf::column> extract_and_build_scalar_field_column(
   int num_values,
   protobuf_decode_runtime_context decode_ctx,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   auto const num_rows = num_values;
   if (num_rows == 0) { return cudf::make_empty_column(field.output_type); }
@@ -602,13 +604,13 @@ inline std::unique_ptr<cudf::column> extract_and_build_string_or_bytes_column(
   LocationProvider const& loc_provider,
   ValidityFn validity_fn,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   auto const as_bytes       = field.output_type.id() == cudf::type_id::LIST;
   auto const has_default    = field.schema.has_default_value;
   auto const& default_bytes = field.default_string;
-  CUDF_EXPECTS(!has_default || std::in_range<int32_t>(default_bytes.size()),
-               "protobuf string or bytes default exceeds supported length");
+  JNI_EXPECTS(!has_default || std::in_range<int32_t>(default_bytes.size()),
+              "protobuf string or bytes default exceeds supported length");
   auto const def_len    = has_default ? static_cast<uint32_t>(default_bytes.size()) : 0u;
   auto const scratch_mr = cudf::get_current_device_resource_ref();
   rmm::device_uvector<uint8_t> d_default(0, stream, scratch_mr);
@@ -642,9 +644,9 @@ inline std::unique_ptr<cudf::column> extract_and_build_string_or_bytes_column(
   auto [offsets_col, total_size] =
     cudf::strings::detail::make_offsets_child_column(lengths.begin(), lengths.end(), stream, mr);
   // Defaults can expand a small input past 2 GiB. Both copy paths require 32-bit offsets.
-  CUDF_EXPECTS(offsets_col->type().id() == cudf::type_id::INT32,
-               "Protobuf string or bytes output requires 32-bit offsets",
-               std::overflow_error);
+  JNI_EXPECTS(offsets_col->type().id() == cudf::type_id::INT32,
+              "Protobuf string or bytes output requires 32-bit offsets",
+              std::overflow_error);
 
   cuda::device_buffer<char> chars(stream, mr, total_size, cuda::no_init);
   if (total_size > 0) {
@@ -725,7 +727,7 @@ template <typename LocationProvider>
 inline std::unique_ptr<cudf::column> extract_typed_column(protobuf_field_decode_request request,
                                                           LocationProvider const& loc_provider,
                                                           cuda::stream_ref stream,
-                                                          rmm::device_async_resource_ref mr)
+                                                          cuda::mr::device_resource_ref mr)
 {
   auto const field        = request.context.schema.field(request.schema_idx);
   auto const message_data = request.message_data;
@@ -756,8 +758,7 @@ inline std::unique_ptr<cudf::column> extract_typed_column(protobuf_field_decode_
       return extract_and_build_scalar_field_column<double>(
         field, message_data, loc_provider, num_items, decode_ctx, stream, mr);
     default:
-      CUDF_FAIL("Protobuf decode internal error: unsupported scalar type " +
-                cudf::type_to_name(dt));
+      JNI_FAIL("Protobuf decode internal error: unsupported scalar type " + cudf::type_to_name(dt));
   }
 }
 
@@ -767,13 +768,13 @@ inline std::unique_ptr<cudf::column> build_protobuf_field_values_column_shared(
   LocationProvider const& loc_provider,
   ValidityFn validity_fn,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   auto const message_data = request.message_data;
   auto const field        = request.context.schema.field(request.schema_idx);
   auto const decode_ctx   = request.context.runtime;
   auto const num_values   = request.num_values;
-  CUDF_EXPECTS(num_values > 0, std::string{__func__} + ": value count must be positive");
+  JNI_EXPECTS(num_values > 0, std::string{__func__} + ": value count must be positive");
   auto const value_type  = field.output_type;
   auto const has_default = field.schema.has_default_value;
 
@@ -819,8 +820,8 @@ inline std::unique_ptr<cudf::column> build_protobuf_field_values_column_shared(
       }
     }
     default:
-      CUDF_FAIL("Protobuf decode: unsupported child output type id=" +
-                std::to_string(static_cast<int>(value_type.id())));
+      JNI_FAIL("Protobuf decode: unsupported child output type id=" +
+               std::to_string(static_cast<int>(value_type.id())));
   }
 }
 
@@ -831,7 +832,7 @@ inline std::unique_ptr<cudf::column> build_repeated_scalar_column(
   recursive_decode_context context,
   repeated_field_work work,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   validate_nonempty_repeated_field_work(work, input.num_rows);
 

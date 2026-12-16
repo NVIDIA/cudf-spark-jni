@@ -4,7 +4,10 @@
 main or `release/YY.MM`, an authorized NVIDIA user triggers it with
 `/ok to test <full-head-SHA>`.
 Check the copied revision: trusted contributors' commands can copy the latest head
-rather than the supplied SHA.
+rather than the supplied SHA. Selection and test workers resolve and check out a
+verified PR test merge commit (`parents == [base, head]`, where `base` is an ancestor
+of the target branch) so PRs test against target-branch updates without failing if the
+target branch advances during CI.
 
 If a run fails for a non-code reason and the PR commit is unchanged, someone with
 repository write access can open the parent `GPU CI` run in GitHub Actions and

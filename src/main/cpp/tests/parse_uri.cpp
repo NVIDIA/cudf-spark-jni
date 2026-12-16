@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
+
 #include <cudf_test/base_fixture.hpp>
 #include <cudf_test/column_utilities.hpp>
 #include <cudf_test/column_wrapper.hpp>
@@ -137,7 +139,7 @@ cudf::test::strings_column_wrapper get_test_data(test_types t)
          "userinfo@www.nvidia.com/path?query=1&param0=5#Ref",
          "https://www.nvidia.com/path?brokenparam0=1&fakeparam0=5&param0=true",
          "http://nvidia.com?CBA=CBA&C=C"});
-    default: CUDF_FAIL("Test type unsupported!"); return cudf::test::strings_column_wrapper();
+    default: JNI_FAIL("Test type unsupported!"); return cudf::test::strings_column_wrapper();
   }
 }
 }  // namespace

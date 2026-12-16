@@ -23,6 +23,7 @@
 #include <cudf/table/table.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/stream>
 
 namespace cudf_spark_jni {
@@ -101,7 +102,7 @@ struct hllpp_reduct_udf : cudf::reduce_host_udf {
    * @brief Create an empty scalar when the input is empty.
    */
   std::unique_ptr<cudf::scalar> get_empty_scalar(cuda::stream_ref stream,
-                                                 rmm::device_async_resource_ref mr) const
+                                                 cuda::mr::device_resource_ref mr) const
   {
     int num_registers       = 1 << precision;
     int num_long_cols       = num_registers / REGISTERS_PER_LONG + 1;

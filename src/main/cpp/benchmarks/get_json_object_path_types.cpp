@@ -15,6 +15,7 @@
  */
 
 #include "common/gjo_input_cache.hpp"
+#include "definitions.hpp"
 
 #include <cudf_test/column_wrapper.hpp>
 
@@ -223,16 +224,16 @@ void ensure_pre_flight_once()
                                                      paths,
                                                      /*memory_budget_bytes=*/0,
                                                      /*parallel_override=*/0);
-    CUDF_EXPECTS(outputs.size() == paths.size(),
-                 "get_json_object_path_types pre-flight: expected " + std::to_string(paths.size()) +
-                   " outputs for mix " + std::to_string(mix) + ", got " +
-                   std::to_string(outputs.size()));
+    JNI_EXPECTS(outputs.size() == paths.size(),
+                "get_json_object_path_types pre-flight: expected " + std::to_string(paths.size()) +
+                  " outputs for mix " + std::to_string(mix) + ", got " +
+                  std::to_string(outputs.size()));
     for (std::size_t p = 0; p < outputs.size(); ++p) {
       auto const non_null = outputs[p]->size() - outputs[p]->null_count();
-      CUDF_EXPECTS(non_null >= 1,
-                   "get_json_object_path_types pre-flight MISS: mix=" + std::to_string(mix) +
-                     " path_index=" + std::to_string(p) + " path=" + path_to_string(paths[p]) +
-                     " matched 0 of " + std::to_string(outputs[p]->size()) + " rows");
+      JNI_EXPECTS(non_null >= 1,
+                  "get_json_object_path_types pre-flight MISS: mix=" + std::to_string(mix) +
+                    " path_index=" + std::to_string(p) + " path=" + path_to_string(paths[p]) +
+                    " matched 0 of " + std::to_string(outputs[p]->size()) + " rows");
     }
   }
 #ifdef DEBUG_PRINT

@@ -15,6 +15,7 @@
  */
 
 #include "bloom_filter.hpp"
+#include "definitions.hpp"
 #include "utilities.hpp"
 
 #include <cudf_test/base_fixture.hpp>
@@ -48,18 +49,18 @@ TEST_F(BloomFilterTest, InitializationV1)
                                                             cudf::get_default_stream());
 
     auto const bloom_filter_size = expected[idx] * sizeof(int64_t);
-    CUDF_EXPECTS(bloom_filter->view().size() ==
-                   cudf_spark_jni::bloom_filter_header_v1_size_bytes + bloom_filter_size,
-                 "Bloom filter not of expected size");
+    JNI_EXPECTS(static_cast<std::size_t>(bloom_filter->view().size()) ==
+                  cudf_spark_jni::bloom_filter_header_v1_size_bytes + bloom_filter_size,
+                "Bloom filter not of expected size");
 
     auto bytes =
       (bloom_filter->view().data<int8_t>()) + cudf_spark_jni::bloom_filter_header_v1_size_bytes;
-    CUDF_EXPECTS(thrust::all_of(rmm::exec_policy_nosync(cudf::get_default_stream(),
-                                                        cudf::get_current_device_resource_ref()),
-                                bytes,
-                                bytes + bloom_filter_size,
-                                is_zero{}),
-                 "Bloom filter not initialized to 0");
+    JNI_EXPECTS(thrust::all_of(rmm::exec_policy_nosync(cudf::get_default_stream(),
+                                                       cudf::get_current_device_resource_ref()),
+                               bytes,
+                               bytes + bloom_filter_size,
+                               is_zero{}),
+                "Bloom filter not initialized to 0");
   }
 }
 
@@ -222,18 +223,18 @@ TEST_F(BloomFilterTest, InitializationV2)
                                                             cudf::get_default_stream());
 
     auto const bloom_filter_size = expected[idx] * sizeof(int64_t);
-    CUDF_EXPECTS(bloom_filter->view().size() ==
-                   cudf_spark_jni::bloom_filter_header_v2_size_bytes + bloom_filter_size,
-                 "Bloom filter not of expected size");
+    JNI_EXPECTS(static_cast<std::size_t>(bloom_filter->view().size()) ==
+                  cudf_spark_jni::bloom_filter_header_v2_size_bytes + bloom_filter_size,
+                "Bloom filter not of expected size");
 
     auto bytes =
       (bloom_filter->view().data<int8_t>()) + cudf_spark_jni::bloom_filter_header_v2_size_bytes;
-    CUDF_EXPECTS(thrust::all_of(rmm::exec_policy_nosync(cudf::get_default_stream(),
-                                                        cudf::get_current_device_resource_ref()),
-                                bytes,
-                                bytes + bloom_filter_size,
-                                is_zero{}),
-                 "Bloom filter not initialized to 0");
+    JNI_EXPECTS(thrust::all_of(rmm::exec_policy_nosync(cudf::get_default_stream(),
+                                                       cudf::get_current_device_resource_ref()),
+                               bytes,
+                               bytes + bloom_filter_size,
+                               is_zero{}),
+                "Bloom filter not initialized to 0");
   }
 }
 
