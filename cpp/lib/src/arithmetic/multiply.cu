@@ -15,8 +15,6 @@
  */
 
 #include "definitions.hpp"
-#include "exception_with_row_index_utilities.hpp"
-#include "multiply.hpp"
 #include "utilities.hpp"
 
 #include <cudf/column/column_device_view.cuh>
@@ -35,6 +33,9 @@
 #include <cuda/stream>
 #include <thrust/for_each.h>
 #include <thrust/iterator/counting_iterator.h>
+
+#include <cudf_spark/exception_with_row_index_utilities.hpp>
+#include <cudf_spark/multiply.hpp>
 
 namespace cudf_spark_jni {
 
