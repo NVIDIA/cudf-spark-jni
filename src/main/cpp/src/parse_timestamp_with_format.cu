@@ -71,9 +71,10 @@ namespace {
 
 // ---- Low-level string-parsing primitives. ------------------------------------------------------
 
-// LEGACY parses via java.text.SimpleDateFormat, which skips only ' ' and '\t' before fields — it
-// does not trimAll. So the outer trim must match: a leading control byte like '\r'/'\f'/'\v'
-// rejects on CPU and must not be treated as whitespace here.
+// LEGACY parses via java.text.SimpleDateFormat, whose numeric fields skip only ' ' and '\t' — it
+// does not trimAll. So numeric-first outer trim must match: a leading control byte like
+// '\r'/'\f'/'\v' rejects on CPU and must not be treated as whitespace here. Text AM/PM fields do
+// not skip leading whitespace and opt out of that trim.
 __device__ bool is_whitespace(unsigned char c) { return c == ' ' || c == '\t'; }
 
 // Returns true iff the first non-[ \t] char is '\n'. Mirrors rejectLeadingNewlineThenStrip.
@@ -117,13 +118,16 @@ struct parsed_dt {
 enum tok_kind : uint8_t {
   TOK_DIGITS,  // a = field, b = min_digits, c = max_digits
   // STRICT DateTimeFormatter year with SignStyle.EXCEEDS_PAD.
-  TOK_STRICT_YEAR,      // a = reserved adjacent digits, b = min_digits, c = max_digits
-  TOK_FRACTION,         // a = fixed-width adjacency, b = allow empty, c = max digits (1-9)
-  TOK_OFFSET,           // a = X run length (1-3), b = allow optional offset seconds
-  TOK_LITERAL,          // a = literal char
-  TOK_SKIP_HT_WS,       // skip [ \t]* (legacy whitespace fold)
-  TOK_TRAIL_EOF,        // pos must equal end
-  TOK_TRAIL_NON_DIGIT,  // pos == end OR p[pos] is not a digit (legacy tail rule)
+  TOK_STRICT_YEAR,       // a = reserved adjacent digits, b = min_digits, c = max_digits
+  TOK_FRACTION,          // a = fixed-width adjacency, b = allow empty, c = max digits (1-9)
+  TOK_OFFSET,            // a = X run length (1-3), b = allow optional offset seconds
+  TOK_AM_PM,             // case-insensitive AM/PM; resolves a missing hour to 0/12
+  TOK_LITERAL,           // a = literal char
+  TOK_SKIP_HT_WS,        // skip [ \t]* (legacy whitespace fold)
+  TOK_PRESERVE_LEADING,  // legacy text field does not skip leading whitespace
+  TOK_TRAIL_EOF,         // pos must equal end
+  TOK_TRAIL_NON_DIGIT,   // pos == end OR p[pos] is not a digit (legacy tail rule)
+  TOK_TRAIL_ANY,         // legacy text/literal ending leaves any suffix unparsed
 };
 
 // `parsed_dt` slot for a digit token to write into.
@@ -151,8 +155,9 @@ struct format_token {
 //   y → year (run length determines digit width, e.g. yyyy = 4)
 //   M → month (uppercase)        m → minute (lowercase, NOT month)
 //   d → day                      H → hour-of-day
-//   s → second
-// A letter run must have length 2 for non-year fields; year is whatever its run length says.
+//   s → second                   a → AM/PM when the hour is missing
+// A numeric letter run must have length 2 for non-year fields; year is whatever its run length
+// says. AM/PM has width one.
 // Width policy:
 //   - "Packed" runs (a digit field abutting another digit field without a literal between them,
 //     e.g. yyyyMMdd) get exact width — otherwise the boundary is ambiguous.
@@ -162,7 +167,8 @@ struct format_token {
 //     under both policies (unlike the format-less cast, which accepts 'T').
 //   - LEGACY: SimpleDateFormat skips [ \t] before every numeric field, so a TOK_SKIP_HT_WS
 //     precedes each non-packed digit field (subsumes the old REMOVE_WHITESPACE_FROM_MONTH_DAY).
-// The trailing token is TOK_TRAIL_EOF for CORRECTED and TOK_TRAIL_NON_DIGIT for LEGACY.
+// CORRECTED requires EOF. LEGACY accepts a non-digit suffix after numeric fields and any suffix
+// after a terminal text or literal part, matching SimpleDateFormat's partially consumed parse.
 
 uint8_t letter_to_field(char c)
 {
@@ -212,8 +218,10 @@ std::vector<format_token> parse_format_parts(std::string const& fmt,
                                              timestamp_format_parse_options options)
 {
   std::vector<format_token> out;
-  size_t const n       = fmt.size();
-  bool saw_digit_field = false;
+  size_t const n          = fmt.size();
+  bool saw_datetime_field = false;
+  bool saw_hour_field     = false;
+  bool saw_am_pm          = false;
   for (size_t i = 0; i < n;) {
     char const c = fmt[i];
     if (c == '\'') {
@@ -236,6 +244,18 @@ std::vector<format_token> parse_format_parts(std::string const& fmt,
         i = j;
         continue;
       }
+      if (c == 'a') {
+        JNI_EXPECTS(j - i == 1, "AM/PM pattern letter must have length 1", std::invalid_argument);
+        JNI_EXPECTS(!saw_am_pm, "repeated AM/PM field is unsupported", std::invalid_argument);
+        JNI_EXPECTS(!saw_hour_field,
+                    "AM/PM with an explicit hour field is unsupported",
+                    std::invalid_argument);
+        out.push_back({TOK_AM_PM, 0, 0, 0});
+        saw_datetime_field = true;
+        saw_am_pm          = true;
+        i                  = j;
+        continue;
+      }
       // Non-year fields must have a 2-letter run. JDK uses run length 3+ to mean text forms
       // (e.g. MMM = month name) which this kernel does not implement; silently treating them
       // as N-digit fields would mask caller bugs.
@@ -243,10 +263,15 @@ std::vector<format_token> parse_format_parts(std::string const& fmt,
         throw std::invalid_argument(std::string("non-year pattern letter run must be length 2: ") +
                                     c);
       }
-      auto const run = static_cast<uint8_t>(j - i);
-      out.push_back({TOK_DIGITS, letter_to_field(c), run, run});
-      saw_digit_field = true;
-      i               = j;
+      auto const run   = static_cast<uint8_t>(j - i);
+      auto const field = letter_to_field(c);
+      JNI_EXPECTS(field != FLD_HOUR || !saw_am_pm,
+                  "AM/PM with an explicit hour field is unsupported",
+                  std::invalid_argument);
+      out.push_back({TOK_DIGITS, field, run, run});
+      saw_datetime_field = true;
+      saw_hour_field |= field == FLD_HOUR;
+      i = j;
     } else {
       // A space is an ordinary literal (matches one ' '). Reject non-ASCII: it would alias
       // UTF-8 continuation bytes against the input.
@@ -257,7 +282,9 @@ std::vector<format_token> parse_format_parts(std::string const& fmt,
       ++i;
     }
   }
-  if (!saw_digit_field) { throw std::invalid_argument("timestamp format has no datetime fields"); }
+  if (!saw_datetime_field) {
+    throw std::invalid_argument("timestamp format has no datetime fields");
+  }
   return out;
 }
 
@@ -277,6 +304,7 @@ uint8_t written_fields(format_token part)
     case TOK_STRICT_YEAR: return 1 << FLD_YEAR;
     case TOK_FRACTION: return 1 << FLD_NANOSECOND;
     case TOK_OFFSET: return 1 << FLD_OFFSET;
+    case TOK_AM_PM: return 1 << FLD_HOUR;
     default: return 0;
   }
 }
@@ -318,12 +346,22 @@ compiled_format compile_format(std::string const& fmt,
       ? "fractional seconds, offsets and quoted literals are unsupported in CSV date formats"
       : "fractional seconds, offsets and quoted literals require CORRECTED policy",
     std::invalid_argument);
+  JNI_EXPECTS(
+    dialect != format_dialect::csv_date ||
+      std::none_of(parts.begin(), parts.end(), [](auto part) { return part.kind == TOK_AM_PM; }),
+    "AM/PM is unsupported in CSV date formats",
+    std::invalid_argument);
   bool const legacy = dialect == format_dialect::legacy_expression;
   bool const strict = extended || dialect == format_dialect::corrected_expression ||
                       dialect == format_dialect::csv_date;
   compiled_format result;
   auto& tokens        = result.tokens;
   uint8_t seen_fields = 0;
+  auto const first_field =
+    std::find_if(parts.begin(), parts.end(), [](auto part) { return written_fields(part) != 0; });
+  if (legacy && first_field->kind == TOK_AM_PM) {
+    tokens.push_back({TOK_PRESERVE_LEADING, 0, 0, 0});
+  }
   for (size_t i = 0; i < parts.size(); ++i) {
     auto part = parts[i];
     if (part.kind == TOK_DIGITS) {
@@ -346,7 +384,11 @@ compiled_format compile_format(std::string const& fmt,
     tokens.push_back(part);
   }
   if (strict) { compile_adjacent_widths(tokens); }
-  tokens.push_back({legacy ? TOK_TRAIL_NON_DIGIT : TOK_TRAIL_EOF, 0, 0, 0});
+  bool const legacy_accepts_any_suffix =
+    parts.back().kind == TOK_AM_PM || parts.back().kind == TOK_LITERAL;
+  auto const trailing_kind =
+    legacy ? (legacy_accepts_any_suffix ? TOK_TRAIL_ANY : TOK_TRAIL_NON_DIGIT) : TOK_TRAIL_EOF;
+  tokens.push_back({trailing_kind, 0, 0, 0});
   return result;
 }
 
@@ -435,6 +477,25 @@ __device__ bool read_fraction(date_parse::cursor<>& input, format_token token, i
   return true;
 }
 
+__device__ bool read_am_pm(date_parse::cursor<>& input, int& hour)
+{
+  auto probe       = input;
+  auto const first = probe.peek();
+  if (first == 'A' || first == 'a') {
+    hour = 0;
+  } else if (first == 'P' || first == 'p') {
+    hour = 12;
+  } else {
+    return false;
+  }
+  ++probe.pos;
+  auto const second = probe.peek();
+  if (second != 'M' && second != 'm') { return false; }
+  ++probe.pos;
+  input = probe;
+  return true;
+}
+
 template <bool CheckConflicts>
 __device__ bool store_field_value(int& target, int value, uint8_t mask, uint8_t& seen_fields)
 {
@@ -507,14 +568,21 @@ __device__ bool walk_tokens(unsigned char const* p,
              store_field<CheckConflicts>(d, FLD_OFFSET, offset, seen_fields);
         break;
       }
+      case TOK_AM_PM: {
+        int hour = 0;
+        ok = read_am_pm(input, hour) && store_field<CheckConflicts>(d, FLD_HOUR, hour, seen_fields);
+        break;
+      }
       case TOK_LITERAL: ok = input.consume(t.a) || (t.a == 'T' && input.consume('t')); break;
       case TOK_SKIP_HT_WS:
         while (input.peek() == ' ' || input.peek() == '\t') {
           ++input.pos;
         }
         break;
+      case TOK_PRESERVE_LEADING: break;
       case TOK_TRAIL_EOF: ok = input.eof(); break;
       case TOK_TRAIL_NON_DIGIT: ok = !(input.peek() >= '0' && input.peek() <= '9'); break;
+      case TOK_TRAIL_ANY: break;
       default: ok = false; break;
     }
     if (!ok) { return false; }
@@ -620,7 +688,7 @@ struct parse_with_format_fn {
 
     if (parse_legacy) {
       if (has_leading_newline(p, end)) { return false; }
-      trim(p, pos, end);
+      if (parse_tokens[0].kind != TOK_PRESERVE_LEADING) { trim(p, pos, end); }
       if (pos >= end) { return false; }
     }
 
