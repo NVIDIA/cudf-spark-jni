@@ -19,6 +19,7 @@
 #include <cudf/utilities/default_stream.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/stream>
 
 namespace cudf_spark_jni {
@@ -39,8 +40,8 @@ namespace cudf_spark_jni {
 std::unique_ptr<cudf::column> random_uuids(
   int row_count,
   long seed,
-  long start_index                  = 0L,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  long start_index                 = 0L,
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 }  // namespace cudf_spark_jni

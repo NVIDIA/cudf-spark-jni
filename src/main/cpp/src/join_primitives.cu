@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "join_primitives.hpp"
 #include "nvtx_ranges.hpp"
 
@@ -34,6 +35,7 @@
 #include <rmm/exec_policy.hpp>
 
 #include <cuda/hierarchy>
+#include <cuda/memory_resource>
 #include <cuda/stream>
 #include <cuda_runtime_api.h>
 #include <thrust/copy.h>
@@ -97,7 +99,7 @@ filter_by_conditional_impl(cudf::device_span<cudf::size_type const> left_indices
                            cudf::ast::detail::expression_device_view device_expression_data,
                            cudf::size_type num_intermediates,
                            cuda::stream_ref stream,
-                           rmm::device_async_resource_ref mr)
+                           cuda::mr::device_resource_ref mr)
 {
   auto const num_pairs = left_indices.size();
   if (num_pairs == 0) {
@@ -185,13 +187,13 @@ sort_merge_inner_join(cudf::table_view const& left_keys,
                       cudf::sorted is_right_sorted,
                       cudf::null_equality compare_nulls,
                       cuda::stream_ref stream,
-                      rmm::device_async_resource_ref mr)
+                      cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
   // Validate inputs
-  CUDF_EXPECTS(left_keys.num_columns() > 0, "Left keys table must have at least one column");
-  CUDF_EXPECTS(right_keys.num_columns() > 0, "Right keys table must have at least one column");
+  JNI_EXPECTS(left_keys.num_columns() > 0, "Left keys table must have at least one column");
+  JNI_EXPECTS(right_keys.num_columns() > 0, "Right keys table must have at least one column");
 
   // Handle empty table cases
   if (left_keys.num_rows() == 0 || right_keys.num_rows() == 0) {
@@ -210,13 +212,13 @@ hash_inner_join(cudf::table_view const& left_keys,
                 cudf::table_view const& right_keys,
                 cudf::null_equality compare_nulls,
                 cuda::stream_ref stream,
-                rmm::device_async_resource_ref mr)
+                cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
   // Validate inputs
-  CUDF_EXPECTS(left_keys.num_columns() > 0, "Left keys table must have at least one column");
-  CUDF_EXPECTS(right_keys.num_columns() > 0, "Right keys table must have at least one column");
+  JNI_EXPECTS(left_keys.num_columns() > 0, "Left keys table must have at least one column");
+  JNI_EXPECTS(right_keys.num_columns() > 0, "Right keys table must have at least one column");
 
   // Handle empty table cases
   if (left_keys.num_rows() == 0 || right_keys.num_rows() == 0) {
@@ -242,12 +244,12 @@ filter_gather_maps_by_ast(cudf::device_span<cudf::size_type const> left_indices,
                           cudf::table_view const& right_table,
                           cudf::ast::expression const& binary_predicate,
                           cuda::stream_ref stream,
-                          rmm::device_async_resource_ref mr)
+                          cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
-  CUDF_EXPECTS(left_indices.size() == right_indices.size(),
-               "Left and right gather maps must have the same size");
+  JNI_EXPECTS(left_indices.size() == right_indices.size(),
+              "Left and right gather maps must have the same size");
 
   if (left_indices.size() == 0) {
     return {cuda::device_buffer<cudf::size_type>(stream, mr, 0, cuda::no_init),
@@ -264,8 +266,8 @@ filter_gather_maps_by_ast(cudf::device_span<cudf::size_type const> left_indices,
                                                            has_nulls,
                                                            stream,
                                                            cudf::get_current_device_resource_ref()};
-  CUDF_EXPECTS(parser.output_type().id() == cudf::type_id::BOOL8,
-               "The expression must produce a boolean output.");
+  JNI_EXPECTS(parser.output_type().id() == cudf::type_id::BOOL8,
+              "The expression must produce a boolean output.");
 
   // Create device views of tables
   auto left_table_view =
@@ -371,13 +373,13 @@ make_left_outer(cudf::device_span<cudf::size_type const> left_indices,
                 cudf::size_type left_table_size,
                 cudf::size_type right_table_size,
                 cuda::stream_ref stream,
-                rmm::device_async_resource_ref mr)
+                cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
-  CUDF_EXPECTS(left_indices.size() == right_indices.size(),
-               "Left and right gather maps must have the same size");
-  CUDF_EXPECTS(left_table_size >= 0 && right_table_size >= 0, "Table sizes must be non-negative");
+  JNI_EXPECTS(left_indices.size() == right_indices.size(),
+              "Left and right gather maps must have the same size");
+  JNI_EXPECTS(left_table_size >= 0 && right_table_size >= 0, "Table sizes must be non-negative");
 
   // Process left side to get match info
   auto [left_has_match, num_left_unmatched] =
@@ -418,13 +420,13 @@ make_full_outer(cudf::device_span<cudf::size_type const> left_indices,
                 cudf::size_type left_table_size,
                 cudf::size_type right_table_size,
                 cuda::stream_ref stream,
-                rmm::device_async_resource_ref mr)
+                cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
-  CUDF_EXPECTS(left_indices.size() == right_indices.size(),
-               "Left and right gather maps must have the same size");
-  CUDF_EXPECTS(left_table_size >= 0 && right_table_size >= 0, "Table sizes must be non-negative");
+  JNI_EXPECTS(left_indices.size() == right_indices.size(),
+              "Left and right gather maps must have the same size");
+  JNI_EXPECTS(left_table_size >= 0 && right_table_size >= 0, "Table sizes must be non-negative");
 
   // Process both sides to get match info
   auto [left_has_match, num_left_unmatched] =
@@ -482,7 +484,7 @@ cuda::device_buffer<cudf::size_type> make_semi(
   cudf::device_span<cudf::size_type const> left_indices,
   cudf::size_type left_table_size,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -526,7 +528,7 @@ cuda::device_buffer<cudf::size_type> make_anti(
   cudf::device_span<cudf::size_type const> left_indices,
   cudf::size_type left_table_size,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -573,7 +575,7 @@ cuda::device_buffer<cudf::size_type> make_anti(
 std::unique_ptr<cudf::column> get_matched_rows(cudf::device_span<cudf::size_type const> gather_map,
                                                cudf::size_type table_size,
                                                cuda::stream_ref stream,
-                                               rmm::device_async_resource_ref mr)
+                                               cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 

@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include "definitions.hpp"
+
 #include <cudf/types.hpp>
 
 namespace cudf_spark_jni::util {
@@ -28,7 +30,7 @@ namespace cudf_spark_jni::util {
  * @param chr Any single byte from a valid UTF-8 character
  * @return true if this is not the first byte of the character
  */
-CUDF_HOST_DEVICE constexpr bool is_utf8_continuation_char(unsigned char chr)
+JNI_HOST_DEVICE constexpr bool is_utf8_continuation_char(unsigned char chr)
 {
   // The (0xC0 & 0x80) bit pattern identifies a continuation byte of a character.
   return (chr & 0xC0) == 0x80;
@@ -44,7 +46,7 @@ CUDF_HOST_DEVICE constexpr bool is_utf8_continuation_char(unsigned char chr)
  * @param byte Byte from an encoded character.
  * @return Number of bytes.
  */
-CUDF_HOST_DEVICE constexpr cudf::size_type bytes_in_utf8_byte(uint8_t byte)
+JNI_HOST_DEVICE constexpr cudf::size_type bytes_in_utf8_byte(uint8_t byte)
 {
   return 1 + static_cast<cudf::size_type>((byte & 0xF0) == 0xF0)  // 4-byte character prefix
          + static_cast<cudf::size_type>((byte & 0xE0) == 0xE0)    // 3-byte character prefix
@@ -59,7 +61,7 @@ CUDF_HOST_DEVICE constexpr cudf::size_type bytes_in_utf8_byte(uint8_t byte)
  * @param[out] character Single char_utf8 value.
  * @return The number of bytes in the character
  */
-CUDF_HOST_DEVICE constexpr cudf::size_type to_char_utf8(char const* str, cudf::char_utf8& character)
+JNI_HOST_DEVICE constexpr cudf::size_type to_char_utf8(char const* str, cudf::char_utf8& character)
 {
   cudf::size_type const chr_width = bytes_in_utf8_byte(static_cast<uint8_t>(*str));
 
@@ -89,7 +91,7 @@ CUDF_HOST_DEVICE constexpr cudf::size_type to_char_utf8(char const* str, cudf::c
  * @param utf8_char Single UTF-8 character to convert.
  * @return Code-point for the UTF-8 character.
  */
-CUDF_HOST_DEVICE constexpr uint32_t utf8_to_codepoint(cudf::char_utf8 utf8_char)
+JNI_HOST_DEVICE constexpr uint32_t utf8_to_codepoint(cudf::char_utf8 utf8_char)
 {
   uint32_t unchr = 0;
   if (utf8_char < 0x0000'0080)  // single-byte pass thru

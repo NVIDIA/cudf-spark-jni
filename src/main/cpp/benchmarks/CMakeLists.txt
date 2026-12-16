@@ -30,6 +30,7 @@ target_include_directories(
   cudf_spark_jni_datagen
   PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>" "$<BUILD_INTERFACE:${CUDF_DIR}/cpp>"
          "$<BUILD_INTERFACE:${CUDF_DIR}/cpp/include>"
+         "$<BUILD_INTERFACE:${CUDF_SPARK_JNI_SOURCE_DIR}/src>"
 )
 
 ###################################################################################################

@@ -15,6 +15,7 @@
  */
 
 #include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 #include "map_utils.hpp"
 #include "nvtx_ranges.hpp"
 
@@ -36,11 +37,11 @@
 #include <rmm/device_scalar.hpp>
 #include <rmm/device_uvector.hpp>
 #include <rmm/exec_policy.hpp>
-#include <rmm/resource_ref.hpp>
 
 #include <cub/device/device_reduce.cuh>
 #include <cuda/buffer>
 #include <cuda/cmath>
+#include <cuda/memory_resource>
 #include <cuda/stream>
 #include <thrust/iterator/counting_iterator.h>
 #include <thrust/scan.h>
@@ -147,20 +148,20 @@ __global__ void build_gather_map_kernel(std::uint8_t const* row_state,
 //     offset 0; a non-zero key offset would silently misalign the bit indices).
 void validate_map_from_entries_input(cudf::column_view const& input, char const* fn_name)
 {
-  CUDF_EXPECTS(input.type().id() == cudf::type_id::LIST,
-               std::string{fn_name} + ": input must be a LIST column");
-  CUDF_EXPECTS(input.offset() == 0,
-               std::string{fn_name} + ": sliced input not supported; materialize first");
+  JNI_EXPECTS(input.type().id() == cudf::type_id::LIST,
+              std::string{fn_name} + ": input must be a LIST column");
+  JNI_EXPECTS(input.offset() == 0,
+              std::string{fn_name} + ": sliced input not supported; materialize first");
 
   auto const structs = cudf::lists_column_view(input).child();
-  CUDF_EXPECTS(structs.type().id() == cudf::type_id::STRUCT,
-               std::string{fn_name} + ": list child must be a STRUCT column");
-  CUDF_EXPECTS(structs.num_children() == 2,
-               std::string{fn_name} + ": struct must have exactly 2 children (KEY, VALUE)");
-  CUDF_EXPECTS(structs.offset() == 0,
-               std::string{fn_name} + ": list struct child must not be sliced");
-  CUDF_EXPECTS(structs.child(0).offset() == 0,
-               std::string{fn_name} + ": struct key child must not be sliced");
+  JNI_EXPECTS(structs.type().id() == cudf::type_id::STRUCT,
+              std::string{fn_name} + ": list child must be a STRUCT column");
+  JNI_EXPECTS(structs.num_children() == 2,
+              std::string{fn_name} + ": struct must have exactly 2 children (KEY, VALUE)");
+  JNI_EXPECTS(structs.offset() == 0,
+              std::string{fn_name} + ": list struct child must not be sliced");
+  JNI_EXPECTS(structs.child(0).offset() == 0,
+              std::string{fn_name} + ": struct key child must not be sliced");
 }
 
 // Runs Phase 1 (state collection) + the cub Max/Min reductions on row_state, then pulls
@@ -177,7 +178,7 @@ struct phase1_state_summary {
 phase1_state_summary run_phase1_state(cudf::column_view const& input,
                                       bool throw_on_null_key,
                                       cuda::stream_ref stream,
-                                      rmm::device_async_resource_ref temp_mr)
+                                      cuda::mr::device_resource_ref temp_mr)
 {
   auto const num_rows = input.size();
   auto const lists_cv = cudf::lists_column_view(input);
@@ -245,7 +246,7 @@ phase1_state_summary run_phase1_state(cudf::column_view const& input,
 bool is_valid_map(cudf::column_view const& input,
                   bool throw_on_null_key,
                   cuda::stream_ref stream,
-                  rmm::device_async_resource_ref mr)
+                  cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   validate_map_from_entries_input(input, "is_valid_map");
@@ -265,7 +266,7 @@ bool is_valid_map(cudf::column_view const& input,
 std::unique_ptr<cudf::column> map_from_entries(cudf::column_view const& input,
                                                bool throw_on_null_key,
                                                cuda::stream_ref stream,
-                                               rmm::device_async_resource_ref mr)
+                                               cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   validate_map_from_entries_input(input, "map_from_entries");

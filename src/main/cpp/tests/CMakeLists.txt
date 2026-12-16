@@ -32,13 +32,16 @@ target_link_libraries(
   )
 
 function(ConfigureTest CMAKE_TEST_NAME)
-    add_executable(${CMAKE_TEST_NAME} ${ARGN})
+    cmake_parse_arguments(_ARG "PUBLIC_HEADERS_ONLY" "" "" ${ARGN})
+    add_executable(${CMAKE_TEST_NAME} ${_ARG_UNPARSED_ARGUMENTS})
     target_compile_options(${CMAKE_TEST_NAME}
                 PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CUDF_CXX_FLAGS}>"
                         "$<$<COMPILE_LANGUAGE:CUDA>:${CUDF_CUDA_FLAGS}>")
-    target_include_directories(${CMAKE_TEST_NAME}
-                PRIVATE "$<BUILD_INTERFACE:${CUDF_SPARK_JNI_SOURCE_DIR}>"
-                        "$<BUILD_INTERFACE:${CUDF_SPARK_JNI_SOURCE_DIR}/src>")
+    if(NOT _ARG_PUBLIC_HEADERS_ONLY)
+      target_include_directories(${CMAKE_TEST_NAME}
+                  PRIVATE "$<BUILD_INTERFACE:${CUDF_SPARK_JNI_SOURCE_DIR}>"
+                          "$<BUILD_INTERFACE:${CUDF_SPARK_JNI_SOURCE_DIR}/src>")
+    endif()
     set_target_properties(
         ${CMAKE_TEST_NAME}
         PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/gtests>"
@@ -53,8 +56,13 @@ function(ConfigureTest CMAKE_TEST_NAME)
     target_compile_definitions(
         ${CMAKE_TEST_NAME} PRIVATE THRUST_FORCE_32_BIT_OFFSET_TYPE=1 CCCL_AVOID_SORT_UNROLL=1
     )
-    target_link_libraries(${CMAKE_TEST_NAME} PRIVATE cudf_spark_jni_test_common
-                                                     cudf_spark_jni)
+    if(_ARG_PUBLIC_HEADERS_ONLY OR NOT TARGET cudf_spark_jni)
+      target_link_libraries(${CMAKE_TEST_NAME} PRIVATE cudf_spark_jni_test_common
+                                                       cudf_spark::cudf_spark_lib)
+    else()
+      target_link_libraries(${CMAKE_TEST_NAME} PRIVATE cudf_spark_jni_test_common
+                                                       cudf_spark_jni)
+    endif()
     add_test(NAME ${CMAKE_TEST_NAME} COMMAND ${CMAKE_TEST_NAME})
     install(
         TARGETS ${CMAKE_TEST_NAME}
@@ -68,14 +76,42 @@ endfunction(ConfigureTest)
 ### test sources ##################################################################################
 ###################################################################################################
 
+if(BUILD_NATIVE_LIB)
+  ConfigureTest(CUDF_SPARK_LIB PUBLIC_HEADERS_ONLY
+      cudf_spark_lib.cpp)
+endif()
+
+set(_cuda_memcpy_extra_srcs)
+if(NOT TARGET cudf_spark_jni)
+  set(_cuda_memcpy_extra_srcs ../src/cuda_memcpy.cu)
+endif()
+
+ConfigureTest(CUDA_MEMCPY
+    cuda_memcpy_test.cu
+    ${_cuda_memcpy_extra_srcs})
+
+ConfigureTest(EXCEPTION_WITH_ROW_INDEX
+    exception_with_row_index.cpp)
+
+ConfigureTest(DEFINITIONS
+    definitions.cu)
+
+ConfigureTest(MULTIPLY
+    multiply.cpp)
+
+ConfigureTest(UTILITIES
+    utilities.cpp
+    ${_cuda_memcpy_extra_srcs})
+
+if(NOT TARGET cudf_spark_jni)
+  return()
+endif()
+
 ConfigureTest(CAST_STRING
     cast_string.cpp)
 
 ConfigureTest(CAST_DECIMAL_TO_STRING
     cast_decimal_to_string.cpp)
-
-ConfigureTest(EXCEPTION_WITH_ROW_INDEX
-    exception_with_row_index.cpp)
 
 ConfigureTest(FORMAT_FLOAT
     format_float.cpp)
@@ -101,9 +137,6 @@ ConfigureTest(BLOOM_FILTER
 
 ConfigureTest(TIMEZONES
     timezones.cpp)
-
-ConfigureTest(UTILITIES
-    utilities.cpp)
 
 ConfigureTest(PARSE_URI
     parse_uri.cpp)
@@ -141,9 +174,6 @@ ConfigureTest(HLLPP
 ConfigureTest(CONV
     number_converter.cpp)
 
-ConfigureTest(MULTIPLY
-    multiply.cpp)
-
 ConfigureTest(FROM_JSON
     from_json.cpp)
 
@@ -152,6 +182,3 @@ ConfigureTest(PAGEABLE_POOL
 
 ConfigureTest(GET_JSON_OBJECT
     get_json_object.cpp)
-
-ConfigureTest(CUDA_MEMCPY
-    cuda_memcpy_test.cu)

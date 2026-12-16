@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2023-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "hash.cuh"
 #include "hash.hpp"
 
@@ -25,6 +26,7 @@
 #include <rmm/exec_policy.hpp>
 
 #include <cuda/functional>
+#include <cuda/memory_resource>
 #include <cuda/std/array>
 #include <cuda/std/bit>
 #include <cuda/std/utility>
@@ -362,7 +364,7 @@ class device_row_hasher {
       __device__ hash_value_type operator()(cudf::column_device_view const&,
                                             cudf::size_type) const noexcept
       {
-        CUDF_UNREACHABLE("Unsupported type for xxhash64");
+        JNI_UNREACHABLE("Unsupported type for xxhash64");
       }
     };
 
@@ -543,11 +545,11 @@ void check_nested_depth(cudf::table_view const& input)
 
   for (auto i = 0; i < input.num_columns(); i++) {
     cudf::column_view const& col = input.column(i);
-    CUDF_EXPECTS(get_nested_depth(col) <= MAX_STACK_DEPTH,
-                 "The " + std::to_string(i) +
-                   "-th column exceeds the maximum allowed nested depth. " +
-                   "Current depth: " + std::to_string(get_nested_depth(col)) + ", " +
-                   "Maximum allowed depth: " + std::to_string(MAX_STACK_DEPTH));
+    JNI_EXPECTS(get_nested_depth(col) <= MAX_STACK_DEPTH,
+                "The " + std::to_string(i) +
+                  "-th column exceeds the maximum allowed nested depth. " +
+                  "Current depth: " + std::to_string(get_nested_depth(col)) + ", " +
+                  "Maximum allowed depth: " + std::to_string(MAX_STACK_DEPTH));
   }
 }
 
@@ -556,7 +558,7 @@ void check_nested_depth(cudf::table_view const& input)
 std::unique_ptr<cudf::column> xxhash64(cudf::table_view const& input,
                                        int64_t _seed,
                                        cuda::stream_ref stream,
-                                       rmm::device_async_resource_ref mr)
+                                       cuda::mr::device_resource_ref mr)
 {
   hash_value_type seed = static_cast<hash_value_type>(_seed);
 

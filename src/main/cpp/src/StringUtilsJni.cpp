@@ -15,7 +15,7 @@
  */
 
 #include "cudf_jni_apis.hpp"
-#include "exception_with_row_index.hpp"
+#include "exception_with_row_index_jni.hpp"
 #include "like.hpp"
 #include "reverse_strings.hpp"
 #include "uuid.hpp"

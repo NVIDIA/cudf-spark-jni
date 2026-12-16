@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include "definitions.hpp"
+
 #include <cudf/types.hpp>
 
 #include <cuda/iterator>
@@ -45,8 +47,8 @@ namespace cudf_spark_jni::util {
  * @return A transform iterator that applies `f` to a counting iterator
  */
 template <typename CountingIterType, typename UnaryFunction>
-CUDF_HOST_DEVICE inline auto make_counting_transform_iterator(CountingIterType start,
-                                                              UnaryFunction f)
+JNI_HOST_DEVICE inline auto make_counting_transform_iterator(CountingIterType start,
+                                                             UnaryFunction f)
 {
   // Check if the `start` for counting_iterator is of size_type or a smaller integral type
   static_assert(

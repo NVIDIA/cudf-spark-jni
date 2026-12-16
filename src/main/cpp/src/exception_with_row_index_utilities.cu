@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2023-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "definitions.hpp"
 #include "exception_with_row_index.hpp"
 #include "exception_with_row_index_utilities.hpp"
 
@@ -47,11 +48,13 @@ __device__ bool is_null(cudf::bitmask_type const* mask, cudf::size_type idx)
  */
 struct row_invalid_unary_fn {
   cudf::bitmask_type const* input_mask;
+  cudf::size_type input_offset;
   cudf::bitmask_type const* result_mask;
+  cudf::size_type result_offset;
 
   __device__ bool operator()(cudf::size_type idx) const
   {
-    return is_not_null(input_mask, idx) && is_null(result_mask, idx);
+    return is_not_null(input_mask, idx + input_offset) && is_null(result_mask, idx + result_offset);
   }
 };
 
@@ -61,13 +64,17 @@ struct row_invalid_unary_fn {
  */
 struct row_invalid_binary_fn {
   cudf::bitmask_type const* input_mask1;
+  cudf::size_type input_offset1;
   cudf::bitmask_type const* input_mask2;
+  cudf::size_type input_offset2;
   cudf::bitmask_type const* result_mask;
+  cudf::size_type result_offset;
 
   __device__ bool operator()(cudf::size_type idx) const
   {
-    return is_not_null(input_mask1, idx) && is_not_null(input_mask2, idx) &&
-           is_null(result_mask, idx);
+    return is_not_null(input_mask1, idx + input_offset1) &&
+           is_not_null(input_mask2, idx + input_offset2) &&
+           is_null(result_mask, idx + result_offset);
   }
 };
 
@@ -77,14 +84,20 @@ struct row_invalid_binary_fn {
  */
 struct row_invalid_ternary_fn {
   cudf::bitmask_type const* input_mask1;
+  cudf::size_type input_offset1;
   cudf::bitmask_type const* input_mask2;
+  cudf::size_type input_offset2;
   cudf::bitmask_type const* input_mask3;
+  cudf::size_type input_offset3;
   cudf::bitmask_type const* result_mask;
+  cudf::size_type result_offset;
 
   __device__ bool operator()(cudf::size_type idx) const
   {
-    return is_not_null(input_mask1, idx) && is_not_null(input_mask2, idx) &&
-           is_not_null(input_mask3, idx) && is_null(result_mask, idx);
+    return is_not_null(input_mask1, idx + input_offset1) &&
+           is_not_null(input_mask2, idx + input_offset2) &&
+           is_not_null(input_mask3, idx + input_offset3) &&
+           is_null(result_mask, idx + result_offset);
   }
 };
 
@@ -94,20 +107,20 @@ void throw_row_error_if_any(cudf::column_view const& input,
                             cudf::column_view const& result,
                             cuda::stream_ref stream)
 {
-  CUDF_EXPECTS(input.size() == result.size(),
-               "The row counts of the input and result columns must match.");
+  JNI_EXPECTS(input.size() == result.size(),
+              "The row counts of the input and result columns must match.");
   if (result.size() == 0) {
     // No rows to check, so no errors.
     return;
   }
   if (result.null_count() > input.null_count()) {
-    auto const itr_begin = thrust::make_counting_iterator(0);
-    auto const itr_end   = thrust::make_counting_iterator(result.size());
-    auto const first_row_idx_with_error =
-      thrust::find_if(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
-                      itr_begin,
-                      itr_end,
-                      row_invalid_unary_fn{input.null_mask(), result.null_mask()});
+    auto const itr_begin                = thrust::make_counting_iterator(0);
+    auto const itr_end                  = thrust::make_counting_iterator(result.size());
+    auto const first_row_idx_with_error = thrust::find_if(
+      rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
+      itr_begin,
+      itr_end,
+      row_invalid_unary_fn{input.null_mask(), input.offset(), result.null_mask(), result.offset()});
     auto const has_error = first_row_idx_with_error != itr_end;
     if (has_error) { throw cudf_spark_jni::exception_with_row_index(*first_row_idx_with_error); }
   }
@@ -118,19 +131,24 @@ void throw_row_error_if_any(cudf::column_view const& input1,
                             cudf::column_view const& result,
                             cuda::stream_ref stream)
 {
-  CUDF_EXPECTS((input1.size() == input2.size() && input2.size() == result.size()),
-               "The row counts of the input and result columns must match.");
+  JNI_EXPECTS((input1.size() == input2.size() && input2.size() == result.size()),
+              "The row counts of the input and result columns must match.");
   if (result.size() == 0) {
     // No rows to check, so no errors.
     return;
   }
-  auto const itr_begin                = thrust::make_counting_iterator(0);
-  auto const itr_end                  = thrust::make_counting_iterator(result.size());
-  auto const first_row_idx_with_error = thrust::find_if(
-    rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
-    itr_begin,
-    itr_end,
-    row_invalid_binary_fn{input1.null_mask(), input2.null_mask(), result.null_mask()});
+  auto const itr_begin = thrust::make_counting_iterator(0);
+  auto const itr_end   = thrust::make_counting_iterator(result.size());
+  auto const first_row_idx_with_error =
+    thrust::find_if(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
+                    itr_begin,
+                    itr_end,
+                    row_invalid_binary_fn{input1.null_mask(),
+                                          input1.offset(),
+                                          input2.null_mask(),
+                                          input2.offset(),
+                                          result.null_mask(),
+                                          result.offset()});
   auto const has_error = first_row_idx_with_error != itr_end;
   if (has_error) { throw cudf_spark_jni::exception_with_row_index(*first_row_idx_with_error); }
 }
@@ -141,21 +159,27 @@ void throw_row_error_if_any(cudf::column_view const& input1,
                             cudf::column_view const& result,
                             cuda::stream_ref stream)
 {
-  CUDF_EXPECTS((input1.size() == input2.size() && input2.size() == input3.size() &&
-                input3.size() == result.size()),
-               "The row counts of the input and result columns must match.");
+  JNI_EXPECTS((input1.size() == input2.size() && input2.size() == input3.size() &&
+               input3.size() == result.size()),
+              "The row counts of the input and result columns must match.");
   if (result.size() == 0) {
     // No rows to check, so no errors.
     return;
   }
-  auto const itr_begin                = thrust::make_counting_iterator(0);
-  auto const itr_end                  = thrust::make_counting_iterator(result.size());
-  auto const first_row_idx_with_error = thrust::find_if(
-    rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
-    itr_begin,
-    itr_end,
-    row_invalid_ternary_fn{
-      input1.null_mask(), input2.null_mask(), input3.null_mask(), result.null_mask()});
+  auto const itr_begin = thrust::make_counting_iterator(0);
+  auto const itr_end   = thrust::make_counting_iterator(result.size());
+  auto const first_row_idx_with_error =
+    thrust::find_if(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
+                    itr_begin,
+                    itr_end,
+                    row_invalid_ternary_fn{input1.null_mask(),
+                                           input1.offset(),
+                                           input2.null_mask(),
+                                           input2.offset(),
+                                           input3.null_mask(),
+                                           input3.offset(),
+                                           result.null_mask(),
+                                           result.offset()});
   auto const has_error = first_row_idx_with_error != itr_end;
   if (has_error) { throw cudf_spark_jni::exception_with_row_index(*first_row_idx_with_error); }
 }
@@ -165,16 +189,16 @@ void throw_row_error_if_any(cudf::column_view const& input1,
                             cudf::column_view const& result,
                             cuda::stream_ref stream)
 {
-  CUDF_EXPECTS(input1.size() == result.size(),
-               "The row counts of the input and result columns must match.");
+  JNI_EXPECTS(input1.size() == result.size(),
+              "The row counts of the input and result columns must match.");
 
   if (input2.is_valid(stream)) {
     // scalar is not null, only need to check the `input1` and `result` columns.
     throw_row_error_if_any(input1, result, stream);
   } else {
     // scalar is null
-    CUDF_EXPECTS(result.null_count() == result.size(),
-                 "If the scalar is null, the result must be all null.");
+    JNI_EXPECTS(result.null_count() == result.size(),
+                "If the scalar is null, the result must be all null.");
   }
 }
 
