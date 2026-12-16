@@ -14,8 +14,6 @@
  * limitations under the License.
  */
 #include "definitions.hpp"
-#include "exception_with_row_index.hpp"
-#include "exception_with_row_index_utilities.hpp"
 
 #include <cudf/scalar/scalar.hpp>
 #include <cudf/utilities/bit.hpp>
@@ -26,6 +24,9 @@
 #include <cuda/stream>
 #include <thrust/find.h>
 #include <thrust/iterator/counting_iterator.h>
+
+#include <cudf_spark/exception_with_row_index.hpp>
+#include <cudf_spark/exception_with_row_index_utilities.hpp>
 
 namespace cudf_spark_jni {
 

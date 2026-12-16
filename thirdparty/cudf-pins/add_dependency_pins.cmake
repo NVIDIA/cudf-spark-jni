@@ -15,11 +15,13 @@
 #
 
 if(NOT DEFINED rapids-cmake-dir)
-  include(../cudf/cmake/rapids_config.cmake)
+  include("${CMAKE_CURRENT_LIST_DIR}/../cudf/cmake/rapids_config.cmake")
 endif()
 
 include(rapids-cpm)
-rapids_cpm_init()
+if(PROJECT_IS_TOP_LEVEL)
+  rapids_cpm_init()
+endif()
 
 function(add_override_if_requested)
   if(CUDF_DEPENDENCY_PIN_MODE STREQUAL pinned)

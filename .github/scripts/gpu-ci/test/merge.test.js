@@ -389,10 +389,10 @@ test('selectMergeSuites: diffs only PR changes on verified merge-sha and tolerat
     assert.equal(outputs.suites, '["jni"]');
     assert.equal(outputs['required-jobs'], '["select","gpu-test"]');
 
-    // Disabled GPU suite in catalog is skipped cleanly without breaking selection
+    // Disabled GPU suites in catalog are skipped cleanly without breaking selection
     const pausedGpuRepo = makeTempMergeRepo({
       prChanges: [['.github/workflows/gpu-ci-worker.yml', '# edited\n']],
-      disableSuites: {'.github/gpu-ci-suites.json': ['jni']},
+      disableSuites: {'.github/gpu-ci-suites.json': ['jni', 'cpp-standalone']},
     });
     try {
       const paused = makeCore();
@@ -415,6 +415,33 @@ test('selectMergeSuites: diffs only PR changes on verified merge-sha and tolerat
       assert.equal(paused.outputs['required-jobs'], '["select"]');
     } finally {
       pausedGpuRepo.cleanup();
+    }
+
+    // Editing cpp/lib/ selects both jni and cpp-standalone
+    const cppLibRepo = makeTempMergeRepo({
+      prChanges: [['cpp/lib/CMakeLists.txt', '# standalone\n']],
+    });
+    try {
+      const cppLibOut = makeCore();
+      await selectMergeSuites({
+        github: {rest: {pulls: {get: async () => ({data: {
+          number: 42, state: 'open', title: 'cpp/lib change',
+          head: {sha: cppLibRepo.headSha}, base: {ref: 'main', sha: cppLibRepo.baseSha},
+        }})}}},
+        context: {repo: REPO, ref: 'refs/heads/pull-request/42', sha: cppLibRepo.headSha},
+        core: cppLibOut.core,
+        baseBranch: 'main',
+        baseSha: cppLibRepo.baseSha,
+        mergeSha: cppLibRepo.mergeSha,
+        catalogPath: '.github/gpu-ci-suites.json',
+        selectorJob: 'select',
+        selectSuites: localSelectSuites,
+        cwd: cppLibRepo.dir,
+      });
+      assert.equal(cppLibOut.outputs.suites, '["jni","cpp-standalone"]');
+      assert.equal(cppLibOut.outputs['required-jobs'], '["select","gpu-test","cpp-standalone-test"]');
+    } finally {
+      cppLibRepo.cleanup();
     }
 
     // Reject checkout verification mismatch and PR head change

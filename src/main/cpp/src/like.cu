@@ -15,7 +15,6 @@
  */
 
 #include "definitions.hpp"
-#include "exception_with_row_index.hpp"
 #include "like.hpp"
 #include "nvtx_ranges.hpp"
 
@@ -30,6 +29,8 @@
 #include <cuda/memory_resource>
 #include <thrust/find.h>
 #include <thrust/iterator/counting_iterator.h>
+
+#include <cudf_spark/exception_with_row_index.hpp>
 
 namespace cudf_spark_jni {
 namespace detail {

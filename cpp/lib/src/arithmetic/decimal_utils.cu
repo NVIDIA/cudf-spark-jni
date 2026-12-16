@@ -14,7 +14,6 @@
  * limitations under the License.
  */
 
-#include "decimal_utils.hpp"
 #include "definitions.hpp"
 
 #include <cudf/column/column_device_view.cuh>
@@ -38,6 +37,8 @@
 #include <cuda/std/limits>
 #include <cuda/stream>
 #include <thrust/tabulate.h>
+
+#include <cudf_spark/decimal_utils.hpp>
 
 #include <algorithm>
 #include <cmath>

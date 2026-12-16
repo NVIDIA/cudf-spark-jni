@@ -17,8 +17,9 @@
 #include "cudf_jni_apis.hpp"
 #include "exception_with_row_index_jni.hpp"
 #include "jni_utils.hpp"
-#include "multiply.hpp"
-#include "round_float.hpp"
+
+#include <cudf_spark/multiply.hpp>
+#include <cudf_spark/round_float.hpp>
 
 #include <bit>
 

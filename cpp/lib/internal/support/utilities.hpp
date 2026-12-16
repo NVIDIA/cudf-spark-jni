@@ -16,18 +16,19 @@
 
 #pragma once
 
-#include <cudf/column/column_device_view.cuh>
-#include <cudf/scalar/scalar_device_view.cuh>
 #include <cudf/types.hpp>
 #include <cudf/utilities/default_stream.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 #include <cudf/utilities/span.hpp>
 
-#include <rmm/device_uvector.hpp>
-
 #include <cuda/buffer>
 #include <cuda/memory_resource>
 #include <cuda/stream>
+
+#include <cstdint>
+#include <memory>
+#include <type_traits>
+#include <vector>
 
 namespace cudf_spark_jni {
 

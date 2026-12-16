@@ -14,9 +14,9 @@
  * limitations under the License.
  */
 
-#include "../nvtx_ranges.hpp"
 #include "definitions.hpp"
 #include "iceberg_bucket.hpp"
+#include "nvtx_ranges.hpp"
 
 #include <cudf/column/column_device_view.cuh>
 #include <cudf/column/column_factories.hpp>

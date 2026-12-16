@@ -15,6 +15,7 @@
  */
 
 #include "definitions.hpp"
+#include "utilities.hpp"
 
 #include <cudf/detail/utilities/vector_factories.hpp>
 #include <cudf/null_mask.hpp>
