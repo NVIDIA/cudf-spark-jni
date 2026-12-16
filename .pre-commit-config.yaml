@@ -51,14 +51,14 @@ repos:
         entry: '\bcudaMemcpy(?:HostToHost|HostToDevice|DeviceToHost|DeviceToDevice)\b'
         language: pygrep
         types_or: [c, c++, cuda]
-        files: '^src/main/cpp/'
+        files: '^(cpp|src/main/cpp)/'
       - id: use-rmm-exec-policy-nosync
         name: Use rmm::exec_policy_nosync
         description: Enforce rmm::exec_policy_nosync instead of rmm::exec_policy
         entry: '\brmm::exec_policy\s*\('
         language: pygrep
         types_or: [c, c++, cuda]
-        files: '^src/main/cpp/'
+        files: '^(cpp|src/main/cpp)/'
   - repo: https://github.com/rapidsai/pre-commit-hooks
     rev: v1.6.0
     hooks:

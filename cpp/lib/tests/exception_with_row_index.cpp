@@ -14,15 +14,14 @@
  * limitations under the License.
  */
 
-#include "exception_with_row_index.hpp"
-
-#include "exception_with_row_index_utilities.hpp"
-
 #include <cudf_test/base_fixture.hpp>
 #include <cudf_test/column_wrapper.hpp>
 
 #include <cudf/copying.hpp>
 #include <cudf/scalar/scalar_factories.hpp>
+
+#include <cudf_spark/exception_with_row_index.hpp>
+#include <cudf_spark/exception_with_row_index_utilities.hpp>
 
 struct ErrorAtRowTests : public cudf::test::BaseFixture {};
 

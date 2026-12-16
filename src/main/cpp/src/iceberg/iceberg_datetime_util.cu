@@ -14,11 +14,11 @@
  * limitations under the License.
  */
 
-#include "../nvtx_ranges.hpp"
 #include "datetime_utils.cuh"
 #include "definitions.hpp"
 #include "iceberg_datetime_util.hpp"
 #include "integer_utils.cuh"
+#include "nvtx_ranges.hpp"
 
 #include <cudf/column/column_factories.hpp>
 #include <cudf/null_mask.hpp>

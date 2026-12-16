@@ -17,8 +17,8 @@
 #pragma once
 
 #include "cudf_jni_apis.hpp"
-#include "exception_with_row_index.hpp"
 
+#include <cudf_spark/exception_with_row_index.hpp>
 #include <jni.h>
 
 namespace cudf_spark_jni {

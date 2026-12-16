@@ -33,11 +33,11 @@
 #include <cuda/stream>
 #include <cuda_runtime_api.h>
 
-#include <cudf_spark_jni/decimal_utils.hpp>
-#include <cudf_spark_jni/exception_with_row_index.hpp>
-#include <cudf_spark_jni/exception_with_row_index_utilities.hpp>
-#include <cudf_spark_jni/multiply.hpp>
-#include <cudf_spark_jni/round_float.hpp>
+#include <cudf_spark/decimal_utils.hpp>
+#include <cudf_spark/exception_with_row_index.hpp>
+#include <cudf_spark/exception_with_row_index_utilities.hpp>
+#include <cudf_spark/multiply.hpp>
+#include <cudf_spark/round_float.hpp>
 
 #include <chrono>
 #include <cstdint>

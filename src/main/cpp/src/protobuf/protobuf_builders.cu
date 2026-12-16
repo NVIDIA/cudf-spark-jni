@@ -829,7 +829,7 @@ std::unique_ptr<cudf::column> build_nested_struct_column(
                                           num_child_fields};
 
     auto valid_fn = [loc_provider, has_def] __device__(cudf::size_type row) {
-      return has_def || loc_provider.valid(row);
+      return has_def ? loc_provider.parent_locations[row].is_present() : loc_provider.valid(row);
     };
     auto const request =
       protobuf_field_decode_request{context, input.message_data, child_schema_idx, input.num_rows};

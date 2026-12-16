@@ -15,9 +15,7 @@
  */
 
 #include "definitions.hpp"
-#include "exception_with_row_index.hpp"
 #include "nvtx_ranges.hpp"
-#include "round_float.hpp"
 
 #include <cudf/column/column_device_view.cuh>
 #include <cudf/column/column_factories.hpp>
@@ -36,6 +34,9 @@
 #include <thrust/find.h>
 #include <thrust/iterator/counting_iterator.h>
 #include <thrust/transform.h>
+
+#include <cudf_spark/exception_with_row_index.hpp>
+#include <cudf_spark/round_float.hpp>
 
 #include <cmath>
 #include <cstdint>

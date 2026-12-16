@@ -17,11 +17,7 @@
 include(CMakeFindDependencyMacro)
 
 find_dependency(CUDAToolkit)
-find_dependency(cudf)
-# Note: Do not call find_dependency(nvtx3) here. Static libcudf installs pull nvtx3 via rmm,
-# while default shared libcudf installs (CUDF_INSTALL_LIBRARY_DEPS=OFF) bundle include/nvtx3/
-# directly under cudf::cudf's include directories without exporting a standalone nvtx3 package.
-find_package(nvtx3 QUIET)
+find_dependency(cudf @cudf_VERSION@ EXACT CONFIG)
 
 include("${CMAKE_CURRENT_LIST_DIR}/cudf_spark_lib-targets.cmake")
 

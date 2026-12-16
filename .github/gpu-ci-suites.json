@@ -4,6 +4,7 @@
       "enabled": true,
       "comment": "Run CUDA 12/13 amd64/arm64 native/Java tests and fuzzing for JNI source, build inputs and GPU CI configuration. To pause, set enabled to false and record the reason here.",
       "paths": [
+        "cpp/",
         "src/",
         "thirdparty/",
         "patches/",
@@ -27,6 +28,29 @@
       ],
       "architectures": ["amd64", "arm64"],
       "jobs": ["gpu-test"]
+    },
+    "cpp-standalone": {
+      "enabled": true,
+      "comment": "Run JDK-masked standalone cmake -S cpp/lib build, CTest, relocated install and external LANGUAGES CXX GPU consumer check.",
+      "paths": [
+        "cpp/lib/",
+        "thirdparty/",
+        "patches/",
+        "ci/",
+        ".gitmodules",
+        ".github/image-builds.json",
+        ".github/gpu-ci-suites.json",
+        ".github/scripts/gpu-ci/",
+        ".github/workflows/gpu-ci.yml",
+        ".github/workflows/gpu-ci-worker.yml"
+      ],
+      "exclude_paths": [
+        "**/*.md",
+        ".github/**/*.md",
+        ".github/scripts/gpu-ci/test/"
+      ],
+      "architectures": ["amd64"],
+      "jobs": ["cpp-standalone-test"]
     }
   }
 }
