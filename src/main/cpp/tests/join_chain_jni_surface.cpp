@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
+
 #include <cudf_test/base_fixture.hpp>
 #include <cudf_test/column_utilities.hpp>
 #include <cudf_test/column_wrapper.hpp>
@@ -50,11 +52,11 @@ std::unique_ptr<cudf::selection> explicit_selection(
 {
   auto map = cuda::device_buffer<cudf::size_type>(
     test_stream, cudf::get_current_device_resource_ref(), host_map.size(), cuda::no_init);
-  CUDF_CUDA_TRY(cudaMemcpyAsync(map.data(),
-                                host_map.data(),
-                                host_map.size() * sizeof(cudf::size_type),
-                                cudaMemcpyDefault,
-                                test_stream.get()));
+  JNI_CUDA_TRY(cudaMemcpyAsync(map.data(),
+                               host_map.data(),
+                               host_map.size() * sizeof(cudf::size_type),
+                               cudaMemcpyDefault,
+                               test_stream.get()));
   auto presence =
     cuda::device_buffer<cudf::bitmask_type>(test_stream, cudf::get_current_device_resource_ref());
   if (not absent_rows.empty()) {
@@ -65,13 +67,13 @@ std::unique_ptr<cudf::selection> explicit_selection(
     }
     presence = cuda::device_buffer<cudf::bitmask_type>(
       test_stream, cudf::get_current_device_resource_ref(), words.size(), cuda::no_init);
-    CUDF_CUDA_TRY(cudaMemcpyAsync(presence.data(),
-                                  words.data(),
-                                  words.size() * sizeof(cudf::bitmask_type),
-                                  cudaMemcpyDefault,
-                                  test_stream.get()));
+    JNI_CUDA_TRY(cudaMemcpyAsync(presence.data(),
+                                 words.data(),
+                                 words.size() * sizeof(cudf::bitmask_type),
+                                 cudaMemcpyDefault,
+                                 test_stream.get()));
   }
-  CUDF_CUDA_TRY(cudaStreamSynchronize(test_stream.get()));
+  JNI_CUDA_TRY(cudaStreamSynchronize(test_stream.get()));
   return std::make_unique<cudf::selection>(std::move(map), std::move(presence));
 }
 
@@ -130,12 +132,12 @@ TEST_F(JoinChainJniSurfaceTest, SeedShapesProbeParity)
     auto const& axis = view.maps[0];
     EXPECT_EQ(axis.kind, cudf::row_map_kind::EXPLICIT);
     auto host = std::vector<cudf::size_type>(axis.map.size());
-    CUDF_CUDA_TRY(cudaMemcpyAsync(host.data(),
-                                  axis.map.data(),
-                                  host.size() * sizeof(cudf::size_type),
-                                  cudaMemcpyDefault,
-                                  test_stream.get()));
-    CUDF_CUDA_TRY(cudaStreamSynchronize(test_stream.get()));
+    JNI_CUDA_TRY(cudaMemcpyAsync(host.data(),
+                                 axis.map.data(),
+                                 host.size() * sizeof(cudf::size_type),
+                                 cudaMemcpyDefault,
+                                 test_stream.get()));
+    JNI_CUDA_TRY(cudaStreamSynchronize(test_stream.get()));
     return host;
   }();
   // The composed fact axis resolves through the seed ({2,0,1}, position 0 absent): the
@@ -149,12 +151,12 @@ TEST_F(JoinChainJniSurfaceTest, SeedShapesProbeParity)
     EXPECT_EQ(axis.kind, cudf::row_map_kind::EXPLICIT);
     EXPECT_EQ(axis.presence.size(), std::size_t{1});
     auto host = std::vector<cudf::bitmask_type>(axis.presence.size());
-    CUDF_CUDA_TRY(cudaMemcpyAsync(host.data(),
-                                  axis.presence.data(),
-                                  host.size() * sizeof(cudf::bitmask_type),
-                                  cudaMemcpyDefault,
-                                  test_stream.get()));
-    CUDF_CUDA_TRY(cudaStreamSynchronize(test_stream.get()));
+    JNI_CUDA_TRY(cudaMemcpyAsync(host.data(),
+                                 axis.presence.data(),
+                                 host.size() * sizeof(cudf::bitmask_type),
+                                 cudaMemcpyDefault,
+                                 test_stream.get()));
+    JNI_CUDA_TRY(cudaStreamSynchronize(test_stream.get()));
     return host;
   }();
   EXPECT_EQ(dim_bits[0] & cudf::bitmask_type{1}, cudf::bitmask_type{0});

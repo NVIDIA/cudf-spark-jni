@@ -15,6 +15,7 @@
  */
 
 #include "cudf_jni_apis.hpp"
+#include "definitions.hpp"
 
 #include <cudf/join/hash_join.hpp>
 #include <cudf/selection.hpp>
@@ -91,29 +92,29 @@ cudf::row_map_view make_axis_view(cudf::size_type num_rows,
                                   jint offset,
                                   jint stride)
 {
-  CUDF_EXPECTS(kind == AXIS_IDENTITY || kind == AXIS_EXPLICIT || kind == AXIS_STRIDED,
-               "Invalid axis kind");
+  JNI_EXPECTS(kind == AXIS_IDENTITY || kind == AXIS_EXPLICIT || kind == AXIS_STRIDED,
+              "Invalid axis kind");
   // Lengths arrive as jlong byte counts from Java; a negative or >2GiB value must fail
   // loudly instead of truncating or wrapping through the std::size_t casts below.
-  CUDF_EXPECTS(map_len >= 0 && presence_len >= 0, "Axis buffer length is negative");
-  CUDF_EXPECTS(map_len <= INT32_MAX && presence_len <= INT32_MAX,
-               "Axis buffer exceeds the 2GiB size_type range");
-  CUDF_EXPECTS((map_addr != 0 || map_len == 0) && (presence_addr != 0 || presence_len == 0),
-               "A non-empty buffer must carry a valid device address");
-  CUDF_EXPECTS(map_len % 4 == 0 && presence_len % 4 == 0,
-               "Axis map and presence buffers must be INT32-aligned");
-  CUDF_EXPECTS(kind != AXIS_IDENTITY || (map_len == 0 && presence_len == 0),
-               "An identity axis carries neither a map nor a presence buffer: its seed "
-               "installs an identity fact axis, so either buffer would be silently dropped");
-  CUDF_EXPECTS(kind != AXIS_STRIDED || (map_len == 0 && presence_len == 0),
-               "A strided axis carries neither a map nor a presence buffer: its seed "
-               "materializes the stride, so either buffer would be silently dropped");
+  JNI_EXPECTS(map_len >= 0 && presence_len >= 0, "Axis buffer length is negative");
+  JNI_EXPECTS(map_len <= INT32_MAX && presence_len <= INT32_MAX,
+              "Axis buffer exceeds the 2GiB size_type range");
+  JNI_EXPECTS((map_addr != 0 || map_len == 0) && (presence_addr != 0 || presence_len == 0),
+              "A non-empty buffer must carry a valid device address");
+  JNI_EXPECTS(map_len % 4 == 0 && presence_len % 4 == 0,
+              "Axis map and presence buffers must be INT32-aligned");
+  JNI_EXPECTS(kind != AXIS_IDENTITY || (map_len == 0 && presence_len == 0),
+              "An identity axis carries neither a map nor a presence buffer: its seed "
+              "installs an identity fact axis, so either buffer would be silently dropped");
+  JNI_EXPECTS(kind != AXIS_STRIDED || (map_len == 0 && presence_len == 0),
+              "A strided axis carries neither a map nor a presence buffer: its seed "
+              "materializes the stride, so either buffer would be silently dropped");
   switch (kind) {
     case AXIS_IDENTITY: {
       return cudf::row_map_view{cudf::row_map_kind::IDENTITY, 0, 1, {}, {}, false};
     }
     case AXIS_STRIDED: {
-      CUDF_EXPECTS(stride >= 1, "Strided axis requires a positive stride");
+      JNI_EXPECTS(stride >= 1, "Strided axis requires a positive stride");
       return cudf::row_map_view{cudf::row_map_kind::STRIDED,
                                 static_cast<cudf::size_type>(offset),
                                 static_cast<cudf::size_type>(stride),
@@ -122,11 +123,11 @@ cudf::row_map_view make_axis_view(cudf::size_type num_rows,
                                 false};
     }
     default: {
-      CUDF_EXPECTS(static_cast<std::size_t>(map_len) / 4 == static_cast<std::size_t>(num_rows),
-                   "Explicit axis map length must match the selection row count");
-      CUDF_EXPECTS(presence_len == 0 || static_cast<std::size_t>(presence_len) * 8 >=
-                                          static_cast<std::size_t>(num_rows),
-                   "Axis presence buffer does not cover the selection row count");
+      JNI_EXPECTS(static_cast<std::size_t>(map_len) / 4 == static_cast<std::size_t>(num_rows),
+                  "Explicit axis map length must match the selection row count");
+      JNI_EXPECTS(presence_len == 0 || static_cast<std::size_t>(presence_len) * 8 >=
+                                         static_cast<std::size_t>(num_rows),
+                  "Axis presence buffer does not cover the selection row count");
       return cudf::row_map_view{
         cudf::row_map_kind::EXPLICIT,
         0,
@@ -153,7 +154,7 @@ cudf::row_map_view make_axis_view(cudf::size_type num_rows,
 cudf::selection_view chain_fact_view(cudf::join_chain const& chain)
 {
   auto const full = chain.view();
-  CUDF_EXPECTS(not full.maps.empty(), "A chain always carries at least one axis");
+  JNI_EXPECTS(not full.maps.empty(), "A chain always carries at least one axis");
   return cudf::selection_view{
     full.num_rows, std::span<cudf::row_map_view const>{full.maps.data(), 1}, full.segments};
 }
@@ -570,18 +571,18 @@ Java_com_nvidia_spark_rapids_jni_JoinChain_nativeChainMaterialize(JNIEnv* env,
     auto n_binding_columns = cudf::jni::native_jintArray(env, j_binding_columns);
 
     auto const num_axes = static_cast<cudf::size_type>(sources.size());
-    CUDF_EXPECTS(num_axes > 0, "At least one source table is required");
-    CUDF_EXPECTS(n_binding_sources.size() == n_binding_columns.size(),
-                 "binding_sources and binding_columns must have the same length");
-    CUDF_EXPECTS(static_cast<cudf::size_type>(chain.view().maps.size()) == num_axes,
-                 "Chain axis count must match the source count");
+    JNI_EXPECTS(num_axes > 0, "At least one source table is required");
+    JNI_EXPECTS(n_binding_sources.size() == n_binding_columns.size(),
+                "binding_sources and binding_columns must have the same length");
+    JNI_EXPECTS(static_cast<cudf::size_type>(chain.view().maps.size()) == num_axes,
+                "Chain axis count must match the source count");
     sources.assert_no_nulls();
     for (int i = 0; i < n_binding_sources.size(); ++i) {
-      CUDF_EXPECTS(n_binding_sources[i] >= 0 && n_binding_sources[i] < num_axes,
-                   "Column binding source index out of range");
-      CUDF_EXPECTS(n_binding_columns[i] >= 0 && static_cast<cudf::size_type>(n_binding_columns[i]) <
-                                                  sources[n_binding_sources[i]]->num_columns(),
-                   "Column binding column index out of range");
+      JNI_EXPECTS(n_binding_sources[i] >= 0 && n_binding_sources[i] < num_axes,
+                  "Column binding source index out of range");
+      JNI_EXPECTS(n_binding_columns[i] >= 0 && static_cast<cudf::size_type>(n_binding_columns[i]) <
+                                                 sources[n_binding_sources[i]]->num_columns(),
+                  "Column binding column index out of range");
     }
 
     auto bindings = std::vector<cudf::column_binding>{};
