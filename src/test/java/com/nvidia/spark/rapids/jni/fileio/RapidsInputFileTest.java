@@ -27,6 +27,7 @@ import java.util.Collections;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class RapidsInputFileTest {
@@ -118,6 +119,26 @@ public class RapidsInputFileTest {
     try (HostMemoryBuffer output = HostMemoryBuffer.allocate(FILE_DATA.length + 1L)) {
       assertThrows(EOFException.class, () -> inputFile.readTail(FILE_DATA.length + 1L, output));
     }
+  }
+
+  @Test
+  public void readFooterDelegatesToLoaderWithSelf() throws IOException {
+    RapidsInputFile inputFile = new TestRapidsInputFile(FILE_DATA);
+    byte[] expected = "PAR1footerPAR1".getBytes(StandardCharsets.UTF_8);
+    try (HostMemoryBuffer footer = inputFile.readFooter(file -> {
+      assertSame(inputFile, file);
+      HostMemoryBuffer buf = HostMemoryBuffer.allocate(expected.length);
+      buf.setBytes(0, expected, 0, expected.length);
+      return buf;
+    })) {
+      assertArrayEquals(expected, readBytes(footer));
+    }
+  }
+
+  @Test
+  public void readFooterRejectsNullLoader() {
+    RapidsInputFile inputFile = new TestRapidsInputFile(FILE_DATA);
+    assertThrows(NullPointerException.class, () -> inputFile.readFooter(null));
   }
 
   private static byte[] readBytes(HostMemoryBuffer buffer) {

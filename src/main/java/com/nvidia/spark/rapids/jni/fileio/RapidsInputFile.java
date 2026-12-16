@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Objects;
 import java.util.OptionalLong;
+import java.util.function.Function;
 
 /**
  * Represents an input file that can be read from.
@@ -131,6 +132,23 @@ public interface RapidsInputFile {
       input.seek(fileLength - length);
       output.copyFromStream(0, input, length);
     }
+  }
+
+  /**
+   * Reads the file footer into a {@link HostMemoryBuffer}, delegating to {@code loader} when
+   * the footer is not already cached.
+   *
+   * <p>The loader receives the underlying uncached {@link RapidsInputFile} so multi-step footer
+   * reads do not double-cache raw bytes alongside the framed footer.</p>
+   *
+   * @param loader builds the framed footer buffer from the underlying input file on a cache miss
+   * @return a {@link HostMemoryBuffer} owned by the caller
+   * @throws IOException if an I/O error occurs while reading the footer
+   */
+  default HostMemoryBuffer readFooter(
+      Function<RapidsInputFile, HostMemoryBuffer> loader) throws IOException {
+    Objects.requireNonNull(loader, "loader can't be null");
+    return loader.apply(this);
   }
 
   /**
