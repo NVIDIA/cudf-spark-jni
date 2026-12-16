@@ -1300,7 +1300,9 @@ public class GetJsonObjectTest {
   /**
    * The merged multi-path walk matches keys decoded to U+FFFD and rewrites malformed bytes in
    * the selected output; the fixture clears the row floor (32) and the four-path minimum that
-   * admit the merged route. Java has no merged-route hook, so routing is asserted by shape.
+   * admit the merged route. Java has no merged-route hook, so routing is asserted by shape: the
+   * pad member lifts the sampled request's average above the five-member denial band, without
+   * which the batch falls to the per-path evaluator and the merged walk never runs.
    */
   @Test
   void getJsonObjectTest_MalformedUtf8MergedWalkReplacesAndMatches() {
@@ -1311,15 +1313,26 @@ public class GetJsonObjectTest {
     List<List<JSONUtils.PathInstructionJni>> paths = Arrays.asList(pathA, pathB, pathC, pathFF);
     // Hex for {"a":"a1","b":"b<FF>1","c":"c1","a<FF>b":{"d":"v<FF>"}}; each raw 0xFF is malformed
     // UTF-8. The merged walk decodes the name to a<U+FFFD>b for matching and the writer replaces
-    // every malformed run in the selected outputs.
+    // every malformed run in the selected outputs. The doc closes BOTH braces: the original
+    // fixture stopped one byte short, truncating the object and nulling every path. The pad
+    // member sits inside the outer object and lifts the row average above the sampled request's
+    // five-member denial band, without which the batch falls to the per-path evaluator and the
+    // merged walk never runs.
+    StringBuilder docHex = new StringBuilder();
+    docHex.append("7B2261223A226131222C2262223A2262FF31222C2263223A226331222C");
+    docHex.append("2261FF62223A7B2264223A2276FF227D");
+    docHex.append("2C22706164223A22");
+    for (int j = 0; j < 3000; j++) {
+      docHex.append("70");
+    }
+    docHex.append("227D227D");
     String[] inputDocs = new String[64];
     String[] expectedAHex = new String[64];
     String[] expectedBHex = new String[64];
     String[] expectedCHex = new String[64];
     String[] expectedFFHex = new String[64];
     for (int i = 0; i < 64; i++) {
-      inputDocs[i]    = "7B2261223A226131222C2262223A2262FF31222C2263223A226331222C"
-          + "2261FF62223A7B2264223A2276FF227D";
+      inputDocs[i]    = docHex.toString();
       expectedAHex[i] = "6131";
       expectedBHex[i] = "62EFBFBD31";
       expectedCHex[i] = "6331";
