@@ -436,7 +436,14 @@ public final class JoinChain implements AutoCloseable {
       }
       // The Table ctor takes its own reference to every column it adopts, and that is
       // the reference this build keeps: no manual incRef here, or close would leave one
-      // refcount behind per column.
+      // refcount behind per column. The ctor-incremented adoption refs are the ONLY
+      // references the catch path may release — the getColumn(i) results are borrowed
+      // (no incRef), so closing them here would eat the caller's refcount and the
+      // caller's own close would throw "Close called too many times". The ctor closes
+      // the columns it already adopted if it throws midway, so closing the constructed
+      // Table (or skipping it when null) releases exactly the adoption refs, and
+      // retained.close() also runs when the native create fails after a successful
+      // adoption.
       ColumnVector[] columns = new ColumnVector[buildKeys.getNumberOfColumns()];
       Table retained = null;
       long handle = 0;
@@ -447,15 +454,6 @@ public final class JoinChain implements AutoCloseable {
         retained = new Table(columns);
         handle = nativeHashBuildCreate(retained.getNativeView(), nullsEqual);
       } catch (Throwable t) {
-        for (ColumnVector column : columns) {
-          if (column != null) {
-            try {
-              column.close();
-            } catch (Throwable suppressed) {
-              t.addSuppressed(suppressed);
-            }
-          }
-        }
         if (retained != null) {
           try {
             retained.close();

@@ -20,6 +20,10 @@ import ai.rapids.cudf.ColumnVector;
 import ai.rapids.cudf.DeviceMemoryBuffer;
 import ai.rapids.cudf.HostColumnVector;
 import ai.rapids.cudf.HostMemoryBuffer;
+import ai.rapids.cudf.Rmm;
+import ai.rapids.cudf.RmmCudaMemoryResource;
+import ai.rapids.cudf.RmmDeviceMemoryResource;
+import ai.rapids.cudf.RmmLimitingResourceAdaptor;
 import ai.rapids.cudf.Table;
 import org.junit.jupiter.api.Test;
 
@@ -396,6 +400,41 @@ public class JoinChainTest {
         assertEquals(Arrays.asList(null, 1, null), readColumn(gathered, 1));
         assertEquals(Arrays.asList(null, 1, null), readColumn(gathered, 2));
       }
+    }
+  }
+
+  @Test
+  void testHashBuildBuildFailureKeepsCallerRefcounts() throws Exception {
+    // A failed nativeHashBuildCreate (rmm::out_of_memory -> OutOfMemoryError through the
+    // JNI boundary) must consume only the Table's adoption refs: the catch path closing
+    // the borrowed build-key columns too eats the CALLER's refcount, so the caller's own
+    // close then goes negative and throws "Close called too many times" (the refcount
+    // debug trace shows the double free). The build keys here are allocated BEFORE the
+    // 0-byte-limit resource is installed so only the hash build's own allocations fail;
+    // the limit swap restores the previous resource and closes the limiting adaptor via
+    // its returned old-resource reference, exactly like the stock Rmm.shutdown pattern.
+    final RmmDeviceMemoryResource previous = Rmm.getCurrentDeviceResource();
+    try (ColumnVector dimKeys = ColumnVector.fromInts(1, 5);
+         Table dim = new Table(dimKeys)) {
+      // The caller's references (the creator ref plus dim's adoption ref) must be
+      // untouched by the failed build, whatever they count to here.
+      final int refsBefore = dimKeys.getRefCount();
+      RmmCudaMemoryResource upstream = new RmmCudaMemoryResource();
+      RmmLimitingResourceAdaptor<RmmCudaMemoryResource> limited = null;
+      boolean swapped = false;
+      try {
+        limited = new RmmLimitingResourceAdaptor<>(upstream, 0, 256);
+        Rmm.setCurrentDeviceResource(limited, previous, false);
+        swapped = true;
+        assertThrows(OutOfMemoryError.class, () -> JoinChain.HashBuild.build(dim, true));
+      } finally {
+        if (swapped) {
+          Rmm.setCurrentDeviceResource(previous, limited, true).close();
+        } else if (limited != null) {
+          limited.close();
+        }
+      }
+      assertEquals(refsBefore, dimKeys.getRefCount());
     }
   }
 
