@@ -121,6 +121,7 @@ enum tok_kind : uint8_t {
   TOK_FRACTION,         // a = fixed-width adjacency, b = allow empty, c = max digits (1-9)
   TOK_OFFSET,           // a = X run length (1-3), b = allow optional offset seconds
   TOK_LITERAL,          // a = literal char
+  TOK_AMPM,             // case-insensitive AM/PM marker; writes hour 0 (AM) or 12 (PM)
   TOK_SKIP_HT_WS,       // skip [ \t]* (legacy whitespace fold)
   TOK_TRAIL_EOF,        // pos must equal end
   TOK_TRAIL_NON_DIGIT,  // pos == end OR p[pos] is not a digit (legacy tail rule)
@@ -152,6 +153,10 @@ struct format_token {
 //   M → month (uppercase)        m → minute (lowercase, NOT month)
 //   d → day                      H → hour-of-day
 //   s → second
+//   a → AM/PM marker (run length 1; hour-less formats only). Spark defaults a missing hour to
+//       0 for AM and 12 for PM, a rule newer libcudf deliberately does not apply, so the token
+//       stores that hour directly. Combining 'a' with H is rejected: it would need a
+//       clock-hour-of-am-pm field, which this parser does not implement.
 // A letter run must have length 2 for non-year fields; year is whatever its run length says.
 // Width policy:
 //   - "Packed" runs (a digit field abutting another digit field without a literal between them,
@@ -214,6 +219,8 @@ std::vector<format_token> parse_format_parts(std::string const& fmt,
   std::vector<format_token> out;
   size_t const n       = fmt.size();
   bool saw_digit_field = false;
+  bool saw_hour        = false;
+  bool saw_ampm        = false;
   for (size_t i = 0; i < n;) {
     char const c = fmt[i];
     if (c == '\'') {
@@ -236,6 +243,16 @@ std::vector<format_token> parse_format_parts(std::string const& fmt,
         i = j;
         continue;
       }
+      if (c == 'a') {
+        JNI_EXPECTS(
+          j - i == 1, "AM/PM pattern letter must have run length 1", std::invalid_argument);
+        JNI_EXPECTS(!saw_ampm, "AM/PM pattern letter may appear only once", std::invalid_argument);
+        saw_ampm        = true;
+        saw_digit_field = true;  // 'a' alone is a complete (hour-only) datetime pattern
+        out.push_back({TOK_AMPM, 0, 0, 0});
+        i = j;
+        continue;
+      }
       // Non-year fields must have a 2-letter run. JDK uses run length 3+ to mean text forms
       // (e.g. MMM = month name) which this kernel does not implement; silently treating them
       // as N-digit fields would mask caller bugs.
@@ -246,7 +263,8 @@ std::vector<format_token> parse_format_parts(std::string const& fmt,
       auto const run = static_cast<uint8_t>(j - i);
       out.push_back({TOK_DIGITS, letter_to_field(c), run, run});
       saw_digit_field = true;
-      i               = j;
+      saw_hour |= c == 'H';
+      i = j;
     } else {
       // A space is an ordinary literal (matches one ' '). Reject non-ASCII: it would alias
       // UTF-8 continuation bytes against the input.
@@ -257,6 +275,9 @@ std::vector<format_token> parse_format_parts(std::string const& fmt,
       ++i;
     }
   }
+  JNI_EXPECTS(!(saw_ampm && saw_hour),
+              "AM/PM pattern letter cannot be combined with an hour field",
+              std::invalid_argument);
   if (!saw_digit_field) { throw std::invalid_argument("timestamp format has no datetime fields"); }
   return out;
 }
@@ -277,6 +298,7 @@ uint8_t written_fields(format_token part)
     case TOK_STRICT_YEAR: return 1 << FLD_YEAR;
     case TOK_FRACTION: return 1 << FLD_NANOSECOND;
     case TOK_OFFSET: return 1 << FLD_OFFSET;
+    case TOK_AMPM: return 1 << FLD_HOUR;
     default: return 0;
   }
 }
@@ -435,6 +457,19 @@ __device__ bool read_fraction(date_parse::cursor<>& input, format_token token, i
   return true;
 }
 
+// Consumes a case-insensitive "AM" or "PM" and yields the hour Spark assigns when none is given.
+__device__ bool read_ampm(date_parse::cursor<>& input, int& hour)
+{
+  auto const fold = [](int c) { return c < 0 ? c : (c | 0x20); };  // ASCII lower-case fold
+  int const first = fold(input.peek());
+  if (first != 'a' && first != 'p') { return false; }
+  ++input.pos;
+  if (fold(input.peek()) != 'm') { return false; }
+  ++input.pos;
+  hour = first == 'p' ? 12 : 0;
+  return true;
+}
+
 template <bool CheckConflicts>
 __device__ bool store_field_value(int& target, int value, uint8_t mask, uint8_t& seen_fields)
 {
@@ -505,6 +540,12 @@ __device__ bool walk_tokens(unsigned char const* p,
         int offset = 0;
         ok         = read_offset(input, t.a, t.b, offset) &&
              store_field<CheckConflicts>(d, FLD_OFFSET, offset, seen_fields);
+        break;
+      }
+      case TOK_AMPM: {
+        int hour = 0;
+        ok       = read_ampm(input, hour) &&
+             store_field<CheckConflicts>(d, FLD_HOUR, hour, seen_fields);
         break;
       }
       case TOK_LITERAL: ok = input.consume(t.a) || (t.a == 'T' && input.consume('t')); break;

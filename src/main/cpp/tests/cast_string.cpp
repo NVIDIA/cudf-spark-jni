@@ -786,6 +786,91 @@ TEST_F(ParseTimestampWithFormatTests, SlashDateUsesExactWidths)
                cudf_spark_jni::cast_error);
 }
 
+TEST_F(ParseTimestampWithFormatTests, AmPmDefaultsMissingHour)
+{
+  constexpr int64_t noon_us = 43'200'000'000;
+  constexpr int64_t ms_us   = (11 * 60 + 11) * 1'000'000L;  // 11:11 as mm:ss
+  auto const check          = [&](char const* pattern,
+                         test::strings_column_wrapper const& strings,
+                         test::fixed_width_column_wrapper<timestamp_us> const& expected) {
+    SCOPED_TRACE(pattern);
+    auto const input = strings_column_view{strings};
+    for (bool const legacy : {false, true}) {
+      CUDF_TEST_EXPECT_COLUMNS_EQUAL(
+        cudf_spark_jni::parse_timestamp_strings_with_format(input, pattern, legacy, false)->view(),
+        expected);
+    }
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(
+      cudf_spark_jni::parse_timestamp_strings_with_format(input, pattern, false, true)->view(),
+      expected);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(
+      cudf_spark_jni::parse_timestamp_strings_with_format_checked(input, pattern, {}, {})->view(),
+      expected);
+  };
+  // Bare marker: AM is midnight, PM is noon, matching is case-insensitive.
+  check("a",
+        test::strings_column_wrapper{"AM", "PM", "am", "pm", "Am", "pM"},
+        test::fixed_width_column_wrapper<timestamp_us>(
+          {int64_t{0}, noon_us, int64_t{0}, noon_us, int64_t{0}, noon_us}));
+  // Minute and second are preserved; only the missing hour is defaulted.
+  check("mm:ss a",
+        test::strings_column_wrapper{"11:11 AM", "11:11 PM"},
+        test::fixed_width_column_wrapper<timestamp_us>({ms_us, noon_us + ms_us}));
+  // Malformed markers are null under every policy.
+  check("a",
+        test::strings_column_wrapper{"", "A", "P", "AP", "XM", "A M"},
+        test::fixed_width_column_wrapper<timestamp_us>({0, 0, 0, 0, 0, 0},
+                                                       {false, false, false, false, false, false}));
+}
+
+TEST_F(ParseTimestampWithFormatTests, AmPmPolicyInputConsumption)
+{
+  constexpr int64_t noon_us = 43'200'000'000;
+  auto const strings        = test::strings_column_wrapper{" PM ", "PM!", "PM1"};
+  auto const input          = strings_column_view{strings};
+  // CORRECTED requires the whole input to match.
+  auto const none = test::fixed_width_column_wrapper<timestamp_us>({0, 0, 0}, {false, false, false});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(
+    cudf_spark_jni::parse_timestamp_strings_with_format(input, "a", false, false)->view(), none);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(
+    cudf_spark_jni::parse_timestamp_strings_with_format_checked(input, "a", {}, {})->view(), none);
+  // LEGACY trims whitespace and ignores a trailing non-digit tail, but not a digit tail.
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(
+    cudf_spark_jni::parse_timestamp_strings_with_format(input, "a", true, false)->view(),
+    test::fixed_width_column_wrapper<timestamp_us>({noon_us, noon_us, int64_t{0}},
+                                                   {true, true, false}));
+  // EXCEPTION fails when LEGACY would have parsed a row that CORRECTED rejected.
+  EXPECT_THROW(static_cast<void>(cudf_spark_jni::parse_timestamp_strings_with_format(
+                 input, "a", false, true)),
+               cudf_spark_jni::cast_error);
+}
+
+TEST_F(ParseTimestampWithFormatTests, AmPmAppliesBeforeTimezone)
+{
+  constexpr int64_t noon_us = 43'200'000'000;
+  auto const strings        = test::strings_column_wrapper{"AM", "PM"};
+  auto const result         = cudf_spark_jni::parse_timestamp_strings_with_format_checked(
+    strings_column_view{strings}, "a", {}, {nullptr, 0, 3'600});  // UTC+1
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(
+    result->view(),
+    test::fixed_width_column_wrapper<timestamp_us>({-3'600'000'000, noon_us - 3'600'000'000}));
+}
+
+TEST_F(ParseTimestampWithFormatTests, AmPmRejectsInvalidPatterns)
+{
+  auto const strings = test::strings_column_wrapper{"PM"};
+  auto const input   = strings_column_view{strings};
+  for (char const* pattern : {"aa", "a a", "HH a", "a HH", "mm:ss aa"}) {
+    SCOPED_TRACE(pattern);
+    EXPECT_THROW(static_cast<void>(cudf_spark_jni::parse_timestamp_strings_with_format(
+                   input, pattern, false, false)),
+                 std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(cudf_spark_jni::parse_timestamp_strings_with_format_checked(
+                   input, pattern, {}, {})),
+                 std::invalid_argument);
+  }
+}
+
 TEST_F(ParseTimestampWithFormatTests, AdjacentPartReservationIsBounded)
 {
   std::string format = "yyyy";
