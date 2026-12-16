@@ -149,7 +149,7 @@ std::unique_ptr<cudf::column> random_uuids(int row_count,
                                                   static_cast<uint64_t>(start_index),
                                                   offsets.data(),
                                                   chars.data());
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
 
   return cudf::make_strings_column(
     row_count,

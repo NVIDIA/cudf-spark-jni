@@ -1642,10 +1642,10 @@ void assemble_copy(cudf::device_span<assemble_batch> batches,
 
   // we have to sync because the build_table step will need the cpu-side valid_count in
   // h_column_info when constructing the columns.
-  CUDF_CUDA_TRY(memcpy_async(h_column_info.data(),
-                             column_info.data(),
-                             column_info.size() * sizeof(assemble_column_info),
-                             stream));
+  JNI_CUDA_TRY(memcpy_async(h_column_info.data(),
+                            column_info.data(),
+                            column_info.size() * sizeof(assemble_column_info),
+                            stream));
   stream.sync();
 }
 

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 #include "cudf_jni_apis.hpp"
+#include "definitions.hpp"
 
 extern "C" {
 
@@ -23,10 +24,10 @@ JNIEXPORT jint JNICALL Java_com_nvidia_spark_rapids_jni_DeviceAttr_isDeviceInteg
   JNI_TRY
   {
     int device{};
-    CUDF_CUDA_TRY(cudaGetDevice(&device));
+    JNI_CUDA_TRY(cudaGetDevice(&device));
 
     int integrated{};
-    CUDF_CUDA_TRY(cudaDeviceGetAttribute(&integrated, cudaDevAttrIntegrated, device));
+    JNI_CUDA_TRY(cudaDeviceGetAttribute(&integrated, cudaDevAttrIntegrated, device));
 
     return integrated;
   }

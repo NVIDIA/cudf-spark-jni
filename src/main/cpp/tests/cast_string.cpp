@@ -581,17 +581,17 @@ TEST_F(ParseTimestampWithFormatTests, TokenUploadCompletesBeforeOutputAllocation
         auto* ptr = upstream.allocate(allocation_stream, bytes, alignment);
         // Delay each upload without depending on the parser's allocation count. The final
         // marker must finish before output allocation can unwind host token storage.
-        auto const status = cudaLaunchHostFunc(
+        auto const launch_status = cudaLaunchHostFunc(
           allocation_stream.get(),
           [](void* state) {
             std::this_thread::sleep_for(std::chrono::milliseconds{100});
             static_cast<std::atomic<int>*>(state)->fetch_add(1);
           },
           &completed);
-        if (status != cudaSuccess) {
+        if (launch_status != cudaSuccess) {
           upstream.deallocate(allocation_stream, ptr, bytes, alignment);
         }
-        CUDF_CUDA_TRY(status);
+        JNI_CUDA_TRY(launch_status);
         ++submitted;
         return ptr;
       },

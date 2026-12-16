@@ -119,3 +119,48 @@ TEST_F(DefinitionsTest, KernelAndHostDeviceMacros)
 
   EXPECT_EQ(host, (std::vector<int>{2, 3, 4, 5}));
 }
+
+TEST_F(DefinitionsTest, CudaTryDoesNotThrowOnSuccess)
+{
+  int calls       = 0;
+  auto calls_cuda = [&]() {
+    ++calls;
+    return cudaSuccess;
+  };
+  EXPECT_NO_THROW(JNI_CUDA_TRY(calls_cuda()));
+  EXPECT_EQ(calls, 1);
+}
+
+TEST_F(DefinitionsTest, CudaTryThrowsAndClearsRecoverableError)
+{
+  // An impossible allocation fails with a recoverable error that stays pending.
+  void* ptr                     = nullptr;
+  std::size_t const huge_size   = std::size_t{1} << 62;
+  cudaError_t const alloc_error = cudaMalloc(&ptr, huge_size);
+  ASSERT_NE(alloc_error, cudaSuccess);
+  ASSERT_EQ(cudaPeekAtLastError(), alloc_error);
+
+  try {
+    JNI_CUDA_TRY(cudaMalloc(&ptr, huge_size));
+    FAIL() << "JNI_CUDA_TRY should have thrown";
+  } catch (cudf::fatal_cuda_error const&) {
+    FAIL() << "A recoverable error must not be reported as fatal";
+  } catch (cudf::cuda_error const& e) {
+    EXPECT_EQ(e.error_code(), alloc_error);
+    std::string const what = e.what();
+    EXPECT_EQ(what.rfind("CUDA error encountered at: ", 0), 0u);
+    EXPECT_NE(what.find("definitions.cu"), std::string::npos);
+    EXPECT_NE(what.find(cudaGetErrorName(alloc_error)), std::string::npos);
+  }
+  // JNI_CUDA_TRY must have cleared the pending error.
+  EXPECT_EQ(cudaPeekAtLastError(), cudaSuccess);
+}
+
+TEST_F(DefinitionsTest, CheckCudaDoesNotThrowAfterValidWork)
+{
+  auto const stream = cudf::get_default_stream();
+  rmm::device_buffer data(sizeof(int), stream);
+  JNI_CUDA_TRY(cudaMemsetAsync(data.data(), 0, sizeof(int), stream.get()));
+  add_one_kernel<<<1, 1, 0, stream.get()>>>(static_cast<int*>(data.data()));
+  EXPECT_NO_THROW(JNI_CHECK_CUDA(stream.get()));
+}

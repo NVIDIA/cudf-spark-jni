@@ -381,7 +381,7 @@ std::unique_ptr<cudf::column> generate_map_of_array_input(std::size_t num_rows,
                          offsets.begin(),
                          int64_t{0});
   int64_t total_bytes;
-  CUDF_CUDA_TRY(cudaMemcpyAsync(
+  JNI_CUDA_TRY(cudaMemcpyAsync(
     &total_bytes, offsets.data() + num_rows, sizeof(total_bytes), cudaMemcpyDefault, stream.get()));
   cudf::detail::sync_stream(stream);
 
@@ -589,7 +589,7 @@ std::unique_ptr<cudf::column> generate_number_map_input(std::size_t num_rows,
                          offsets.begin(),
                          int64_t{0});
   int64_t total_bytes;
-  CUDF_CUDA_TRY(cudaMemcpyAsync(
+  JNI_CUDA_TRY(cudaMemcpyAsync(
     &total_bytes, offsets.data() + num_rows, sizeof(total_bytes), cudaMemcpyDefault, stream.get()));
   cudf::detail::sync_stream(stream);
 
@@ -768,7 +768,7 @@ std::unique_ptr<cudf::column> generate_nested_map_input(std::size_t num_rows,
                          offsets.begin(),
                          int64_t{0});
   int64_t total_bytes;
-  CUDF_CUDA_TRY(cudaMemcpyAsync(
+  JNI_CUDA_TRY(cudaMemcpyAsync(
     &total_bytes, offsets.data() + num_rows, sizeof(total_bytes), cudaMemcpyDefault, stream.get()));
   cudf::detail::sync_stream(stream);
 

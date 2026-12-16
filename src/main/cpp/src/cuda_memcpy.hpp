@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include "definitions.hpp"
+
 #include <cuda/stream>
 #include <cuda_runtime_api.h>
 
@@ -112,7 +114,7 @@ void drain_stream_on_unwind(cuda::stream_ref stream) noexcept;
  *
  * Wraps async H2D or D2H copies (`memcpy_async` or `memcpy_batch_async`) on @p stream together
  * with subsequent throwing work up to the normal-path stream synchronization. Omit when
- * `CUDF_CUDA_TRY(memcpy_batch_async(...))` (or `memcpy_async(...)`) is immediately followed by
+ * `JNI_CUDA_TRY(memcpy_batch_async(...))` (or `memcpy_async(...)`) is immediately followed by
  * `stream.sync()` with no throwing work in between, provided the sync itself is not expected to
  * unwind with pending host buffers (since `memcpy_batch_async` already drains @p stream before
  * returning an error).
