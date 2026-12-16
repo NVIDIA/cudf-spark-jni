@@ -15,6 +15,7 @@
  */
 
 #include "cudf_jni_apis.hpp"
+#include "definitions.hpp"
 
 #include <cudf/utilities/error.hpp>
 
@@ -649,7 +650,7 @@ Java_com_nvidia_spark_rapids_jni_IpcMemUtils_currentCudaContextForTest(JNIEnv* e
     using ctx_get_current_t = int (*)(void**);
     void* fn                = nullptr;
     cudaDriverEntryPointQueryResult found{};
-    CUDF_CUDA_TRY(
+    JNI_CUDA_TRY(
       cudaGetDriverEntryPointByVersion("cuCtxGetCurrent", &fn, 12000, cudaEnableDefault, &found));
     if (fn == nullptr || found != cudaDriverEntryPointSuccess) {
       cudf::jni::throw_java_exception(
@@ -679,7 +680,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_IpcMemUtils_getMemPoolA
   {
     cudf::jni::auto_set_device(env);
     cuuint64_t value = 0;
-    CUDF_CUDA_TRY(cudaMemPoolGetAttribute(
+    JNI_CUDA_TRY(cudaMemPoolGetAttribute(
       std::bit_cast<cudaMemPool_t>(j_pool), static_cast<cudaMemPoolAttr>(j_attr), &value));
     return static_cast<jlong>(value);
   }

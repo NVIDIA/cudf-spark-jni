@@ -115,9 +115,9 @@ filter_by_conditional_impl(cudf::device_span<cudf::size_type const> left_indices
 
   // Launch kernel to evaluate expression for each pair with dynamic shared memory sizing
   int current_device = 0;
-  CUDF_CUDA_TRY(cudaGetDevice(&current_device));
+  JNI_CUDA_TRY(cudaGetDevice(&current_device));
   int max_shmem_per_block = 0;
-  CUDF_CUDA_TRY(cudaDeviceGetAttribute(
+  JNI_CUDA_TRY(cudaDeviceGetAttribute(
     &max_shmem_per_block, cudaDevAttrMaxSharedMemoryPerBlock, current_device));
 
   auto const per_thread_bytes = static_cast<int>(num_intermediates) *
@@ -146,7 +146,7 @@ filter_by_conditional_impl(cudf::device_span<cudf::size_type const> left_indices
                                                           keep_mask.data());
 
   // Surface any kernel launch errors immediately
-  CUDF_CUDA_TRY(cudaPeekAtLastError());
+  JNI_CUDA_TRY(cudaPeekAtLastError());
 
   // Count the number of true values in the mask
   auto const num_matches =
@@ -317,7 +317,7 @@ std::pair<rmm::device_uvector<bool>, cudf::size_type> compute_side_match_info(
   // Note: Temporary buffers use current device resource for allocation
   auto has_match =
     rmm::device_uvector<bool>(table_size, stream, cudf::get_current_device_resource_ref());
-  CUDF_CUDA_TRY(cudaMemsetAsync(has_match.data(), 0, has_match.size(), stream.get()));
+  JNI_CUDA_TRY(cudaMemsetAsync(has_match.data(), 0, has_match.size(), stream.get()));
 
   // Mark rows that have matches
   thrust::for_each(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
@@ -587,7 +587,7 @@ std::unique_ptr<cudf::column> get_matched_rows(cudf::device_span<cudf::size_type
   auto result_data = result_view.data<bool>();
 
   // Initialize all to false
-  CUDF_CUDA_TRY(cudaMemsetAsync(result_data, 0, table_size, stream.get()));
+  JNI_CUDA_TRY(cudaMemsetAsync(result_data, 0, table_size, stream.get()));
 
   // Mark rows that appear in the gather map as true
   thrust::for_each(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),

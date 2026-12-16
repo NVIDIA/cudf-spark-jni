@@ -76,7 +76,9 @@ CUDF_STATIC_INSTALL=${CUDF_INSTALL_DIR:-"$REPO_ROOT/target/libcudf-standalone-in
 if [[ ! -f "$CUDF_STATIC_INSTALL/lib64/cmake/cudf/cudf-config.cmake" &&
       ! -f "$CUDF_STATIC_INSTALL/lib/cmake/cudf/cudf-config.cmake" ]]; then
   echo "=== Building static libcudf for standalone cpp/lib verification ==="
-  git -C "$REPO_ROOT" submodule update --init --recursive
+  if [[ ! -f "$CUDF_PATH/cpp/CMakeLists.txt" ]]; then
+    git -C "$REPO_ROOT" submodule update --init --recursive
+  fi
   if [[ -d "$REPO_ROOT/patches" ]] && compgen -G "$REPO_ROOT/patches/*.patch" >/dev/null; then
     git -C "$CUDF_PATH" apply --check "$REPO_ROOT"/patches/*.patch 2>/dev/null && \
       git -C "$CUDF_PATH" apply "$REPO_ROOT"/patches/*.patch || true

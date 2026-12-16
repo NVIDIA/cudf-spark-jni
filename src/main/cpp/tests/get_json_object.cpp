@@ -16,6 +16,7 @@
 
 #include "get_json_object.hpp"
 
+#include "definitions.hpp"
 #include "get_json_object_detail.hpp"
 
 #include <cudf_test/base_fixture.hpp>
@@ -826,8 +827,8 @@ TEST_F(GetJsonObjectTest, LastNonNullWideNamedBatches)
 TEST_F(GetJsonObjectTest, MergedRouteR2RowsParity)
 {
   int device = 0, sms = 0;
-  CUDF_CUDA_TRY(cudaGetDevice(&device));
-  CUDF_CUDA_TRY(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
+  JNI_CUDA_TRY(cudaGetDevice(&device));
+  JNI_CUDA_TRY(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
   // A partial warp after one R=1 walk round; leave row 3 empty but outside the eight samples.
   int const n = sms * 32 + 1;
   std::vector<std::string> rows(n + 2), k(n), u(n);
@@ -1308,8 +1309,8 @@ TEST_F(GetJsonObjectTest, MergedRouteDeepPairRowsParity)
   // One row over the pair-rows threshold forces R=2 on the deep evaluator; every row varies its
   // deepest value so the deep walk executes across the whole row range.
   int device = 0, sms = 0;
-  CUDF_CUDA_TRY(cudaGetDevice(&device));
-  CUDF_CUDA_TRY(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
+  JNI_CUDA_TRY(cudaGetDevice(&device));
+  JNI_CUDA_TRY(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
   int const n = sms * 32 + 1;
   std::vector<std::string> rows(n);
   for (int i = 0; i < n; ++i) {
@@ -1899,8 +1900,8 @@ void verify_sig_collision_bucket_parity()
 void verify_half_warp_bucket_parity()
 {
   int device = 0, sms = 0;
-  CUDF_CUDA_TRY(cudaGetDevice(&device));
-  CUDF_CUDA_TRY(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
+  JNI_CUDA_TRY(cudaGetDevice(&device));
+  JNI_CUDA_TRY(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
   int const n = std::max(64, sms * 32 + 32);
   multi_paths paths;
   paths.reserve(43);

@@ -21,7 +21,6 @@
 #include <cudf_test/base_fixture.hpp>
 
 #include <cudf/types.hpp>
-#include <cudf/utilities/error.hpp>
 
 #include <rmm/device_uvector.hpp>
 
@@ -59,23 +58,24 @@ TEST_F(UtilitiesTest, BitwiseOr)
   {
     std::vector<cudf::bitmask_type> a{0x10011001, 0x0000ffff, 0xffff0000, 0x01010101, 0xab000000};
     rmm::device_uvector<cudf::bitmask_type> da(a.size(), stream);
-    CUDF_CUDA_TRY(cudaMemcpyAsync(
+    JNI_CUDA_TRY(cudaMemcpyAsync(
       da.data(), a.data(), sizeof(cudf::bitmask_type) * a.size(), cudaMemcpyDefault, stream.get()));
     std::vector<cudf::bitmask_type> b{0x01100000, 0xffff0000, 0xffff0000, 0xf000000f, 0x000100ab};
     rmm::device_uvector<cudf::bitmask_type> db(b.size(), stream);
-    CUDF_CUDA_TRY(cudaMemcpyAsync(
+    JNI_CUDA_TRY(cudaMemcpyAsync(
       db.data(), b.data(), sizeof(cudf::bitmask_type) * b.size(), cudaMemcpyDefault, stream.get()));
     std::vector<cudf::bitmask_type> expect{
       0x11111001, 0xffffffff, 0xffff0000, 0xf101010f, 0xab0100ab};
     auto d_result = cudf_spark_jni::bitmask_bitwise_or({{da}, {db}}, stream);
     JNI_EXPECTS(d_result->size() == expect.size(), "Unexpected output size");
     std::vector<cudf::bitmask_type> result(expect.size());
-    CUDF_CUDA_TRY(cudaMemcpy(result.data(),
-                             d_result->data(),
-                             result.size() * sizeof(cudf::bitmask_type),
-                             cudaMemcpyDefault));
+    JNI_CUDA_TRY(cudaMemcpy(result.data(),
+                            d_result->data(),
+                            result.size() * sizeof(cudf::bitmask_type),
+                            cudaMemcpyDefault));
     JNI_EXPECTS(std::equal(result.begin(), result.end(), expect.begin()),
                 "Results do not match expected");
+    // Ensure async copies from host sources `a` and `b` complete before scope exit.
     stream.sync();
   }
 
@@ -83,22 +83,22 @@ TEST_F(UtilitiesTest, BitwiseOr)
   {
     std::vector<cudf::bitmask_type> a{0x10000000, 0x0000f000, 0xf0000000, 0x01000000, 0xa0000000};
     rmm::device_uvector<cudf::bitmask_type> da(a.size(), stream);
-    CUDF_CUDA_TRY(cudaMemcpyAsync(
+    JNI_CUDA_TRY(cudaMemcpyAsync(
       da.data(), a.data(), sizeof(cudf::bitmask_type) * a.size(), cudaMemcpyDefault, stream.get()));
 
     std::vector<cudf::bitmask_type> b{0x00010000, 0x00000f00, 0x0f000000, 0x00010000, 0x0b000000};
     rmm::device_uvector<cudf::bitmask_type> db(b.size(), stream);
-    CUDF_CUDA_TRY(cudaMemcpyAsync(
+    JNI_CUDA_TRY(cudaMemcpyAsync(
       db.data(), b.data(), sizeof(cudf::bitmask_type) * b.size(), cudaMemcpyDefault, stream.get()));
 
     std::vector<cudf::bitmask_type> c{0x00001000, 0x000000f0, 0x00f00000, 0x00000100, 0x000000a0};
     rmm::device_uvector<cudf::bitmask_type> dc(c.size(), stream);
-    CUDF_CUDA_TRY(cudaMemcpyAsync(
+    JNI_CUDA_TRY(cudaMemcpyAsync(
       dc.data(), c.data(), sizeof(cudf::bitmask_type) * c.size(), cudaMemcpyDefault, stream.get()));
 
     std::vector<cudf::bitmask_type> d{0x00000001, 0x0000000f, 0x000f0000, 0x00000001, 0x0000000b};
     rmm::device_uvector<cudf::bitmask_type> dd(c.size(), stream);
-    CUDF_CUDA_TRY(cudaMemcpyAsync(
+    JNI_CUDA_TRY(cudaMemcpyAsync(
       dd.data(), d.data(), sizeof(cudf::bitmask_type) * d.size(), cudaMemcpyDefault, stream.get()));
 
     std::vector<cudf::bitmask_type> expect{
@@ -106,12 +106,13 @@ TEST_F(UtilitiesTest, BitwiseOr)
     auto d_result = cudf_spark_jni::bitmask_bitwise_or({{da}, {db}, {dc}, {dd}}, stream);
     JNI_EXPECTS(d_result->size() == expect.size(), "Unexpected output size");
     std::vector<cudf::bitmask_type> result(expect.size());
-    CUDF_CUDA_TRY(cudaMemcpy(result.data(),
-                             d_result->data(),
-                             result.size() * sizeof(cudf::bitmask_type),
-                             cudaMemcpyDefault));
+    JNI_CUDA_TRY(cudaMemcpy(result.data(),
+                            d_result->data(),
+                            result.size() * sizeof(cudf::bitmask_type),
+                            cudaMemcpyDefault));
     JNI_EXPECTS(std::equal(result.begin(), result.end(), expect.begin()),
                 "Results do not match expected");
+    // Ensure async copies from host sources `a` through `d` complete before scope exit.
     stream.sync();
   }
 }
@@ -133,12 +134,12 @@ TEST_F(UtilitiesTest, BitwiseOrExpectedFailures)
   {
     std::vector<cudf::bitmask_type> a{10, 20, 30, 40};
     rmm::device_uvector<cudf::bitmask_type> da(a.size(), stream);
-    CUDF_CUDA_TRY(cudaMemcpyAsync(
+    JNI_CUDA_TRY(cudaMemcpyAsync(
       da.data(), a.data(), sizeof(cudf::bitmask_type) * a.size(), cudaMemcpyDefault, stream.get()));
 
     std::vector<cudf::bitmask_type> b{50, 60, 70};
     rmm::device_uvector<cudf::bitmask_type> db(b.size(), stream);
-    CUDF_CUDA_TRY(cudaMemcpyAsync(
+    JNI_CUDA_TRY(cudaMemcpyAsync(
       db.data(), b.data(), sizeof(cudf::bitmask_type) * b.size(), cudaMemcpyDefault, stream.get()));
 
     EXPECT_THROW(cudf_spark_jni::bitmask_bitwise_or({{da}, {db}}, stream), cudf::logic_error);

@@ -536,7 +536,7 @@ inline void extract_scalar_into_buffers(uint8_t const* message_data,
   dispatch_scalar_decoder<T>(get_scalar_decode_kind<T>(encoding), [&]<auto DecodeFn>() {
     extract_scalar_kernel<T, DecodeFn>
       <<<blocks, threads, 0, stream.get()>>>(message_data, loc_provider, num_rows, output, options);
-    CUDF_CHECK_CUDA(stream.get());
+    JNI_CHECK_CUDA(stream.get());
   });
 }
 
@@ -621,7 +621,7 @@ inline std::unique_ptr<cudf::column> extract_and_build_string_or_bytes_column(
       extract_lengths_kernel<LocationProvider>
         <<<blocks, threads, 0, stream.get()>>>(loc_provider, num_rows, lengths.data(), def_len);
     }
-    CUDF_CHECK_CUDA(stream.get());
+    JNI_CHECK_CUDA(stream.get());
   }
 
   auto [offsets_col, total_size] =
@@ -636,7 +636,7 @@ inline std::unique_ptr<cudf::column> extract_and_build_string_or_bytes_column(
     if (!as_bytes) {
       copy_repaired_utf8_kernel<LocationProvider><<<blocks, threads, 0, stream.get()>>>(
         message_data, loc_provider, num_rows, offsets_data, chars_ptr, default_ptr, def_len);
-      CUDF_CHECK_CUDA(stream.get());
+      JNI_CHECK_CUDA(stream.get());
     } else {
       auto src_iter = cuda::transform_iterator(
         cuda::counting_iterator{0},
@@ -660,16 +660,16 @@ inline std::unique_ptr<cudf::column> extract_and_build_string_or_bytes_column(
         }));
 
       size_t temp_storage_bytes = 0;
-      CUDF_CUDA_TRY(cub::DeviceMemcpy::Batched(
+      JNI_CUDA_TRY(cub::DeviceMemcpy::Batched(
         nullptr, temp_storage_bytes, src_iter, dst_iter, size_iter, num_rows, stream.get()));
       rmm::device_buffer temp_storage(temp_storage_bytes, stream, scratch_mr);
-      CUDF_CUDA_TRY(cub::DeviceMemcpy::Batched(temp_storage.data(),
-                                               temp_storage_bytes,
-                                               src_iter,
-                                               dst_iter,
-                                               size_iter,
-                                               num_rows,
-                                               stream.get()));
+      JNI_CUDA_TRY(cub::DeviceMemcpy::Batched(temp_storage.data(),
+                                              temp_storage_bytes,
+                                              src_iter,
+                                              dst_iter,
+                                              size_iter,
+                                              num_rows,
+                                              stream.get()));
     }
   }
 

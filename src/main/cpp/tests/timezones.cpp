@@ -17,6 +17,7 @@
 #include "timezones.hpp"
 
 #include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 
 #include <cudf_test/base_fixture.hpp>
 #include <cudf_test/column_utilities.hpp>
@@ -706,11 +707,11 @@ TEST_F(TimeZoneTest, ConvertOrcTimezonesEndToEndDecoderBorrowFrame)
   // The decode must equal the written instant plus the writer epoch offset (UTC+08:00 = 28.8e9 us).
   EXPECT_EQ(decoded.size(), 1);
   int64_t decoded_us = 0;
-  CUDF_CUDA_TRY(cudf_spark_jni::memcpy_async(&decoded_us,
-                                             decoded.view().begin<cudf::timestamp_us>(),
-                                             sizeof(int64_t),
-                                             cudf::get_default_stream()));
-  CUDF_CUDA_TRY(cudaStreamSynchronize(cudf::get_default_stream().get()));
+  JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(&decoded_us,
+                                            decoded.view().begin<cudf::timestamp_us>(),
+                                            sizeof(int64_t),
+                                            cudf::get_default_stream()));
+  JNI_CUDA_TRY(cudaStreamSynchronize(cudf::get_default_stream().get()));
   EXPECT_EQ(decoded_us, instant_us + 28'800'000'000L);
 
   // The conversion must shift straight back to the instant Apache ORC reconstructs.
