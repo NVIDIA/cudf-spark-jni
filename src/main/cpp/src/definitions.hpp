@@ -18,6 +18,8 @@
 
 #include <cudf/utilities/error.hpp>
 
+#include <cuda_runtime_api.h>
+
 #include <cassert>
 #include <exception>
 #include <string>
@@ -32,8 +34,9 @@
  * cudf/detail/utilities/assert.cuh) and renamed from CUDF_* to JNI_*, so that this
  * repository does not depend on the libcudf macros.
  *
- * The error macros still throw `cudf::logic_error` by default, since the JNI exception
- * handling only catches cudf exception types.
+ * The error macros still throw `cudf::logic_error` by default, and the CUDA error macros
+ * throw `cudf::cuda_error` or `cudf::fatal_cuda_error`, since the JNI exception handling
+ * only catches cudf exception types.
  */
 
 #ifdef __CUDACC__
@@ -64,6 +67,24 @@ template <typename Exception, typename MsgFunc>
   std::string const msg = std::forward<MsgFunc>(msg_func)();
   throw Exception{std::string{"CUDF failure at: "} + filename + ":" + std::to_string(line_number) +
                   ": " + (msg.empty() ? "(no message)" : msg)};
+}
+
+inline void throw_cuda_error(cudaError_t error, char const* file, unsigned int line)
+{
+  // Calls cudaGetLastError to clear the error status. It is nearly certain that a fatal error
+  // occurred if it still returns the same error after a cleanup.
+  cudaGetLastError();
+  auto const last = cudaFree(nullptr);
+  auto const msg  = std::string{"CUDA error encountered at: " + std::string{file} + ":" +
+                               std::to_string(line) + ": " + std::to_string(error) + " " +
+                               cudaGetErrorName(error) + " " + cudaGetErrorString(error)};
+  // Call cudaDeviceSynchronize to ensure `last` did not result from an asynchronous error.
+  // between two calls.
+  if (error == last && last == cudaDeviceSynchronize()) {
+    throw cudf::fatal_cuda_error{"Fatal " + msg, error};
+  } else {
+    throw cudf::cuda_error{msg, error};
+  }
 }
 
 }  // namespace cudf_spark_jni::detail
@@ -168,3 +189,41 @@ template <typename Exception, typename MsgFunc>
     assert(false && "Unreachable: " msg); \
     __builtin_unreachable();              \
   } while (0)
+
+/**
+ * @brief Error checking macro for CUDA runtime API functions.
+ *
+ * Invokes a CUDA runtime API function call, if the call does not return
+ * cudaSuccess, invokes cudaGetLastError() to clear the error and throws an
+ * exception detailing the CUDA error that occurred
+ */
+#define JNI_CUDA_TRY(call)                                                  \
+  do {                                                                      \
+    cudaError_t const status = (call);                                      \
+    if (cudaSuccess != status) {                                            \
+      cudf_spark_jni::detail::throw_cuda_error(status, __FILE__, __LINE__); \
+    }                                                                       \
+  } while (0)
+
+/**
+ * @brief Debug macro to check for CUDA errors
+ *
+ * In a non-release build, this macro will synchronize the specified stream
+ * before error checking. In both release and non-release builds, this macro
+ * checks for any pending CUDA errors from previous calls. If an error is
+ * reported, an exception is thrown detailing the CUDA error that occurred.
+ *
+ * The intent of this macro is to provide a mechanism for synchronous and
+ * deterministic execution for debugging asynchronous CUDA execution. It should
+ * be used after any asynchronous CUDA call, e.g., cudaMemcpyAsync, or an
+ * asynchronous kernel launch.
+ */
+#ifndef NDEBUG
+#define JNI_CHECK_CUDA(stream)                   \
+  do {                                           \
+    JNI_CUDA_TRY(cudaStreamSynchronize(stream)); \
+    JNI_CUDA_TRY(cudaPeekAtLastError());         \
+  } while (0)
+#else
+#define JNI_CHECK_CUDA(stream) JNI_CUDA_TRY(cudaPeekAtLastError())
+#endif

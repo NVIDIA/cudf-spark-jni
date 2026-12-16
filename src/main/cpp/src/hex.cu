@@ -15,6 +15,7 @@
  */
 
 #include "cast_string.hpp"
+#include "definitions.hpp"
 #include "nvtx_ranges.hpp"
 
 #include <cudf/column/column_device_view.cuh>
@@ -420,7 +421,7 @@ std::unique_ptr<cudf::column> hex_to_bytes(cudf::strings_column_view const& inpu
                                                      stream,
                                                      mr);
     auto const d_compact_offsets = compact_offsets->mutable_view().begin<cudf::size_type>();
-    CUDF_CUDA_TRY(cudaMemsetAsync(d_compact_offsets, 0, sizeof(cudf::size_type), stream.get()));
+    JNI_CUDA_TRY(cudaMemsetAsync(d_compact_offsets, 0, sizeof(cudf::size_type), stream.get()));
     thrust::inclusive_scan(policy, sizes, sizes + input.size(), d_compact_offsets + 1);
     auto compact = cuda::device_buffer<uint8_t>(
       stream,

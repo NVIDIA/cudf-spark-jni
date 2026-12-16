@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "nvtx_ranges.hpp"
 
 #include <cudf/column/column_device_view.cuh>
@@ -204,26 +205,26 @@ concat_json(cudf::strings_column_view const& input,
 
   auto const byte_samples   = reinterpret_cast<std::uint8_t const*>(input.chars_begin(stream));
   size_t temp_storage_bytes = 0;
-  CUDF_CUDA_TRY(cub::DeviceHistogram::HistogramEven(nullptr,
-                                                    temp_storage_bytes,
-                                                    byte_samples,
-                                                    histogram.begin(),
-                                                    num_levels,
-                                                    lower_level,
-                                                    upper_level,
-                                                    num_chars,
-                                                    stream.get()));
+  JNI_CUDA_TRY(cub::DeviceHistogram::HistogramEven(nullptr,
+                                                   temp_storage_bytes,
+                                                   byte_samples,
+                                                   histogram.begin(),
+                                                   num_levels,
+                                                   lower_level,
+                                                   upper_level,
+                                                   num_chars,
+                                                   stream.get()));
   {
     rmm::device_buffer d_temp(temp_storage_bytes, stream);
-    CUDF_CUDA_TRY(cub::DeviceHistogram::HistogramEven(d_temp.data(),
-                                                      temp_storage_bytes,
-                                                      byte_samples,
-                                                      histogram.begin(),
-                                                      num_levels,
-                                                      lower_level,
-                                                      upper_level,
-                                                      num_chars,
-                                                      stream.get()));
+    JNI_CUDA_TRY(cub::DeviceHistogram::HistogramEven(d_temp.data(),
+                                                     temp_storage_bytes,
+                                                     byte_samples,
+                                                     histogram.begin(),
+                                                     num_levels,
+                                                     lower_level,
+                                                     upper_level,
+                                                     num_chars,
+                                                     stream.get()));
   }
 
   auto const candidates_begin         = thrust::make_counting_iterator(0);

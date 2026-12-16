@@ -154,10 +154,12 @@ TEST_F(NativeMultiplyTests, ScalarValidityIsReadOnCallerStream)
   auto queue_set_null = [&] {
     static_cast<cudf::numeric_scalar<int64_t>*>(s.get())->set_value(10L, stream);
     stream.sync();
-    CUDF_CUDA_TRY(cudaLaunchHostFunc(
-      stream.get(),
-      [](auto) { std::this_thread::sleep_for(std::chrono::milliseconds(200)); },  // NOSONAR
-      nullptr));
+    ASSERT_EQ(
+      cudaLaunchHostFunc(
+        stream.get(),
+        [](auto) { std::this_thread::sleep_for(std::chrono::milliseconds(200)); },  // NOSONAR
+        nullptr),
+      cudaSuccess);
     s->set_valid_async(false, stream);
   };
 
