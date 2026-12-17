@@ -3098,7 +3098,8 @@ public class CastStringsTest {
   @Test
   void parseTimestampWithFormat_exceptionPolicyReportsStrayUtf8LeadBytes() {
     // A lead byte without continuation bytes decodes to U+FFFD on the JVM, which
-    // SimpleDateFormat reads as a non-digit. The caller does not check such a row because its
+    // SimpleDateFormat reads as a non-digit with JDK 9+ default locale data
+    // (NVIDIA/cudf-spark#16433 covers JDK 8). The caller does not check such a row because its
     // byte count equals its character count, so the parser decides it.
     byte[][] trailing = {
         withRawBytes("2024-05-06", 0xC3),

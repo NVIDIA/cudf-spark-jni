@@ -96,7 +96,8 @@ __device__ bool read_legacy_digits(date_parse::cursor<>& input, int end, int& v)
 // digits, so it cannot decide a row with a multi-byte UTF-8 character in either direction. Such a
 // row has a continuation byte, so its byte count differs from cudf's character count. A stray
 // lead byte has no continuation byte; it decodes to U+FFFD on the JVM, which SimpleDateFormat
-// reads as a non-digit, as the device parser does.
+// reads as a non-digit with JDK 9+ default locale data, as the device parser does. JDK 8 locale
+// data reads it as NaN (NVIDIA/cudf-spark#16433).
 __device__ bool has_utf8_continuation_byte(unsigned char const* p, int end)
 {
   for (int i = 0; i < end; ++i) {
