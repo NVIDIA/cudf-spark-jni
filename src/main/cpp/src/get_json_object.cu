@@ -93,7 +93,7 @@ struct path_instruction {
   path_instruction_type type;
 };
 
-// Objects are copied whole; only generated arrays need comma state.
+// Objects are copied whole; arrays and root-level values need separators.
 class json_generator {
  public:
   // Trivial default constructor keeps context stack frames uninitialized until pushed, avoiding
@@ -112,7 +112,7 @@ class json_generator {
 
   __device__ void write_start_array(char* out_begin)
   {
-    try_write_comma(out_begin);
+    try_write_separator(out_begin);
     // Starting an array after `[[1,2,3]` yields `[[1,2,3],[`.
 
     out_begin[offset + output_len] = '[';
@@ -136,12 +136,21 @@ class json_generator {
     is_curr_array_empty = true;
   }
 
-  __device__ inline bool need_comma() const { return (array_depth > 0 && !is_curr_array_empty); }
-
-  __device__ void try_write_comma(char* out_begin)
+  // True when a value follows another at the same level: inside a non-empty array, or at the
+  // root once a value has been written.
+  __device__ inline bool need_separator() const
   {
-    if (need_comma()) {
-      out_begin[offset + output_len] = ',';
+    return array_depth > 0 ? !is_curr_array_empty : output_len > 0;
+  }
+
+  // Jackson separates array items with a comma and root-level values with a single space. Both
+  // are one byte, so sizing is the same either way.
+  __device__ inline char separator_char() const { return array_depth > 0 ? ',' : ' '; }
+
+  __device__ void try_write_separator(char* out_begin)
+  {
+    if (need_separator()) {
+      out_begin[offset + output_len] = separator_char();
       output_len++;
     }
   }
@@ -149,7 +158,7 @@ class json_generator {
   // Both parser variants validate children through the matching close.
   __device__ bool copy_current_structure(json_parser& parser, char* out_begin)
   {
-    try_write_comma(out_begin);
+    try_write_separator(out_begin);
 
     if (array_depth > 0) { is_curr_array_empty = false; }
 
@@ -175,30 +184,36 @@ class json_generator {
                                         int child_block_len,
                                         bool write_outer_array_tokens)
   {
-    bool insert_comma = need_comma();
+    // Read before the state update below, which would make `need_separator()` report a preceding
+    // item even for this array's first one.
+    bool const insert_separator = need_separator();
+    char const separator        = separator_char();
 
     if (array_depth > 0) { is_curr_array_empty = false; }
 
     if (write_outer_array_tokens) {
-      if (insert_comma) {
+      if (insert_separator) {
         *(child_block_begin + child_block_len + 2) = ']';
         move_forward(child_block_begin, child_block_len, 2);
         *(child_block_begin + 1) = '[';
-        *(child_block_begin)     = ',';
+        *(child_block_begin)     = separator;
       } else {
         *(child_block_begin + child_block_len + 1) = ']';
         move_forward(child_block_begin, child_block_len, 1);
         *(child_block_begin) = '[';
       }
     } else {
-      if (insert_comma) {
+      if (insert_separator) {
         move_forward(child_block_begin, child_block_len, 1);
-        *(child_block_begin) = ',';
+        *(child_block_begin) = separator;
       } else {
+        // do not need separator && do not need write outer array tokens
+        // do nothing, because child generator buff is directly after the
+        // parent generator
       }
     }
 
-    if (insert_comma) { output_len++; }
+    if (insert_separator) { output_len++; }
     if (write_outer_array_tokens) { output_len += 2; }
     output_len += child_block_len;
   }
@@ -287,7 +302,7 @@ struct context {
   // Saved across returns from children in case 6.
   json_generator child_g;
   cudf::device_span<path_instruction const> path;
-  // Match count for case 6; other wildcard cases clamp successful output to 1.
+  // Match count for case 6's wrap decision; every child contribution is clamped to one match.
   int dirty;
   evaluation_case_path case_path;
   json_token token;
@@ -385,22 +400,20 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
       // Case 4: named object field.
       else if (json_token::START_OBJECT == ctx.token &&
                ctx.path.front().type == path_instruction_type::NAMED) {
-        if (!ctx.is_first_enter) {
-          // Validate the remaining fields even after a successful match.
-          if (ctx.dirty > 0) {
-            while (json_token::END_OBJECT != p.next_token()) {
-              if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
+        if (ctx.dirty > 0) {
+          // A field already produced output, so skip every remaining field of this object.
+          while (json_token::END_OBJECT != p.next_token()) {
+            if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
 
-              p.next_token();
-              if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
+            p.next_token();
+            if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
 
-              if (!p.try_skip_children()) { return parse_failure(ctx.g); }
-            }
+            if (!p.try_skip_children()) { return parse_failure(ctx.g); }
           }
           ctx.task_is_done = true;
         } else {
-          ctx.is_first_enter = false;
-          // A missed child path must not fall back to a later duplicate.
+          // Nothing matched yet: scan on entry, and again after a matched child produced no
+          // output, so a later field with a duplicate name still gets its chance.
           bool found_expected_child = false;
           auto const to_match_name  = ctx.path.front().name;
           while (true) {
@@ -409,33 +422,32 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
 
             if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
 
-            if (is_name_matched) {
-              p.next_token();
-              if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
+            // current token is FIELD_NAME; skip it so both arms start on the field's value
+            p.next_token();
+            if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
 
-              // A null first occurrence does not fall back to a later duplicate.
-              if (json_token::VALUE_NULL == p.get_current_token()) { return parse_failure(ctx.g); }
+            if (is_name_matched) {
+              // A null value fails only this field, so keep scanning the rest of the object.
+              if (json_token::VALUE_NULL == p.get_current_token()) { continue; }
+
+              // push sub task; sub task will update the result of path 4
               push_context(evaluation_case_path::START_OBJECT___MATCHED_NAME_PATH,
                            ctx.g,
                            ctx.style,
                            {ctx.path.data() + 1, ctx.path.size() - 1});
               found_expected_child = true;
               break;
-            } else {
-              p.next_token();
-              // JSON validation check
-              if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
+            }
 
-              // current child is not expected, skip current child
-              if (!p.try_skip_children()) {
-                // JSON validation check
-                return parse_failure(ctx.g);
-              }
+            // current child is not expected, skip current child
+            if (!p.try_skip_children()) {
+              // JSON validation check
+              return parse_failure(ctx.g);
             }
           }
           if (!found_expected_child) {
             ctx.task_is_done = true;
-            ctx.dirty        = false;
+            ctx.dirty        = 0;
           }
         }
       }
@@ -529,26 +541,29 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
                cuda::std::get<0>(path_match_index_wildcard(ctx.path))) {
         int idx = cuda::std::get<1>(path_match_index_wildcard(ctx.path));
 
+        ctx.is_first_enter = false;
         p.next_token();
         if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
-        ctx.is_first_enter = false;
 
-        int i = idx;
-        while (i > 0) {
-          if (p.get_current_token() == json_token::END_ARRAY) { return parse_failure(ctx.g); }
-
+        for (int i = idx; i > 0 && json_token::END_ARRAY != p.get_current_token(); --i) {
           if (!p.try_skip_children()) { return parse_failure(ctx.g); }
 
           p.next_token();
           if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
-
-          --i;
         }
 
-        push_context(evaluation_case_path::START_ARRAY___MATCHED_INDEX_AND_WILDCARD,
-                     ctx.g,
-                     write_style::QUOTED,
-                     {ctx.path.data() + 1, ctx.path.size() - 1});
+        if (json_token::END_ARRAY == p.get_current_token()) {
+          // Running past the last element fails only this subscript; the pop arm's own fold
+          // skips to this array's end, so an enclosing loop can still match a later element.
+          ctx.dirty        = 0;
+          ctx.task_is_done = true;
+        } else {
+          // Reached element idx.
+          push_context(evaluation_case_path::START_ARRAY___MATCHED_INDEX_AND_WILDCARD,
+                       ctx.g,
+                       write_style::QUOTED,
+                       {ctx.path.data() + 1, ctx.path.size() - 1});
+        }
       }
       // Case 9: array index.
       else if (json_token::START_ARRAY == ctx.token &&
@@ -558,22 +573,25 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
         p.next_token();
         if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
 
-        int i = idx;
-        while (i > 0) {
-          if (p.get_current_token() == json_token::END_ARRAY) { return parse_failure(ctx.g); }
-
+        for (int i = idx; i > 0 && json_token::END_ARRAY != p.get_current_token(); --i) {
           if (!p.try_skip_children()) { return parse_failure(ctx.g); }
 
           p.next_token();
           if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
-
-          --i;
         }
 
-        push_context(evaluation_case_path::START_ARRAY___MATCHED_INDEX,
-                     ctx.g,
-                     ctx.style,
-                     {ctx.path.data() + 1, ctx.path.size() - 1});
+        if (json_token::END_ARRAY == p.get_current_token()) {
+          // Running past the last element fails only this subscript; the pop arm's own fold
+          // skips to this array's end, so an enclosing loop can still match a later element.
+          ctx.dirty        = 0;
+          ctx.task_is_done = true;
+        } else {
+          // Reached element idx.
+          push_context(evaluation_case_path::START_ARRAY___MATCHED_INDEX,
+                       ctx.g,
+                       ctx.style,
+                       {ctx.path.data() + 1, ctx.path.size() - 1});
+        }
       }
       // Case 12: no match.
       else {
@@ -600,7 +618,9 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
         }
 
         case evaluation_case_path::START_OBJECT___MATCHED_NAME_PATH: {
-          p_ctx.dirty = ctx.dirty;
+          // A field contributes whether it produced output, never how many items; an enclosing
+          // wildcard counts matching elements.
+          p_ctx.dirty = (ctx.dirty > 0) ? 1 : 0;
 
           p_ctx.g = ctx.g;
 
@@ -608,7 +628,9 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
         }
 
         case evaluation_case_path::START_ARRAY___MATCHED_WILDCARD___STYLE_NOT_QUOTED: {
-          p_ctx.dirty += ctx.dirty;
+          // Count one per matching element, not the child's item count, or the wrap decision
+          // below would keep outer array tokens for a single matching element and over-nest.
+          p_ctx.dirty += (ctx.dirty > 0) ? 1 : 0;
           p_ctx.child_g = ctx.g;
           max_footprint =
             cuda::std::max(max_footprint, ctx.g.get_offset() + ctx.g.get_output_len());
@@ -1324,7 +1346,8 @@ struct merged_trie_view {
   int32_t const* max_name_len;
 };
 
-// A negative begin means unset; dead paths cannot be revived by later duplicate keys.
+// A negative begin means unset; a later duplicate key may revive dead paths, mirroring Spark's
+// object scan, which keeps scanning until a field produces output.
 // Only the row leader writes; the warp barrier orders these reads before gather.
 struct alignas(8) merged_path_out {
   uint64_t range = 0xffffffffu;
@@ -1655,7 +1678,7 @@ __launch_bounds__(k_merged_block_size, k_merged_min_blocks_per_sm) JNI_KERNEL
     for (int32_t i = 0; i < trie.paths_cnt[slot]; ++i) {
       auto& rec      = out[trie.terminal_ids[trie.paths_beg[slot] + i]];
       auto const old = load_record(rec);
-      if (old.begin < 0 && old.kind != k_merged_kind_dead) { store_record(rec, begin, end, kind); }
+      if (old.begin < 0) { store_record(rec, begin, end, kind); }
     }
   };
   auto const kill = [&](int32_t slot) {
@@ -1753,15 +1776,9 @@ __launch_bounds__(k_merged_block_size, k_merged_min_blocks_per_sm) JNI_KERNEL
     }
   }
   if (__shfl_sync(mask, static_cast<int>(p.max_nesting_depth_exceeded()), 0, width)) {
-    // Depth overflow throws only for a live path; null/dead first matches already returned.
-    if (owner) {
-      for (int32_t i = 0; i < count; ++i) {
-        if (load_record(out[i]).kind != k_merged_kind_dead) {
-          set_device_flag(depth_error);
-          break;
-        }
-      }
-    }
+    // The general route throws on any depth wall for the row, so the merged walk must too;
+    // exempting dead records would make results depend on the batch's routing.
+    if (owner) { set_device_flag(depth_error); }
     valid = false;
   }
   valid = __shfl_sync(mask, static_cast<int>(valid), 0, width) != 0;
