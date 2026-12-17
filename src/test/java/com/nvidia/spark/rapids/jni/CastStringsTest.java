@@ -2159,6 +2159,14 @@ public class CastStringsTest {
             expectedUs(1970, 1, 1, 8, 0, 0), expectedUs(1970, 1, 1, 20, 0, 0), null, null)) {
       AssertUtils.assertColumnsAreEqual(expected, actual);
     }
+    GpuTimeZoneDB.cacheDatabase();
+    try (ColumnVector input = ColumnVector.fromStrings("AM", "PM", "invalid", null);
+        ColumnVector actual = CastStrings.parseTimestampWithFormatChecked(
+            input, "a", ZoneId.of("America/Los_Angeles"));
+        ColumnVector expected = ColumnVector.timestampMicroSecondsFromBoxedLongs(
+            expectedUs(1970, 1, 1, 8, 0, 0), expectedUs(1970, 1, 1, 20, 0, 0), null, null)) {
+      AssertUtils.assertColumnsAreEqual(expected, actual);
+    }
 
     assertParsedTimestamp(new String[]{"PM.123", "AM.000", "PM.12", null}, "a.SSS",
         CastStrings.TIME_PARSER_POLICY_CORRECTED,
@@ -2227,6 +2235,101 @@ public class CastStringsTest {
         CastStrings.TIME_PARSER_POLICY_EXCEPTION, new Long[]{noon, null});
     CastException error = assertExceptionPolicyDisagreement("PM12", "a1");
     Assertions.assertEquals("PM12", error.getStringWithError());
+
+    String[] newlineTextInputs = {"\nPM", "\nPM ", "\nPM1", " \nPM", null};
+    assertParsedTimestamp(newlineTextInputs, "\na", CastStrings.TIME_PARSER_POLICY_CORRECTED,
+        new Long[]{noon, null, null, null, null});
+    assertParsedTimestamp(newlineTextInputs, "\na", CastStrings.TIME_PARSER_POLICY_LEGACY,
+        new Long[]{noon, noon, noon, null, null});
+    assertParsedTimestamp(new String[]{"\nPM", " \nPM", null}, "\na",
+        CastStrings.TIME_PARSER_POLICY_EXCEPTION, new Long[]{noon, null, null});
+    for (String input : new String[]{"\nPM ", "\nPM1"}) {
+      error = assertExceptionPolicyDisagreement(input, "\na");
+      Assertions.assertEquals(input, error.getStringWithError());
+    }
+
+    String[] spaceNewlineInputs = {" \nPM", "\nPM", null};
+    Long[] spaceNewlineExpected = {noon, null, null};
+    for (int policy : new int[]{CastStrings.TIME_PARSER_POLICY_CORRECTED,
+        CastStrings.TIME_PARSER_POLICY_LEGACY, CastStrings.TIME_PARSER_POLICY_EXCEPTION}) {
+      assertParsedTimestamp(spaceNewlineInputs, " \na", policy, spaceNewlineExpected);
+    }
+
+    String[] newlineTimeInputs = {"\n11:11 PM", "\n1:11 PM", null};
+    assertParsedTimestamp(newlineTimeInputs, "\nmm:ss a",
+        CastStrings.TIME_PARSER_POLICY_CORRECTED, new Long[]{evening, null, null});
+    assertParsedTimestamp(newlineTimeInputs, "\nmm:ss a",
+        CastStrings.TIME_PARSER_POLICY_LEGACY,
+        new Long[]{evening, legacyShortMinute, null});
+    assertParsedTimestamp(new String[]{"\n11:11 PM", null}, "\nmm:ss a",
+        CastStrings.TIME_PARSER_POLICY_EXCEPTION, new Long[]{evening, null});
+    error = assertExceptionPolicyDisagreement("\n1:11 PM", "\nmm:ss a");
+    Assertions.assertEquals("\n1:11 PM", error.getStringWithError());
+
+    String[] numericFirstNewlineInputs = {"\n11:11 PM", " \n11:11 PM", null};
+    Long[] allNull = {null, null, null};
+    for (int policy : new int[]{CastStrings.TIME_PARSER_POLICY_CORRECTED,
+        CastStrings.TIME_PARSER_POLICY_LEGACY, CastStrings.TIME_PARSER_POLICY_EXCEPTION}) {
+      assertParsedTimestamp(numericFirstNewlineInputs, "mm:ss a", policy, allNull);
+    }
+
+    for (String[] testCase : new String[][]{
+        {" mm:ss a", "  11:11 PM"},
+        {" mm:ss a", " 11:11 PM "},
+        {"-mm:ss a", "- 11:11 PM"}}) {
+      error = assertExceptionPolicyDisagreement(testCase[1], testCase[0]);
+      Assertions.assertEquals(testCase[1], error.getStringWithError());
+    }
+
+    String[] textThenNumericInputs = {
+        "PM 11:11", "PM  11:11", " PM 11:11", "PM 11:11 ", "PM 11:111", null};
+    assertParsedTimestamp(textThenNumericInputs, "a mm:ss",
+        CastStrings.TIME_PARSER_POLICY_CORRECTED,
+        new Long[]{evening, null, null, null, null, null});
+    assertParsedTimestamp(textThenNumericInputs, "a mm:ss",
+        CastStrings.TIME_PARSER_POLICY_LEGACY,
+        new Long[]{evening, evening, null, evening, null, null});
+    assertParsedTimestamp(new String[]{"PM 11:11", " PM 11:11", "PM 11:111", null},
+        "a mm:ss", CastStrings.TIME_PARSER_POLICY_EXCEPTION,
+        new Long[]{evening, null, null, null});
+    for (String input : new String[]{"PM  11:11", "PM 11:11 "}) {
+      error = assertExceptionPolicyDisagreement(input, "a mm:ss");
+      Assertions.assertEquals(input, error.getStringWithError());
+    }
+
+    String[] delimitedDigitInputs = {"11-1", "11-12", null};
+    long elevenSeconds = expectedUs(1970, 1, 1, 0, 0, 11);
+    assertParsedTimestamp(delimitedDigitInputs, "ss-1",
+        CastStrings.TIME_PARSER_POLICY_CORRECTED,
+        new Long[]{elevenSeconds, null, null});
+    assertParsedTimestamp(delimitedDigitInputs, "ss-1",
+        CastStrings.TIME_PARSER_POLICY_LEGACY,
+        new Long[]{elevenSeconds, elevenSeconds, null});
+    assertParsedTimestamp(new String[]{"11-1", null}, "ss-1",
+        CastStrings.TIME_PARSER_POLICY_EXCEPTION, new Long[]{elevenSeconds, null});
+    error = assertExceptionPolicyDisagreement("11-12", "ss-1");
+    Assertions.assertEquals("11-12", error.getStringWithError());
+
+    String[] nonTerminalDigitInputs = {"111 PM", "1112 PM", null};
+    assertParsedTimestamp(nonTerminalDigitInputs, "ss1 a",
+        CastStrings.TIME_PARSER_POLICY_CORRECTED,
+        new Long[]{expectedUs(1970, 1, 1, 12, 0, 11), null, null});
+    assertParsedTimestamp(nonTerminalDigitInputs, "ss1 a",
+        CastStrings.TIME_PARSER_POLICY_LEGACY, allNull);
+    assertParsedTimestamp(nonTerminalDigitInputs, "ss1 a",
+        CastStrings.TIME_PARSER_POLICY_EXCEPTION,
+        new Long[]{expectedUs(1970, 1, 1, 12, 0, 11), null, null});
+
+    String[] packedDigitInputs = {"11111", "111112", null};
+    long packedTime = expectedUs(1970, 1, 1, 0, 11, 11);
+    assertParsedTimestamp(packedDigitInputs, "mmss1",
+        CastStrings.TIME_PARSER_POLICY_CORRECTED,
+        new Long[]{packedTime, null, null});
+    assertParsedTimestamp(packedDigitInputs, "mmss1",
+        CastStrings.TIME_PARSER_POLICY_LEGACY, allNull);
+    assertParsedTimestamp(packedDigitInputs, "mmss1",
+        CastStrings.TIME_PARSER_POLICY_EXCEPTION,
+        new Long[]{packedTime, null, null});
   }
 
   @Test

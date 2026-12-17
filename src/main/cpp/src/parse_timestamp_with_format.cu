@@ -75,16 +75,6 @@ namespace {
 // TOK_SKIP_HT_WS models that behavior at each numeric field boundary; text and literals do not
 // skip leading whitespace.
 
-// Returns true iff the first non-[ \t] char is '\n'. Mirrors rejectLeadingNewlineThenStrip.
-__device__ bool has_leading_newline(unsigned char const* p, int end)
-{
-  int probe = 0;
-  while (probe < end && (p[probe] == ' ' || p[probe] == '\t')) {
-    ++probe;
-  }
-  return probe < end && p[probe] == '\n';
-}
-
 // Year/month/day/hour/minute/second; defaults match cuDF strftime missing-field semantics.
 struct parsed_dt {
   int year           = 1970;
@@ -642,7 +632,6 @@ template <bool UseRegion, bool CheckConflicts>
 struct parse_with_format_fn {
   cudf::column_device_view const* d_strings;
   cudf::device_span<format_token const> tokens;
-  bool legacy;
   cudf::device_span<format_token const> legacy_tokens;
   uint32_t* first_exception_row;
   bool* validity;
@@ -666,16 +655,10 @@ struct parse_with_format_fn {
   __device__ bool parse(unsigned char const* p,
                         int size,
                         cudf::device_span<format_token const> parse_tokens,
-                        bool parse_legacy,
                         cudf::timestamp_us& parsed) const
   {
     int pos = 0;
     int end = size;
-
-    if (parse_legacy) {
-      if (has_leading_newline(p, end)) { return false; }
-      if (pos >= end) { return false; }
-    }
 
     parsed_dt d{};
     if (!walk_tokens<CheckConflicts>(
@@ -717,14 +700,14 @@ struct parse_with_format_fn {
     auto const* p = reinterpret_cast<unsigned char const*>(sv.data());
 
     cudf::timestamp_us parsed;
-    if (parse(p, sv.size_bytes(), tokens, legacy, parsed)) {
+    if (parse(p, sv.size_bytes(), tokens, parsed)) {
       validity[idx] = true;
       output[idx]   = parsed;
       return;
     }
 
     set_invalid(idx);
-    if (first_exception_row != nullptr && parse(p, sv.size_bytes(), legacy_tokens, true, parsed)) {
+    if (first_exception_row != nullptr && parse(p, sv.size_bytes(), legacy_tokens, parsed)) {
       auto first_exception_row_ref =
         cuda::atomic_ref<uint32_t, cuda::thread_scope_device>{*first_exception_row};
       first_exception_row_ref.fetch_min(static_cast<uint32_t>(idx), cuda::memory_order_relaxed);
@@ -794,7 +777,6 @@ std::unique_ptr<cudf::column> parse_timestamp_strings_with_format_impl(
   cuda::stream_ref stream,
   cuda::mr::device_resource_ref mr)
 {
-  bool const legacy           = dialect == format_dialect::legacy_expression;
   bool const exception_policy = dialect == format_dialect::exception_expression;
   auto compiled               = compile_format(format, dialect, options);
   auto const num_tokens       = compiled.tokens.size();
@@ -836,7 +818,6 @@ std::unique_ptr<cudf::column> parse_timestamp_strings_with_format_impl(
       parse_with_format_fn<decltype(region_tag)::value, decltype(conflicts_tag)::value>{
         views.input,
         cudf::device_span<format_token const>{device_tokens.data(), num_tokens},
-        legacy,
         cudf::device_span<format_token const>{device_tokens.data() + num_tokens,
                                               device_tokens.size() - num_tokens},
         exception_policy ? error.data() : nullptr,
