@@ -24,15 +24,13 @@
 
 extern "C" {
 
-JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_StringUtils_randomUUIDs(JNIEnv* env,
-                                                                                 jclass,
-                                                                                 jint row_count,
-                                                                                 jlong seed)
+JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_StringUtils_randomUUIDsAtIndex(
+  JNIEnv* env, jclass, jint row_count, jlong seed, jlong start_index)
 {
   JNI_TRY
   {
     cudf::jni::auto_set_device(env);
-    return cudf::jni::release_as_jlong(cudf_spark_jni::random_uuids(row_count, seed));
+    return cudf::jni::release_as_jlong(cudf_spark_jni::random_uuids(row_count, seed, start_index));
   }
   JNI_CATCH(env, 0);
 }
