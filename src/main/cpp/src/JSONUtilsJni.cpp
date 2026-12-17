@@ -46,13 +46,9 @@ jlongArray get_json_object_multiple_paths(JNIEnv* env,
                                           jintArray j_path_offsets,
                                           jlong memory_budget_bytes,
                                           jint parallel_override,
-                                          std::optional<named_field_match_policy> match_policy,
-                                          jbyteArray j_identifier_part_values)
+                                          std::optional<named_field_match_policy> match_policy)
 {
   using path_type = std::vector<std::tuple<path_instruction_type, std::string, int32_t>>;
-
-  auto const identifier_part_values =
-    cudf::jni::native_jbyteArray(env, j_identifier_part_values).to_vector();
 
   std::vector<path_type> paths;
   {
@@ -93,10 +89,6 @@ jlongArray get_json_object_multiple_paths(JNIEnv* env,
       paths[i] = std::move(path);
     }
   }
-
-  // One-time upload of the active JVM's identifier-part table; every later call is a no-op.
-  cudf_spark_jni::initialize_identifier_part_table(identifier_part_values,
-                                                   cudf::get_default_stream());
 
   auto const input_cv = std::bit_cast<cudf::column_view const*>(j_input);
   auto output =
@@ -140,6 +132,22 @@ std::vector<jbyte> decimal_digit_values_for_schema(JNIEnv* env,
 
 extern "C" {
 
+JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_JSONUtils_initIdentifierPartTable(
+  JNIEnv* env, jclass, jbyteArray j_identifier_part_values)
+{
+  JNI_NULL_CHECK(env, j_identifier_part_values, "j_identifier_part_values is null", );
+  JNI_TRY
+  {
+    cudf::jni::auto_set_device(env);
+    // One upload of the active JVM's identifier-part table per process, from lazy
+    // initialization by JSONUtils.IdentifierPartTableHolder on the first getJsonObject* call.
+    cudf_spark_jni::initialize_identifier_part_table(
+      cudf::jni::native_jbyteArray(env, j_identifier_part_values).to_vector(),
+      cudf::get_default_stream());
+  }
+  JNI_CATCH(env, );
+}
+
 JNIEXPORT jint JNICALL Java_com_nvidia_spark_rapids_jni_JSONUtils_getMaxJSONPathDepth(JNIEnv* env,
                                                                                       jclass)
 {
@@ -157,14 +165,12 @@ Java_com_nvidia_spark_rapids_jni_JSONUtils_getJsonObject(JNIEnv* env,
                                                          jlong input_column,
                                                          jbyteArray j_type_nums,
                                                          jobjectArray j_names,
-                                                         jintArray j_indexes,
-                                                         jbyteArray j_identifier_part_values)
+                                                         jintArray j_indexes)
 {
   JNI_NULL_CHECK(env, input_column, "input column is null", 0);
   JNI_NULL_CHECK(env, j_type_nums, "j_type_nums is null", 0);
   JNI_NULL_CHECK(env, j_names, "j_names is null", 0);
   JNI_NULL_CHECK(env, j_indexes, "j_indexes is null", 0);
-  JNI_NULL_CHECK(env, j_identifier_part_values, "j_identifier_part_values is null", 0);
   JNI_TRY
   {
     cudf::jni::auto_set_device(env);
@@ -183,11 +189,7 @@ Java_com_nvidia_spark_rapids_jni_JSONUtils_getJsonObject(JNIEnv* env,
     }
     auto const names   = name_array.as_cpp_vector();
     auto const indexes = cudf::jni::native_jintArray(env, j_indexes).to_vector();
-    // One-time upload of the active JVM's identifier-part table; later calls are no-ops.
-    cudf_spark_jni::initialize_identifier_part_table(
-      cudf::jni::native_jbyteArray(env, j_identifier_part_values).to_vector(),
-      cudf::get_default_stream());
-    auto const size = type_nums.size();
+    auto const size    = type_nums.size();
     if (names.size() != size || indexes.size() != size) {
       JNI_THROW_NEW(
         env, cudf::jni::ILLEGAL_ARG_EXCEPTION_CLASS, "wrong number of entries passed in", 0);
@@ -206,24 +208,22 @@ Java_com_nvidia_spark_rapids_jni_JSONUtils_getJsonObject(JNIEnv* env,
   JNI_CATCH(env, 0);
 }
 
-JNIEXPORT jlongArray JNICALL Java_com_nvidia_spark_rapids_jni_JSONUtils_getJsonObjectMultiplePaths(
-  JNIEnv* env,
-  jclass,
-  jlong j_input,
-  jbyteArray j_type_nums,
-  jobjectArray j_names,
-  jintArray j_indexes,
-  jintArray j_path_offsets,
-  jlong memory_budget_bytes,
-  jint parallel_override,
-  jbyteArray j_identifier_part_values)
+JNIEXPORT jlongArray JNICALL
+Java_com_nvidia_spark_rapids_jni_JSONUtils_getJsonObjectMultiplePaths(JNIEnv* env,
+                                                                      jclass,
+                                                                      jlong j_input,
+                                                                      jbyteArray j_type_nums,
+                                                                      jobjectArray j_names,
+                                                                      jintArray j_indexes,
+                                                                      jintArray j_path_offsets,
+                                                                      jlong memory_budget_bytes,
+                                                                      jint parallel_override)
 {
   JNI_NULL_CHECK(env, j_input, "j_input column is null", 0);
   JNI_NULL_CHECK(env, j_type_nums, "j_type_nums is null", 0);
   JNI_NULL_CHECK(env, j_names, "j_names is null", 0);
   JNI_NULL_CHECK(env, j_indexes, "j_indexes is null", 0);
   JNI_NULL_CHECK(env, j_path_offsets, "j_path_offsets is null", 0);
-  JNI_NULL_CHECK(env, j_identifier_part_values, "j_identifier_part_values is null", 0);
 
   JNI_TRY
   {
@@ -236,8 +236,7 @@ JNIEXPORT jlongArray JNICALL Java_com_nvidia_spark_rapids_jni_JSONUtils_getJsonO
                                           j_path_offsets,
                                           memory_budget_bytes,
                                           parallel_override,
-                                          std::nullopt,
-                                          j_identifier_part_values);
+                                          std::nullopt);
   }
   JNI_CATCH(env, 0);
 }
@@ -253,15 +252,13 @@ Java_com_nvidia_spark_rapids_jni_JSONUtils_getJsonObjectMultiplePathsWithMatchPo
   jintArray j_path_offsets,
   jlong memory_budget_bytes,
   jint parallel_override,
-  jint j_match_policy,
-  jbyteArray j_identifier_part_values)
+  jint j_match_policy)
 {
   JNI_NULL_CHECK(env, j_input, "j_input column is null", 0);
   JNI_NULL_CHECK(env, j_type_nums, "j_type_nums is null", 0);
   JNI_NULL_CHECK(env, j_names, "j_names is null", 0);
   JNI_NULL_CHECK(env, j_indexes, "j_indexes is null", 0);
   JNI_NULL_CHECK(env, j_path_offsets, "j_path_offsets is null", 0);
-  JNI_NULL_CHECK(env, j_identifier_part_values, "j_identifier_part_values is null", 0);
   if (!is_valid_match_policy(j_match_policy)) {
     JNI_THROW_NEW(
       env, cudf::jni::ILLEGAL_ARG_EXCEPTION_CLASS, "Invalid named-field match policy.", 0);
@@ -278,8 +275,7 @@ Java_com_nvidia_spark_rapids_jni_JSONUtils_getJsonObjectMultiplePathsWithMatchPo
                                           j_path_offsets,
                                           memory_budget_bytes,
                                           parallel_override,
-                                          static_cast<named_field_match_policy>(j_match_policy),
-                                          j_identifier_part_values);
+                                          static_cast<named_field_match_policy>(j_match_policy));
   }
   JNI_CATCH(env, 0);
 }
