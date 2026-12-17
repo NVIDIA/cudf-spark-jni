@@ -1527,14 +1527,16 @@ __device__ __forceinline__ bool certify_raw_subtree(char const* data, int32_t le
         ++i;
       } else if (static_cast<uint8_t>(b) < 0x20) {
         return false;
+      } else if (static_cast<unsigned char>(b) >= 0x80) {
+        // Malformed UTF-8 is rewritten to U+FFFD by the writer, so it can never round-trip.
+        auto const seq_len = json_parser::valid_utf8_sequence_len(data + i, len - i);
+        if (seq_len == 0) { return false; }
+        i += seq_len;
       } else {
         // run >= 1: data[i] is safe because the aligned head load masks bytes before the
-        // cursor; the outer scanner consumes the stop byte.
+        // cursor; StopOnHighBit stops at the first non-ASCII byte so pure-ASCII strings scan once.
         char_range_reader r{char_range(data + i, len - i)};
-        int const run = json_parser::swar_safe_run<true>(r, nullptr, '"', false);
-        // Malformed UTF-8 is rewritten to U+FFFD by the writer, so it can never round-trip.
-        if (json_parser::contains_malformed_utf8(char_range(data + i, run))) { return false; }
-        i += run;
+        i += json_parser::swar_safe_run<true, true>(r, nullptr, '"', false);
         if (i >= len) { return false; }  // unterminated string: parse would have failed
         continue;                        // scalar decisions handle the stop byte
       }
@@ -1623,13 +1625,13 @@ __device__ __forceinline__ bool certify_raw_subtree(char const* data, int32_t le
 // Advances one object-member token; returns its slot or -1, leaving END_OBJECT/ERROR in the parser.
 // The caller must inspect the token before treating -1 as an unmatched name or reading its value.
 // All width lanes in mask must call uniformly with identical p, trie, and node.
-__device__ inline int32_t merged_scan_member(json_parser_impl<true>& p,
-                                             merged_trie_view const& trie,
-                                             int32_t node,
-                                             int row_lane,
-                                             int group_base,
-                                             int width,
-                                             unsigned mask)
+__device__ __forceinline__ int32_t merged_scan_member(json_parser_impl<true>& p,
+                                                      merged_trie_view const& trie,
+                                                      int32_t node,
+                                                      int row_lane,
+                                                      int group_base,
+                                                      int width,
+                                                      unsigned mask)
 {
   int32_t const beg = trie.children_beg[node];
   int32_t const cnt = trie.children_cnt[node];
@@ -1653,7 +1655,7 @@ __device__ inline int32_t merged_scan_member(json_parser_impl<true>& p,
   char_range const raw  = p.current_range();
   int32_t const tok_len = raw.size();  // raw, incl. quotes
   if (tok_len < 2 || p.current_token_is_escaped_field_name() ||
-      json_parser::contains_malformed_utf8(raw)) {
+      (p.current_token_has_high_bit() && json_parser::contains_malformed_utf8(raw))) {
     return merged_exact_scan(trie, raw, beg, beg + cnt);
   }
 
@@ -1815,7 +1817,8 @@ __launch_bounds__(k_merged_block_size, k_merged_min_blocks_per_sm) JNI_KERNEL
               // Raw borrowing requires bytes the writer copies through: no backslash escapes
               // and no malformed UTF-8, which the writer replaces with U+FFFD.
               kind = (!p.current_token_is_escaped_string() &&
-                      !json_parser::contains_malformed_utf8(p.current_range()))
+                      (!p.current_token_has_high_bit() ||
+                       !json_parser::contains_malformed_utf8(p.current_range())))
                        ? k_merged_kind_string_raw
                        : k_merged_kind_string;
             } else if (value == json_token::VALUE_TRUE || value == json_token::VALUE_FALSE ||
