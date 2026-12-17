@@ -31,11 +31,12 @@
 #include <rmm/mr/limiting_resource_adaptor.hpp>
 
 #include <cstddef>
+#include <functional>
 #include <limits>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <string>
-#include <unordered_set>
 #include <vector>
 
 struct UuidTests : public cudf::test::BaseFixture {};
@@ -88,7 +89,7 @@ TEST_F(UuidTests, DeterministicBatchIndependentAndValidFormat)
   auto const c3       = cudf_spark_jni::random_uuids(count, s1, 1L << 40);
   auto const c4 =
     cudf_spark_jni::random_uuids(count, s1, std::numeric_limits<long>::max() - (count - 1));
-  std::unordered_set<std::string> seen;
+  std::set<std::string, std::less<>> seen;
   for (auto const* col : {c0.get(), c1.get(), c2.get(), c3.get(), c4.get()}) {
     EXPECT_FALSE(col->nullable());
     EXPECT_EQ(col->null_count(), 0);
@@ -127,16 +128,17 @@ TEST_F(UuidTests, CustomStreamAndMemoryResource)
   int alloc_count   = 0;
   int dealloc_count = 0;
   rmm::mr::callback_memory_resource output_mr{
-    [&](cuda::stream_ref allocation_stream, std::size_t bytes, std::size_t alignment, void*) {
+    [&stream, &bounded_mr, &alloc_count](
+      cuda::stream_ref allocation_stream, std::size_t bytes, std::size_t alignment, auto) {
       EXPECT_EQ(allocation_stream.get(), stream.value());
       ++alloc_count;
       return bounded_mr.allocate(allocation_stream, bytes, alignment);
     },
-    [&](cuda::stream_ref allocation_stream,
-        void* ptr,
-        std::size_t bytes,
-        std::size_t alignment,
-        void*) {
+    [&stream, &bounded_mr, &dealloc_count](cuda::stream_ref allocation_stream,
+                                           auto ptr,
+                                           std::size_t bytes,
+                                           std::size_t alignment,
+                                           auto) {
       EXPECT_EQ(allocation_stream.get(), stream.value());
       ++dealloc_count;
       bounded_mr.deallocate(allocation_stream, ptr, bytes, alignment);
