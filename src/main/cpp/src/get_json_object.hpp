@@ -24,11 +24,25 @@
 
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <tuple>
 #include <vector>
 
 namespace cudf_spark_jni {
+
+// Uploads the JVM-supplied identifier-part table (one byte per UTF-16 code unit: nonzero marks a
+// `Character.isJavaIdentifierPart` match) into the parser's constant-memory bitmap once per
+// process, then synchronizes `stream` so a parse on another stream cannot read a partial upload.
+// Callers pass values that stay stable for the process lifetime, mirroring the decimal digit
+// table contract.
+void initialize_identifier_part_table(std::span<int8_t const> values, cuda::stream_ref stream);
+
+// gtest-only seeding of the parser's identifier-part bitmap: the gtest binary runs without a JVM,
+// so its table stays all-zero (nothing is an identifier part) unless a test seeds it here.
+// `values` holds one bit per UTF-16 code unit (8192 bytes: code unit >> 3 selects the byte,
+// & 7 the bit).
+void set_identifier_part_bits_for_test(std::span<uint8_t const> values, cuda::stream_ref stream);
 
 /// @brief Maximum JSON path depth
 constexpr int MAX_JSON_PATH_DEPTH = 16;

@@ -64,14 +64,51 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <numeric>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
 
 namespace cudf_spark_jni {
+
+std::once_flag identifier_part_table_init_flag;
+
+void initialize_identifier_part_table(std::span<int8_t const> values, cuda::stream_ref stream)
+{
+  JNI_EXPECTS(values.size() == identifier_part_table_size,
+              "Expected one identifier-part value for each UTF-16 code unit.");
+
+  std::call_once(identifier_part_table_init_flag, [values, stream] {
+    // Pack one bit per code unit on the host, mirroring the decimal digit table's packing.
+    std::array<uint8_t, identifier_part_table_bytes> packed{};
+    for (unsigned int code_unit = 0; code_unit < identifier_part_table_size; ++code_unit) {
+      if (values[code_unit] != 0) {
+        packed[code_unit >> 3] |= static_cast<uint8_t>(1u << (code_unit & 7));
+      }
+    }
+    JNI_CUDA_TRY(cudaMemcpyToSymbolAsync(identifier_part_bits_device,
+                                         packed.data(),
+                                         packed.size(),
+                                         0,
+                                         cudaMemcpyDefault,
+                                         stream.get()));
+    // Finish the one-time upload before a parse on another stream can use the table.
+    JNI_CUDA_TRY(cudaStreamSynchronize(stream.get()));
+  });
+}
+
+void set_identifier_part_bits_for_test(std::span<uint8_t const> values, cuda::stream_ref stream)
+{
+  JNI_EXPECTS(values.size() == identifier_part_table_bytes,
+              "Expected one byte per eight UTF-16 code units.");
+  JNI_CUDA_TRY(cudaMemcpyToSymbolAsync(
+    identifier_part_bits_device, values.data(), values.size(), 0, cudaMemcpyDefault, stream.get()));
+  JNI_CUDA_TRY(cudaStreamSynchronize(stream.get()));
+}
 
 inline constexpr std::size_t warp_size = 32;
 
