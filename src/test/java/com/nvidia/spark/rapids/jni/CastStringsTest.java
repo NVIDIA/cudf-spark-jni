@@ -2609,8 +2609,8 @@ public class CastStringsTest {
   void parseTimestampWithFormat_legacyWhitespaceFold() {
     long y2024_05_06 = expectedUs(2024, 5, 6, 0, 0, 0);
 
-    // LEGACY yyyy-MM-dd: 1-2 digit month/day, [ \t] skipped before each numeric field,
-    // outer trim, trailing non-digit/EOF accepted.
+    // LEGACY yyyy-MM-dd: variable-width fields, [ \t] skipped before each numeric field, and
+    // any text after the pattern ignored.
     assertParsedTimestamp(
         new String[]{
             "2024-05-06",
@@ -2618,10 +2618,10 @@ public class CastStringsTest {
             "2024- 05- 06",     // [ \t] skipped before month/day
             "2024-\t05-\t06",   // tabs skipped too
             "2024  -05-06",     // whitespace before the '-' literal is NOT skipped
-            " 2024-05-06 ",     // outer trim
-            "2024-05-06xxx",    // legacy trailing non-digit accepted
-            "2024-05-061",      // trailing digit rejected
-            "\n2024-05-06",     // leading newline rejected
+            " 2024-05-06 ",     // space skipped before year, trailing space ignored
+            "2024-05-06xxx",    // legacy trailing text ignored
+            "2024-05-061",      // the terminal day reads 061, which is invalid
+            "\n2024-05-06",     // the year field skips only space and tab
             // SimpleDateFormat skips only ' '/'\t', so other leading control bytes reject on CPU.
             "\r2024-05-06",
             "\f2024-05-06",
@@ -2768,9 +2768,9 @@ public class CastStringsTest {
     assertParsedTimestamp(
         new String[]{"4294969320-1-1", "00000000004294969320-1-1", "2024-1-4294967297",
                      "2147483648-1-1", "9223372036854775807-1-1", "9223372036854777832-1-1",
-                     "99999999999999999999-1-1"},
+                     "99999999999999999999-1-1", "4294967296-1-1", "9223372032559810536-1-1"},
         "yyyy-MM-dd", true,
-        new Long[]{y2024, y2024, y2024, null, null, null, null});
+        new Long[]{y2024, y2024, y2024, null, null, null, null, null, y2024});
     assertParsedTimestamp(
         new String[]{"2024054294967297", "014294969320"},
         "yyyyMMdd", true,
@@ -2784,6 +2784,9 @@ public class CastStringsTest {
         "yyyy-MM-dd HH:mm:ss", true,
         new Long[]{expectedUs(2024, 1, 1, 10, 0, 0)});
     CastException error = assertExceptionPolicyDisagreement("4294969320-01-01", "yyyy-MM-dd");
+    Assertions.assertTrue(error.isTimeParserPolicyDisagreement());
+    // The largest long below 2^63 whose low 32 bits are 2024.
+    error = assertExceptionPolicyDisagreement("9223372032559810536-01-01", "yyyy-MM-dd");
     Assertions.assertTrue(error.isTimeParserPolicyDisagreement());
   }
 
@@ -2802,6 +2805,20 @@ public class CastStringsTest {
   }
 
   @Test
+  void parseTimestampWithFormat_threeLetterYearRequiresLegacy() {
+    // DateTimeFormatter reads yyy as a 3- to 19-digit year; SimpleDateFormat reads any width.
+    try (ColumnVector in = ColumnVector.fromStrings("2024-05-06")) {
+      for (int policy : new int[]{CastStrings.TIME_PARSER_POLICY_CORRECTED,
+                                  CastStrings.TIME_PARSER_POLICY_EXCEPTION}) {
+        Assertions.assertThrows(CudfException.class,
+            () -> CastStrings.parseTimestampWithFormat(in, "yyy-MM-dd", policy));
+      }
+    }
+    assertParsedTimestamp(new String[]{"2024-05-06", "20245-05-06"}, "yyy-MM-dd", true,
+        new Long[]{expectedUs(2024, 5, 6, 0, 0, 0), expectedUs(20245, 5, 6, 0, 0, 0)});
+  }
+
+  @Test
   void parseTimestampWithFormat_legacyYearsPastTimestampRangeAreNull() {
     // Known deviation: Spark CPU LEGACY fails these rows with ArithmeticException from
     // millisToMicros. EXCEPTION matches Spark: neither parser accepts them, so the result is null.
@@ -2815,6 +2832,14 @@ public class CastStringsTest {
         new Long[]{null});
     CastException error = assertExceptionPolicyDisagreement("294247-01-01", "yyyy-MM-dd");
     Assertions.assertTrue(error.isTimeParserPolicyDisagreement());
+    // With failOnError, LEGACY reports the out-of-range date as invalid input.
+    try (ColumnVector in = ColumnVector.fromStrings("2024-05-06", "294248-01-01")) {
+      CastException invalid = Assertions.assertThrows(CastException.class,
+          () -> CastStrings.parseTimestampWithFormat(
+              in, "yyyy-MM-dd", CastStrings.TIME_PARSER_POLICY_LEGACY, true));
+      Assertions.assertEquals(1, invalid.getRowWithError());
+      Assertions.assertFalse(invalid.isTimeParserPolicyDisagreement());
+    }
   }
 
   @Test
@@ -2904,7 +2929,7 @@ public class CastStringsTest {
             "1999-12-31   11:59:59",   // triple space
             "1999-12-31 \t 11:59:59",  // mixed space/tab run after separator
             "1999-12-31 11: 59: 59",   // whitespace after ':' before minute/second
-            " 1999-12-31 11:59:59 ",   // outer trim
+            " 1999-12-31 11:59:59 ",   // space skipped before year, trailing space ignored
             "1999-12-31\t11:59:59",    // tab separator rejected (literal space != '\t')
             "1999-12-31T11:59:59",     // 'T' separator rejected (literal space != 'T')
             "1999-12-31 11 :59:59",    // whitespace before ':' literal rejected
@@ -3031,9 +3056,9 @@ public class CastStringsTest {
 
   @Test
   void parseTimestampWithFormat_exceptionPolicyLeavesNonAsciiRowsToCaller() {
-    // SimpleDateFormat reads any Unicode decimal digit, so callers check these rows on the JVM.
-    // Spark returns null for the first row, where LEGACY reads the day as 39, and raises the
-    // upgrade error for the trailing-text rows; the caller decides all of them.
+    // SimpleDateFormat reads any Unicode decimal digit, so callers check rows with multi-byte
+    // characters on the JVM. Spark returns null for the first row, where LEGACY reads the day as
+    // 39, and raises the upgrade error for the others; the caller decides all of them.
     try (ColumnVector in = ColumnVector.fromStrings(
             "2024-05-3\uff19", "2024-05-06\u00e9", "2024-05-06\ud83d\ude00",
             "\uff12\uff10\uff12\uff14-05-06");
@@ -3058,6 +3083,70 @@ public class CastStringsTest {
       Assertions.assertEquals(0, error.getRowWithError());
       Assertions.assertFalse(error.isTimeParserPolicyDisagreement());
     }
+  }
+
+  // ASCII text followed by raw bytes, which need not form valid UTF-8.
+  private static byte[] withRawBytes(String ascii, int... bytes) {
+    byte[] prefix = ascii.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+    byte[] result = Arrays.copyOf(prefix, prefix.length + bytes.length);
+    for (int i = 0; i < bytes.length; ++i) {
+      result[prefix.length + i] = (byte) bytes[i];
+    }
+    return result;
+  }
+
+  @Test
+  void parseTimestampWithFormat_exceptionPolicyReportsStrayUtf8LeadBytes() {
+    // A lead byte without continuation bytes decodes to U+FFFD on the JVM, which
+    // SimpleDateFormat reads as a non-digit. The caller does not check such a row because its
+    // byte count equals its character count, so the parser decides it.
+    byte[][] trailing = {
+        withRawBytes("2024-05-06", 0xC3),
+        withRawBytes("2024-05-06", 0xFF),
+        withRawBytes("2024-05-06 Montr", 0xE9, 'a', 'l'),
+    };
+    for (byte[] row : trailing) {
+      try (ColumnVector in = ColumnVector.fromUTF8Strings(withRawBytes("2024-05-06"), row)) {
+        CastException error = Assertions.assertThrows(CastException.class,
+            () -> CastStrings.parseTimestampWithFormat(
+                in, "yyyy-MM-dd", CastStrings.TIME_PARSER_POLICY_EXCEPTION));
+        Assertions.assertEquals(1, error.getRowWithError());
+        Assertions.assertTrue(error.isTimeParserPolicyDisagreement());
+      }
+    }
+    // LEGACY reads day 0 from "0" + U+FFFD, so neither parser accepts the row.
+    try (ColumnVector in = ColumnVector.fromUTF8Strings(withRawBytes("2024-05-0", 0xC3));
+        ColumnVector actual = CastStrings.parseTimestampWithFormat(
+            in, "yyyy-MM-dd", CastStrings.TIME_PARSER_POLICY_EXCEPTION);
+        ColumnVector expected = ColumnVector.timestampMicroSecondsFromBoxedLongs(
+            new Long[]{null})) {
+      AssertUtils.assertColumnsAreEqual(expected, actual);
+    }
+  }
+
+  @Test
+  void parseTimestampWithFormat_legacyIgnoresTextAfterLiteral() {
+    // SimpleDateFormat.parse(String) ignores any text after the pattern, digits included.
+    assertParsedTimestamp(
+        new String[]{"2024-05-06 1", "2024-05-06 x", "2024-05-06"},
+        "yyyy-MM-dd ", true,
+        new Long[]{expectedUs(2024, 5, 6, 0, 0, 0), expectedUs(2024, 5, 6, 0, 0, 0), null});
+    assertParsedTimestamp(new String[]{"03:04 5"}, "HH:mm ", true,
+        new Long[]{expectedUs(1970, 1, 1, 3, 4, 0)});
+    CastException error = assertExceptionPolicyDisagreement("2024-05-06 1", "yyyy-MM-dd ");
+    Assertions.assertTrue(error.isTimeParserPolicyDisagreement());
+  }
+
+  @Test
+  void parseTimestampWithFormat_legacyLeadingNewlineLiteral() {
+    // A newline in the pattern matches a newline in the input, as in SimpleDateFormat.
+    long y2024_05_06 = expectedUs(2024, 5, 6, 0, 0, 0);
+    assertParsedTimestamp(new String[]{"\n2024-05-06"}, "\nyyyy-MM-dd", true,
+        new Long[]{y2024_05_06});
+    assertParsedTimestamp(new String[]{" \n2024-05-06"}, " \nyyyy-MM-dd", true,
+        new Long[]{y2024_05_06});
+    CastException error = assertExceptionPolicyDisagreement("\n2024-5-06", "\nyyyy-MM-dd");
+    Assertions.assertTrue(error.isTimeParserPolicyDisagreement());
   }
 
   @Test
@@ -3110,6 +3199,45 @@ public class CastStringsTest {
   }
 
   @Test
+  void parseTimestampWithFormat_failOnErrorReportsSliceRelativeRow() {
+    String[][] cases = {
+        {"outside", "2024-05-06", "invalid", "2024-05-06xxx"},
+        {"outside", "2024-05-06", "2024-05-06xxx", "invalid"}
+    };
+    boolean[] expectedDisagreement = {false, true};
+    for (int i = 0; i < cases.length; ++i) {
+      try (ColumnVector full = ColumnVector.fromStrings(cases[i]);
+          ColumnVector in = full.subVector(1, 4)) {
+        CastException error = Assertions.assertThrows(CastException.class,
+            () -> CastStrings.parseTimestampWithFormat(
+                in, "yyyy-MM-dd", CastStrings.TIME_PARSER_POLICY_EXCEPTION, true));
+        Assertions.assertEquals(1, error.getRowWithError());
+        Assertions.assertEquals(cases[i][2], error.getStringWithError());
+        Assertions.assertEquals(expectedDisagreement[i], error.isTimeParserPolicyDisagreement());
+      }
+    }
+  }
+
+  @Test
+  void parseTimestampWithFormat_failOnErrorReportsFirstErrorAcrossBlocks() {
+    int numRows = 1 << 16;
+    int[][] rows = {{1000, 60000}, {60000, 1000}};  // {invalid row, disagreement row}
+    for (int[] errorRows : rows) {
+      String[] inputs = new String[numRows];
+      Arrays.fill(inputs, "2024-05-06");
+      inputs[errorRows[0]] = "invalid";
+      inputs[errorRows[1]] = "2024-05-06xxx";
+      try (ColumnVector in = ColumnVector.fromStrings(inputs)) {
+        CastException error = Assertions.assertThrows(CastException.class,
+            () -> CastStrings.parseTimestampWithFormat(
+                in, "yyyy-MM-dd", CastStrings.TIME_PARSER_POLICY_EXCEPTION, true));
+        Assertions.assertEquals(1000, error.getRowWithError());
+        Assertions.assertEquals(errorRows[1] == 1000, error.isTimeParserPolicyDisagreement());
+      }
+    }
+  }
+
+  @Test
   void parseTimestampWithFormat_failOnErrorReportsInvalidInput() {
     int[] policies = {
         CastStrings.TIME_PARSER_POLICY_CORRECTED,
@@ -3117,7 +3245,7 @@ public class CastStringsTest {
         CastStrings.TIME_PARSER_POLICY_EXCEPTION
     };
     for (int policy : policies) {
-      try (ColumnVector in = ColumnVector.fromStrings("2024-05-06", "invalid", null)) {
+      try (ColumnVector in = ColumnVector.fromStrings(null, "invalid", "2024-05-06")) {
         CastException error = Assertions.assertThrows(
             CastException.class,
             () -> CastStrings.parseTimestampWithFormat(in, "yyyy-MM-dd", policy, true));
@@ -3130,12 +3258,21 @@ public class CastStringsTest {
 
   @Test
   void parseTimestampWithFormat_failOnErrorAllowsValidAndNullInput() {
-    try (ColumnVector in = ColumnVector.fromStrings("2024-05-06", null);
-        ColumnVector actual = CastStrings.parseTimestampWithFormat(
-            in, "yyyy-MM-dd", CastStrings.TIME_PARSER_POLICY_CORRECTED, true);
+    long ts = expectedUs(2024, 5, 6, 0, 0, 0);
+    // The slice excludes the parent's invalid and disagreeing rows.
+    try (ColumnVector full = ColumnVector.fromStrings(
+            "invalid", null, "2024-05-06", null, "2024-05-06", "2024-05-06xxx");
+        ColumnVector in = full.subVector(1, 5);
         ColumnVector expected = ColumnVector.timestampMicroSecondsFromBoxedLongs(
-            expectedUs(2024, 5, 6, 0, 0, 0), null)) {
-      AssertUtils.assertColumnsAreEqual(expected, actual);
+            null, ts, null, ts)) {
+      for (int policy : new int[]{CastStrings.TIME_PARSER_POLICY_CORRECTED,
+                                  CastStrings.TIME_PARSER_POLICY_LEGACY,
+                                  CastStrings.TIME_PARSER_POLICY_EXCEPTION}) {
+        try (ColumnVector actual = CastStrings.parseTimestampWithFormat(
+                in, "yyyy-MM-dd", policy, true)) {
+          AssertUtils.assertColumnsAreEqual(expected, actual);
+        }
+      }
     }
   }
 

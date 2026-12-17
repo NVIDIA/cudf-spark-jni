@@ -50,7 +50,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <climits>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -78,12 +77,13 @@ namespace {
 // `9223372036854777832` is rejected. Reads one or more digits before `end`.
 __device__ bool read_legacy_digits(date_parse::cursor<>& input, int end, int& v)
 {
-  int64_t acc = 0;
-  int digits  = 0;
+  constexpr auto max = cuda::std::numeric_limits<int64_t>::max();
+  int64_t acc        = 0;
+  int digits         = 0;
   while (input.pos < end) {
     int const c = input.peek() - '0';
     if (c < 0 || c > 9) { break; }
-    if (acc > (LLONG_MAX - c) / 10) { return false; }
+    if (acc > max / 10 || (acc == max / 10 && c > max % 10)) { return false; }
     acc = acc * 10 + c;
     ++digits;
     ++input.pos;
@@ -92,24 +92,17 @@ __device__ bool read_legacy_digits(date_parse::cursor<>& input, int end, int& v)
   return digits > 0;
 }
 
-// Returns true iff the first non-[ \t] char is '\n'. Mirrors rejectLeadingNewlineThenStrip.
-__device__ bool has_leading_newline(unsigned char const* p, int end)
-{
-  int probe = 0;
-  while (probe < end && (p[probe] == ' ' || p[probe] == '\t')) {
-    ++probe;
-  }
-  return probe < end && p[probe] == '\n';
-}
-
-// SimpleDateFormat reads any Unicode decimal digit. The device LEGACY parser reads only ASCII
-// digits, so it cannot decide a row with non-ASCII bytes in either direction.
-__device__ bool is_ascii(unsigned char const* p, int end)
+// SimpleDateFormat reads any Unicode decimal digit, but the device LEGACY parser reads only ASCII
+// digits, so it cannot decide a row with a multi-byte UTF-8 character in either direction. Such a
+// row has a continuation byte, so its byte count differs from cudf's character count. A stray
+// lead byte has no continuation byte; it decodes to U+FFFD on the JVM, which SimpleDateFormat
+// reads as a non-digit, as the device parser does.
+__device__ bool has_utf8_continuation_byte(unsigned char const* p, int end)
 {
   for (int i = 0; i < end; ++i) {
-    if (p[i] >= 0x80) { return false; }
+    if ((p[i] & 0xC0) == 0x80) { return true; }
   }
-  return true;
+  return false;
 }
 
 // Year/month/day/hour/minute/second; defaults match cuDF strftime missing-field semantics.
@@ -132,13 +125,12 @@ struct parsed_dt {
 enum tok_kind : uint8_t {
   TOK_DIGITS,  // a = field, b = min_digits, c = max_digits
   // STRICT DateTimeFormatter year with SignStyle.EXCEEDS_PAD.
-  TOK_STRICT_YEAR,      // a = reserved adjacent digits, b = min_digits, c = max_digits
-  TOK_FRACTION,         // a = fixed-width adjacency, b = allow empty, c = max digits (1-9)
-  TOK_OFFSET,           // a = X run length (1-3), b = allow optional offset seconds
-  TOK_LEGACY_DIGITS,    // a = field, b = obeyCount width (0 means unbounded)
-  TOK_LITERAL,          // a = literal char
-  TOK_TRAIL_EOF,        // pos must equal end
-  TOK_TRAIL_NON_DIGIT,  // pos == end OR p[pos] is not a digit (legacy tail rule)
+  TOK_STRICT_YEAR,    // a = reserved adjacent digits, b = min_digits, c = max_digits
+  TOK_FRACTION,       // a = fixed-width adjacency, b = allow empty, c = max digits (1-9)
+  TOK_OFFSET,         // a = X run length (1-3), b = allow optional offset seconds
+  TOK_LEGACY_DIGITS,  // a = field, b = obeyCount width (0 means unbounded)
+  TOK_LITERAL,        // a = literal char
+  TOK_TRAIL_EOF,      // pos must equal end
 };
 
 // `parsed_dt` slot for a digit token to write into.
@@ -181,16 +173,21 @@ struct format_token {
 //     exactly two-digit input through a moving 80-year window, and DateTimeFormatter reads `yy`
 //     as a reduced year based at 2000 and `y` as a variable-width year. This kernel implements
 //     neither. The cudf-spark compatibility allowlists use four-letter years.
-//   - LEGACY returns null for years past the timestamp range (after 294247), where Spark CPU
-//     fails the query with an ArithmeticException from millisToMicros. This is a known
-//     deviation; EXCEPTION and CORRECTED match Spark.
+//   - CORRECTED and EXCEPTION also reject `yyy`: DateTimeFormatter reads it as a 3- to 19-digit
+//     unsigned year, which this kernel does not implement.
+//   - LEGACY marks dates after the timestamp range invalid. For years up to 292278994, Spark CPU
+//     fails the query with an ArithmeticException from millisToMicros instead; later years are
+//     invalid on both. This is a known deviation; EXCEPTION and CORRECTED match Spark.
+//   - LEGACY reads only ASCII digits, while SimpleDateFormat reads any Unicode decimal digit.
+//     Thus `yyyy-MM-dd` reads `2024-05-06` + U+0663 as 2024-05-06, where Spark CPU reads day 063.
 //   - LEGACY rejects year 0. Non-lenient SimpleDateFormat parses `y` as year-of-era, whose
 //     GregorianCalendar minimum is 1, so `MMyyyy` input `010` is null rather than 0000-01-01.
 // Literal handling:
 //   - A space matches exactly one ' '. Spark rejects 'T' as the separator for a space pattern
 //     under both policies (unlike the format-less cast, which accepts 'T').
 //   - LEGACY: SimpleDateFormat skips [ \t] before every numeric field, including packed fields.
-// The trailing token is TOK_TRAIL_EOF for CORRECTED and TOK_TRAIL_NON_DIGIT for LEGACY.
+// CORRECTED ends with TOK_TRAIL_EOF. LEGACY has no trailing token: SimpleDateFormat.parse(String)
+// ignores any text after the pattern.
 
 uint8_t letter_to_field(char c)
 {
@@ -362,6 +359,8 @@ compiled_format compile_format(std::string const& fmt,
         part = {TOK_STRICT_YEAR, 0, 4, 19};
       } else if (part.a == FLD_YEAR && part.b <= 2) {
         throw std::invalid_argument("one- and two-letter year patterns are not supported");
+      } else if (part.a == FLD_YEAR && part.b == 3 && !legacy) {
+        throw std::invalid_argument("three-letter year patterns require LEGACY policy");
       } else if (legacy) {
         part = {TOK_LEGACY_DIGITS, part.a, static_cast<uint8_t>(next_numeric ? part.c : 0), 0};
       }
@@ -375,7 +374,7 @@ compiled_format compile_format(std::string const& fmt,
     tokens.push_back(part);
   }
   if (strict) { compile_adjacent_widths(tokens); }
-  tokens.push_back({legacy ? TOK_TRAIL_NON_DIGIT : TOK_TRAIL_EOF, 0, 0, 0});
+  if (!legacy) { tokens.push_back({TOK_TRAIL_EOF, 0, 0, 0}); }
   return result;
 }
 
@@ -557,7 +556,6 @@ __device__ bool walk_tokens(unsigned char const* p,
       }
       case TOK_LITERAL: ok = input.consume(t.a) || (t.a == 'T' && input.consume('t')); break;
       case TOK_TRAIL_EOF: ok = input.eof(); break;
-      case TOK_TRAIL_NON_DIGIT: ok = !(input.peek() >= '0' && input.peek() <= '9'); break;
       default: ok = false; break;
     }
     if (!ok) { return false; }
@@ -662,10 +660,6 @@ struct parse_with_format_fn {
     int pos = 0;
     int end = size;
 
-    if (parse_legacy) {
-      if (has_leading_newline(p, end)) { return false; }
-    }
-
     parsed_dt d{};
     if (!walk_tokens<CheckConflicts>(
           p, pos, end, parse_tokens.data(), static_cast<int>(parse_tokens.size()), d) ||
@@ -717,9 +711,11 @@ struct parse_with_format_fn {
       cuda::atomic_ref<uint32_t, cuda::thread_scope_device>{*first_error_row}.fetch_min(
         static_cast<uint32_t>(idx), cuda::memory_order_relaxed);
     }
-    // Rows with non-ASCII bytes are left to the caller's SimpleDateFormat check.
-    if (first_disagreement_row != nullptr && is_ascii(p, sv.size_bytes()) &&
-        parse(p, sv.size_bytes(), legacy_tokens, true, parsed)) {
+    // Rows with multi-byte characters are left to the caller's SimpleDateFormat check. The scan
+    // runs last because LEGACY usually rejects a row within a few bytes.
+    if (first_disagreement_row != nullptr &&
+        parse(p, sv.size_bytes(), legacy_tokens, true, parsed) &&
+        !has_utf8_continuation_byte(p, sv.size_bytes())) {
       cuda::atomic_ref<uint32_t, cuda::thread_scope_device>{*first_disagreement_row}.fetch_min(
         static_cast<uint32_t>(idx), cuda::memory_order_relaxed);
     }
@@ -860,26 +856,23 @@ std::unique_ptr<cudf::column> parse_timestamp_strings_with_format_impl(
     dispatch(std::false_type{});
   }
 
-  if (exception_policy || fail_on_error) {
-    // element() synchronizes the stream before returning the device value to the host.
-    auto const first_disagreement = exception_policy ? error.element(0, stream) : no_error;
-    auto const first_invalid      = fail_on_error ? error.element(1, stream) : no_error;
-    auto const error_row          = std::min(first_invalid, first_disagreement);
-    if (error_row != no_error) {
+  auto [output_bitmask, null_count] =
+    cudf::bools_to_mask(cudf::device_span<bool const>(validity), stream, mr);
+  // Every recorded error marks a non-null input row invalid, so a batch without new nulls needs
+  // no readback. Otherwise one copy and one stream synchronization read both slots.
+  if (!error.is_empty() && null_count > input.null_count()) {
+    auto const slots = cudf::detail::make_std_vector(error, stream);
+    if (check_overflow) {
+      if (slots[0] != no_error) { throw timestamp_parse_overflow{}; }
+    } else if (auto const error_row = std::min(slots[0], slots[1]); error_row != no_error) {
+      // An unused slot keeps its all-ones value, so the minimum is the first reported row.
       auto const row           = static_cast<cudf::size_type>(error_row);
       auto const bad_value     = cudf::get_element(input.parent(), row, stream, temp_mr);
       auto const& string_error = static_cast<cudf::string_scalar const&>(*bad_value);
-      throw cast_error(row, string_error.to_string(stream), error_row == first_disagreement);
+      throw cast_error(row, string_error.to_string(stream), error_row == slots[0]);
     }
   }
-
-  auto [output_bitmask, null_count] =
-    cudf::bools_to_mask(cudf::device_span<bool const>(validity), stream, mr);
   if (null_count) { result->set_null_mask(std::move(*output_bitmask), null_count); }
-  // Overflow always marks a row invalid; a fully valid batch needs no flag readback.
-  if (check_overflow && null_count != 0 && error.front_element(stream) != no_error) {
-    throw timestamp_parse_overflow{};
-  }
 
   return result;
 }

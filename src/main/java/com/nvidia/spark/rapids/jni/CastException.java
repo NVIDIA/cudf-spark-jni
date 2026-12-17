@@ -50,6 +50,8 @@ public class CastException extends RuntimeException {
 
   /**
    * Whether the cast failed because CORRECTED rejected the input while LEGACY accepted it.
+   * False does not rule out a disagreement for a row with a multi-byte character, which the
+   * timestamp parser leaves to the caller.
    */
   public boolean isTimeParserPolicyDisagreement() {
     return timeParserPolicyDisagreement;

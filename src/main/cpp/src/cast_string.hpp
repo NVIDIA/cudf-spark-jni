@@ -319,20 +319,22 @@ struct timestamp_parse_timezone {
  * are compared before truncating to microseconds. Patterns using only the original parts
  * preserve their existing width and repeated-field behavior.
  * Pattern literals must be ASCII. Under CORRECTED and EXCEPTION, non-year digit
- * fields require exactly two digits. In LEGACY mode, space and tab are skipped before
- * every numeric field. A field followed by another numeric field uses a raw input window of its
- * pattern width, including skipped whitespace, and that window must fit within the input;
- * terminal and delimited fields accept variable width digits narrowed like Java's
+ * fields require exactly two digits, and `yyy` is rejected. In LEGACY mode, space and tab are
+ * skipped before every numeric field. A field followed by another numeric field uses a raw input
+ * window of its pattern width, including skipped whitespace, and that window must fit within the
+ * input; terminal and delimited fields accept variable width digits narrowed like Java's
  * `Number.intValue()`. Every policy rejects `y` and `yy` patterns because their two-digit year
- * interpretation is unsupported. LEGACY returns null for years past the timestamp range, where
- * Spark CPU fails the query. Parsed values are wall-clock UTC; timezone rebasing remains the
- * caller's responsibility — in LEGACY mode the trailing non-digit rule silently accepts (and
- * discards) any non-digit suffix including 'Z', so callers must not infer a UTC offset from a
- * trailing 'Z'.
+ * interpretation is unsupported. LEGACY marks dates after the timestamp range invalid; for
+ * years up to 292278994, Spark CPU fails the query instead. LEGACY reads only ASCII digits, while
+ * SimpleDateFormat reads any Unicode decimal digit. Parsed values are wall-clock UTC; timezone
+ * rebasing remains the caller's responsibility — LEGACY accepts and discards any suffix,
+ * including 'Z', so callers must not infer a UTC offset from a trailing 'Z'.
  *
  * @throws cudf_spark_jni::cast_error If CORRECTED rejects a row that LEGACY accepts while
  *                                     exception policy is enabled, or any non-null row fails
- *                                     when fail_on_error is enabled.
+ *                                     when fail_on_error is enabled. Its disagreement flag is
+ *                                     false for a row with a multi-byte character, which the
+ *                                     caller must still check.
  * @throws std::invalid_argument If legacy and exception policies are both enabled, or the
  *                              format is unsupported for the selected policy.
  *
@@ -340,9 +342,11 @@ struct timestamp_parse_timezone {
  * @param format Spark format pattern (e.g. `"yyyy-MM-dd HH:mm:ss"`).
  * @param legacy True for `LegacyTimeParserPolicy`, false for CORRECTED/EXCEPTION.
  * @param exception_policy If true, throw `cast_error` when CORRECTED rejects a row that LEGACY
- *                         accepts. Rows containing non-ASCII bytes are never reported as
- *                         disagreements: Spark's LEGACY parser reads any Unicode decimal digit,
- *                         so callers must check those rows with SimpleDateFormat.
+ *                         accepts. Rows with a multi-byte UTF-8 character, that is, a
+ *                         continuation byte, are never reported as disagreements: Spark's
+ *                         LEGACY parser reads any Unicode decimal digit, so callers must check
+ *                         those rows with SimpleDateFormat. They are exactly the rows whose byte
+ *                         count differs from their character count.
  * @param fail_on_error If true, throw `cast_error` for any invalid non-null input.
  * @param options Compatibility options resolved from the caller's JDK formatter behavior.
  * @param stream Stream on which to operate.
