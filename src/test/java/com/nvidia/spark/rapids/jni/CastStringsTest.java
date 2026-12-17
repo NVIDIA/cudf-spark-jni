@@ -2960,7 +2960,6 @@ public class CastStringsTest {
     String[][] cases = {
         {"yyyy-MM-dd", "2024-05-06xxx"},
         {"yyyy-MM-dd", "2024-05-06\u0000x"},
-        {"yyyy-MM-dd", "2024-05-06😀"},
         {"yyyy-MM-dd", " 2024-05-06 "},
         {"yyyy-MM-dd", "2024- 05- 06"},
         {"yyyy-MM-dd HH:mm:ss", "1999-12-31  11:59:59"},
@@ -3033,24 +3032,26 @@ public class CastStringsTest {
   @Test
   void parseTimestampWithFormat_exceptionPolicyLeavesNonAsciiRowsToCaller() {
     // SimpleDateFormat reads any Unicode decimal digit, so callers check these rows on the JVM.
-    // Spark returns null for the first row: LEGACY reads the day as 39.
+    // Spark returns null for the first row, where LEGACY reads the day as 39, and raises the
+    // upgrade error for the trailing-text rows; the caller decides all of them.
     try (ColumnVector in = ColumnVector.fromStrings(
-            "2024-05-3９", "2024-05-06é", "２０２４-05-06");
+            "2024-05-3\uff19", "2024-05-06\u00e9", "2024-05-06\ud83d\ude00",
+            "\uff12\uff10\uff12\uff14-05-06");
         ColumnVector actual = CastStrings.parseTimestampWithFormat(
             in, "yyyy-MM-dd", CastStrings.TIME_PARSER_POLICY_EXCEPTION);
         ColumnVector expected = ColumnVector.timestampMicroSecondsFromBoxedLongs(
-            null, null, null)) {
+            null, null, null, null)) {
       AssertUtils.assertColumnsAreEqual(expected, actual);
     }
     try (ColumnVector in = ColumnVector.fromStrings(
-        "2024-05-3９", "2024-05-06é", "2024-05-06xxx")) {
+        "2024-05-3\uff19", "2024-05-06\u00e9", "2024-05-06xxx")) {
       CastException error = Assertions.assertThrows(CastException.class,
           () -> CastStrings.parseTimestampWithFormat(
               in, "yyyy-MM-dd", CastStrings.TIME_PARSER_POLICY_EXCEPTION));
       Assertions.assertEquals(2, error.getRowWithError());
       Assertions.assertTrue(error.isTimeParserPolicyDisagreement());
     }
-    try (ColumnVector in = ColumnVector.fromStrings("2024053９", "20240506xxx")) {
+    try (ColumnVector in = ColumnVector.fromStrings("2024053\uff19", "20240506xxx")) {
       CastException error = Assertions.assertThrows(CastException.class,
           () -> CastStrings.parseTimestampWithFormat(
               in, "yyyyMMdd", CastStrings.TIME_PARSER_POLICY_EXCEPTION, true));
