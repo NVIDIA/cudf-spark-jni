@@ -37,8 +37,8 @@ namespace jni {
 namespace pq = cudf::io::parquet;
 
 // The native pruner and ParquetFooter.depthFirstNames must produce the same
-// UTF-8 lookup key for case-insensitive matching. A missed match can surface as
-// a column of NULLs. Java supplies Locale.ROOT lowercasing for non-ASCII names.
+// UTF-8 lookup key. A missed match can surface as a column of NULLs. Java supplies
+// UTF-8 decoding and, when requested, Locale.ROOT lowercasing for non-ASCII names.
 // This object, its JNIEnv, and its class reference stay on the calling JNI thread
 // for one readAndFilter invocation.
 class column_name_normalizer {
@@ -48,14 +48,12 @@ class column_name_normalizer {
   {
   }
 
-  std::string operator()(std::string const& name)
+  std::string operator()(std::string const& name) const
   {
-    if (!ignore_case) { return name; }
-
-    if (std::all_of(name.begin(), name.end(), [](unsigned char ch) { return ch < 0x80; })) {
-      return lowercase_ascii(name);
+    if (std::ranges::all_of(name, [](unsigned char ch) { return ch < 0x80; })) {
+      return ignore_case ? lowercase_ascii(name) : name;
     }
-    return lowercase_via_java(name);
+    return normalize_via_java(name);
   }
 
  private:
@@ -67,13 +65,13 @@ class column_name_normalizer {
     return name;
   }
 
-  std::string lowercase_via_java(std::string const& name)
+  std::string normalize_via_java(std::string const& name) const
   {
     if (name.size() > std::numeric_limits<jsize>::max()) {
       throw std::invalid_argument("Parquet column name exceeds the maximum Java array length");
     }
-    if (lowercase_method == nullptr) {
-      lowercase_method = env->GetStaticMethodID(footer_class, "lowercaseColumnName", "([B)[B");
+    if (normalize_method == nullptr) {
+      normalize_method = env->GetStaticMethodID(footer_class, "normalizeColumnName", "([BZ)[B");
       cudf::jni::check_java_exception(env);
     }
 
@@ -83,7 +81,8 @@ class column_name_normalizer {
     env->SetByteArrayRegion(input, 0, size, reinterpret_cast<jbyte const*>(name.data()));
     cudf::jni::check_java_exception(env);
     auto const output =
-      static_cast<jbyteArray>(env->CallStaticObjectMethod(footer_class, lowercase_method, input));
+      static_cast<jbyteArray>(env->CallStaticObjectMethod(
+        footer_class, normalize_method, input, static_cast<jboolean>(ignore_case)));
     // DeleteLocalRef is safe even if the Java callback left an exception pending.
     env->DeleteLocalRef(input);
     cudf::jni::check_java_exception(env);
@@ -99,7 +98,9 @@ class column_name_normalizer {
   JNIEnv* const env;
   jclass const footer_class;
   bool const ignore_case;
-  jmethodID lowercase_method = nullptr;
+  // Resolve the callback only when a non-ASCII name needs normalization.
+  // This cache is confined to the calling JNI thread, just like env and footer_class.
+  mutable jmethodID normalize_method = nullptr;
 };
 
 /**
@@ -170,7 +171,7 @@ class column_pruner {
    * of the footer
    */
   column_pruning_maps filter_schema(std::vector<pq::SchemaElement> const& schema,
-                                    column_name_normalizer& normalize_name) const
+                                    column_name_normalizer const& normalize_name) const
   {
     SRJ_FUNC_RANGE();
 
@@ -219,7 +220,7 @@ class column_pruner {
    * filter_schema, but specific to Tag::STRUCT.
    */
   void filter_schema_struct(std::vector<pq::SchemaElement> const& schema,
-                            column_name_normalizer& normalize_name,
+                            column_name_normalizer const& normalize_name,
                             std::size_t& current_input_schema_index,
                             std::size_t& next_input_chunk_index,
                             std::vector<int>& chunk_map,
@@ -255,7 +256,8 @@ class column_pruner {
     for (int child_id = 0; child_id < num_children && current_input_schema_index < schema.size();
          child_id++) {
       auto const& schema_item = schema[current_input_schema_index];
-      auto found              = children.find(normalize_name(schema_item.name));
+      auto found              = children.empty() ? children.end()
+                                                : children.find(normalize_name(schema_item.name));
 
       if (found != children.end()) {
         // Record the current size of schema_map before processing the child
@@ -317,7 +319,7 @@ class column_pruner {
    * filter_schema, but specific to Tag::LIST.
    */
   void filter_schema_list(std::vector<pq::SchemaElement> const& schema,
-                          column_name_normalizer& normalize_name,
+                          column_name_normalizer const& normalize_name,
                           std::size_t& current_input_schema_index,
                           std::size_t& next_input_chunk_index,
                           std::vector<int>& chunk_map,
@@ -418,7 +420,7 @@ class column_pruner {
    * filter_schema, but specific to Tag::MAP.
    */
   void filter_schema_map(std::vector<pq::SchemaElement> const& schema,
-                         column_name_normalizer& normalize_name,
+                         column_name_normalizer const& normalize_name,
                          std::size_t& current_input_schema_index,
                          std::size_t& next_input_chunk_index,
                          std::vector<int>& chunk_map,
@@ -497,7 +499,7 @@ class column_pruner {
    * passed to each child and returned when it consumes something.
    */
   void filter_schema(std::vector<pq::SchemaElement> const& schema,
-                     column_name_normalizer& normalize_name,
+                     column_name_normalizer const& normalize_name,
                      std::size_t& current_input_schema_index,
                      std::size_t& next_input_chunk_index,
                      std::vector<int>& chunk_map,

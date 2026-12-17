@@ -41,6 +41,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -317,7 +318,7 @@ public class ParquetFooterTest {
   }
 
   @Test
-  void malformedUtf8InUnselectedColumnName() throws Exception {
+  void malformedUtf8ColumnNames() throws Exception {
     List<SchemaElement> schema = Arrays.asList(
         group("schema", 2, null, null),
         leaf(COL_NAME, FieldRepetitionType.OPTIONAL),
@@ -329,8 +330,151 @@ public class ParquetFooterTest {
     assertTrue(offset >= 0);
     footerBytes[offset] = (byte) 0xFF;
 
+    ParquetFooter.ValueElement value = new ParquetFooter.ValueElement();
+    ParquetFooter.StructElement selected = ParquetFooter.StructElement.builder()
+        .addChild(COL_NAME, value)
+        .addChild("\uFFFDad_field", value)
+        .build();
+    for (boolean ignoreCase : new boolean[] {false, true}) {
+      assertEquals(Collections.singletonList(COL_NAME),
+          readPrunedNames(footerBytes, makeReadSchema(), ignoreCase));
+      assertEquals(Arrays.asList(COL_NAME, "\uFFFDad_field"),
+          readPrunedNames(footerBytes, selected, ignoreCase));
+    }
+  }
+
+  @Test
+  void malformedUtf8InNestedColumnNames() throws Exception {
+    List<SchemaElement> schema = Arrays.asList(
+        group("schema", 1, null, null),
+        group("bad_parent", 2, FieldRepetitionType.OPTIONAL, null),
+        leaf("bad_Child", FieldRepetitionType.OPTIONAL),
+        leaf("other", FieldRepetitionType.OPTIONAL));
+    byte[] footerBytes = serialize(new org.apache.parquet.format.FileMetaData(
+        1, schema, 0, Collections.emptyList()));
+    String bytes = new String(footerBytes, StandardCharsets.ISO_8859_1);
+    for (String name : Arrays.asList("bad_parent", "bad_Child")) {
+      int offset = bytes.indexOf(name);
+      assertTrue(offset >= 0);
+      footerBytes[offset] = (byte) 0xFF;
+    }
+    ParquetFooter.StructElement selected = ParquetFooter.StructElement.builder()
+        .addChild("\uFFFDad_parent", ParquetFooter.StructElement.builder()
+            .addChild("\uFFFDad_Child", new ParquetFooter.ValueElement()).build())
+        .build();
+    for (boolean ignoreCase : new boolean[] {false, true}) {
+      assertEquals(Arrays.asList("\uFFFDad_parent", "\uFFFDad_Child"),
+          readPrunedNames(footerBytes, selected, ignoreCase));
+    }
+  }
+
+  @Test
+  void unicodeColumnNamesInListsAndMaps() throws Exception {
+    String sigma = "\u039F\u0394\u039F\u03A3";
+    String lowerSigma = "\u03BF\u03B4\u03BF\u03C2";
+    List<SchemaElement> schema = Arrays.asList(
+        group("schema", 2, null, null),
+        group("items", 1, FieldRepetitionType.OPTIONAL, ConvertedType.LIST),
+        group("list", 1, FieldRepetitionType.REPEATED, null),
+        group("element", 2, FieldRepetitionType.OPTIONAL, null),
+        leaf(sigma, FieldRepetitionType.OPTIONAL),
+        leaf("other", FieldRepetitionType.OPTIONAL),
+        group("mapping", 1, FieldRepetitionType.OPTIONAL, ConvertedType.MAP),
+        group("key_value", 2, FieldRepetitionType.REPEATED, null),
+        group("key", 2, FieldRepetitionType.REQUIRED, null),
+        leaf(sigma, FieldRepetitionType.OPTIONAL),
+        leaf("other", FieldRepetitionType.OPTIONAL),
+        group("value", 2, FieldRepetitionType.OPTIONAL, null),
+        leaf(sigma, FieldRepetitionType.OPTIONAL),
+        leaf("other", FieldRepetitionType.OPTIONAL));
+    byte[] footerBytes = serialize(new org.apache.parquet.format.FileMetaData(
+        1, schema, 0, Collections.emptyList()));
+    for (boolean ignoreCase : new boolean[] {false, true}) {
+      ParquetFooter.StructElement child = ParquetFooter.StructElement.builder()
+          .addChild(ignoreCase ? lowerSigma : sigma, new ParquetFooter.ValueElement()).build();
+      ParquetFooter.StructElement selected = ParquetFooter.StructElement.builder()
+          .addChild("items", new ParquetFooter.ListElement(child))
+          .addChild("mapping", new ParquetFooter.MapElement(child, child))
+          .build();
+      assertEquals(Arrays.asList("items", "list", "element", sigma,
+          "mapping", "key_value", "key", sigma, "value", sigma),
+          readPrunedNames(footerBytes, selected, ignoreCase));
+    }
+  }
+
+  @Test
+  void caseInsensitiveNameCollisionsKeepAllFileFields() throws Exception {
+    for (List<String> names : Arrays.asList(
+        Arrays.asList("K", "\u212A"),
+        Arrays.asList("\u039F\u0394\u039F\u03A3", "\u03BF\u03B4\u03BF\u03C2"))) {
+      List<SchemaElement> schema = Arrays.asList(
+          group("schema", 2, null, null),
+          leaf(names.get(0), FieldRepetitionType.OPTIONAL),
+          leaf(names.get(1), FieldRepetitionType.OPTIONAL));
+      byte[] footerBytes = serialize(new org.apache.parquet.format.FileMetaData(
+          1, schema, 0, Collections.emptyList()));
+      ParquetFooter.StructElement selected = ParquetFooter.StructElement.builder()
+          .addChild(names.get(1).toLowerCase(Locale.ROOT),
+              new ParquetFooter.ValueElement()).build();
+      // Preserve both physical fields so the downstream duplicate-field check can see them.
+      assertEquals(names, readPrunedNames(footerBytes, selected, true));
+    }
+  }
+
+  @Test
+  void malformedUtf8NameCollisionsKeepAllFileFields() throws Exception {
+    List<SchemaElement> schema = Arrays.asList(
+        group("schema", 2, null, null),
+        leaf("bad_field", FieldRepetitionType.OPTIONAL),
+        leaf("cad_field", FieldRepetitionType.OPTIONAL));
+    byte[] footerBytes = serialize(new org.apache.parquet.format.FileMetaData(
+        1, schema, 0, Collections.emptyList()));
+    String bytes = new String(footerBytes, StandardCharsets.ISO_8859_1);
+    int first = bytes.indexOf("bad_field");
+    int second = bytes.indexOf("cad_field");
+    assertTrue(first >= 0 && second >= 0);
+    footerBytes[first] = (byte) 0xFF;
+    footerBytes[second] = (byte) 0xFE;
+    ParquetFooter.StructElement selected = ParquetFooter.StructElement.builder()
+        .addChild("\uFFFDad_field", new ParquetFooter.ValueElement()).build();
+    for (boolean ignoreCase : new boolean[] {false, true}) {
+      assertEquals(Arrays.asList("\uFFFDad_field", "\uFFFDad_field"),
+          readPrunedNames(footerBytes, selected, ignoreCase));
+    }
+  }
+
+  @Test
+  void emptyProjectionWithUnicodeColumnNames() throws Exception {
+    org.apache.parquet.format.FileMetaData meta = makeFooter(makeRowGroup(23, 100, 50));
+    meta.getSchema().get(1).setName("\u0130D");
+    byte[] footerBytes = serialize(meta);
+    ParquetFooter.StructElement empty = ParquetFooter.StructElement.builder().build();
+    try (HostMemoryBuffer buffer = HostMemoryBuffer.allocate(footerBytes.length)) {
+      buffer.setBytes(0, footerBytes, 0, footerBytes.length);
+      for (boolean ignoreCase : new boolean[] {false, true}) {
+        try (ParquetFooter footer = ParquetFooter.readAndFilter(buffer, 0, -1, empty, ignoreCase)) {
+          assertEquals(23, footer.getNumRows());
+          assertEquals(0, footer.getNumColumns());
+        }
+      }
+    }
+  }
+
+  @Test
+  void emptyNestedProjectionWithUnicodeColumnNames() throws Exception {
+    List<SchemaElement> schema = Arrays.asList(
+        group("schema", 2, null, null),
+        leaf(COL_NAME, FieldRepetitionType.OPTIONAL),
+        group("nested", 1, FieldRepetitionType.OPTIONAL, null),
+        leaf("\u0130D", FieldRepetitionType.OPTIONAL));
+    byte[] footerBytes = serialize(new org.apache.parquet.format.FileMetaData(
+        1, schema, 0, Collections.emptyList()));
+    ParquetFooter.StructElement selected = ParquetFooter.StructElement.builder()
+        .addChild(COL_NAME, new ParquetFooter.ValueElement())
+        .addChild("nested", ParquetFooter.StructElement.builder().build())
+        .build();
     assertEquals(Collections.singletonList(COL_NAME),
-        readPrunedNames(footerBytes, makeReadSchema(), true));
+        readPrunedNames(footerBytes, selected, true));
   }
 
   // ---- shared test data ----

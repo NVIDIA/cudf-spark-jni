@@ -243,9 +243,10 @@ public class ParquetFooter implements AutoCloseable {
 
   // NativeParquetJni.cpp looks up this callback by name and signature. Its lowercase mapping
   // must agree with depthFirstNames and the native ASCII fast path. The arrays carry standard
-  // UTF-8, and the Java decoder replaces malformed input with U+FFFD.
-  private static byte[] lowercaseColumnName(byte[] name) {
-    return new String(name, StandardCharsets.UTF_8).toLowerCase(Locale.ROOT)
+  // UTF-8, and the Java decoder replaces malformed input with U+FFFD in both matching modes.
+  private static byte[] normalizeColumnName(byte[] name, boolean ignoreCase) {
+    String decoded = new String(name, StandardCharsets.UTF_8);
+    return (ignoreCase ? decoded.toLowerCase(Locale.ROOT) : decoded)
         .getBytes(StandardCharsets.UTF_8);
   }
 
