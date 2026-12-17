@@ -80,9 +80,8 @@ class column_name_normalizer {
     cudf::jni::check_java_exception(env);
     env->SetByteArrayRegion(input, 0, size, reinterpret_cast<jbyte const*>(name.data()));
     cudf::jni::check_java_exception(env);
-    auto const output =
-      static_cast<jbyteArray>(env->CallStaticObjectMethod(
-        footer_class, normalize_method, input, static_cast<jboolean>(ignore_case)));
+    auto const output = static_cast<jbyteArray>(env->CallStaticObjectMethod(
+      footer_class, normalize_method, input, static_cast<jboolean>(ignore_case)));
     // DeleteLocalRef is safe even if the Java callback left an exception pending.
     env->DeleteLocalRef(input);
     cudf::jni::check_java_exception(env);
@@ -256,8 +255,8 @@ class column_pruner {
     for (int child_id = 0; child_id < num_children && current_input_schema_index < schema.size();
          child_id++) {
       auto const& schema_item = schema[current_input_schema_index];
-      auto found              = children.empty() ? children.end()
-                                                : children.find(normalize_name(schema_item.name));
+      auto found =
+        children.empty() ? children.end() : children.find(normalize_name(schema_item.name));
 
       if (found != children.end()) {
         // Record the current size of schema_map before processing the child
