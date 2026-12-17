@@ -511,6 +511,157 @@ TEST_F(ParseTimestampWithFormatTests, ExplicitJdkCompatibilityOptions)
   }
 }
 
+TEST_F(ParseTimestampWithFormatTests, AmPmWithoutHour)
+{
+  constexpr int64_t zero    = 0;
+  constexpr int64_t noon    = 43'200'000'000;
+  constexpr int64_t morning = 671'000'000;
+  constexpr int64_t evening = 43'871'000'000;
+
+  auto const am_pm          = test::strings_column_wrapper{"AM", "PM", "am", "XM"};
+  auto const am_pm_expected = test::fixed_width_column_wrapper<timestamp_us>(
+    {zero, noon, zero, zero}, {true, true, true, false});
+  for (bool const legacy : {false, true}) {
+    auto const result = cudf_spark_jni::parse_timestamp_strings_with_format(
+      strings_column_view{am_pm}, "a", legacy, false);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), am_pm_expected);
+  }
+
+  auto const minute_second = test::strings_column_wrapper{"11:11 AM", "11:11 PM"};
+  auto const minute_second_expected =
+    test::fixed_width_column_wrapper<timestamp_us>{morning, evening};
+  for (bool const legacy : {false, true}) {
+    auto const result = cudf_spark_jni::parse_timestamp_strings_with_format(
+      strings_column_view{minute_second}, "mm:ss a", legacy, false);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), minute_second_expected);
+  }
+
+  auto const trailing_literal = test::strings_column_wrapper{"PM-", "PM-1"};
+  auto const corrected_trailing =
+    test::fixed_width_column_wrapper<timestamp_us>({noon, zero}, {true, false});
+  auto const legacy_trailing = test::fixed_width_column_wrapper<timestamp_us>{noon, noon};
+  auto const corrected       = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{trailing_literal}, "a-", false, false);
+  auto const legacy = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{trailing_literal}, "a-", true, false);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(corrected->view(), corrected_trailing);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(legacy->view(), legacy_trailing);
+
+  auto const leading_literal  = test::strings_column_wrapper{"-AM", "-PM"};
+  auto const leading_expected = test::fixed_width_column_wrapper<timestamp_us>{zero, noon};
+  for (bool const legacy_policy : {false, true}) {
+    auto const result = cudf_spark_jni::parse_timestamp_strings_with_format(
+      strings_column_view{leading_literal}, "-a", legacy_policy, false);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), leading_expected);
+  }
+
+  EXPECT_THROW(
+    static_cast<void>(cudf_spark_jni::parse_csv_date_strings(strings_column_view{am_pm}, "a", {})),
+    std::invalid_argument);
+  EXPECT_THROW(static_cast<void>(cudf_spark_jni::parse_csv_date_strings(
+                 strings_column_view{am_pm}, "yyyy-MM-dd a", {})),
+               std::invalid_argument);
+}
+
+TEST_F(ParseTimestampWithFormatTests, AmPmWhitespaceAndDigitLiteralBoundaries)
+{
+  constexpr int64_t zero                = 0;
+  constexpr int64_t noon                = 43'200'000'000;
+  constexpr int64_t evening             = 43'871'000'000;
+  constexpr int64_t legacy_short_minute = 43'271'000'000;
+
+  auto const trailing_space =
+    test::strings_column_wrapper{"11:11 PM ", " 11:11 PM ", "11:11 PM", "1:11 PM "};
+  auto const corrected_trailing = test::fixed_width_column_wrapper<timestamp_us>(
+    {evening, zero, zero, zero}, {true, false, false, false});
+  auto const legacy_trailing = test::fixed_width_column_wrapper<timestamp_us>(
+    {evening, evening, zero, legacy_short_minute}, {true, true, false, true});
+  auto const corrected = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{trailing_space}, "mm:ss a ", false, false);
+  auto const legacy = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{trailing_space}, "mm:ss a ", true, false);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(corrected->view(), corrected_trailing);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(legacy->view(), legacy_trailing);
+  EXPECT_THROW(static_cast<void>(cudf_spark_jni::parse_timestamp_strings_with_format(
+                 strings_column_view{trailing_space}, "mm:ss a ", false, true)),
+               cudf_spark_jni::cast_error);
+
+  auto const space_literal = test::strings_column_wrapper{" 11:11 PM", "11:11 PM"};
+  auto const space_expected =
+    test::fixed_width_column_wrapper<timestamp_us>({evening, zero}, {true, false});
+  auto const dash_literal = test::strings_column_wrapper{" -11:11 PM", "-11:11 PM"};
+  auto const dash_expected =
+    test::fixed_width_column_wrapper<timestamp_us>({zero, evening}, {false, true});
+  for (bool const legacy_policy : {false, true}) {
+    auto const space_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+      strings_column_view{space_literal}, " mm:ss a", legacy_policy, false);
+    auto const dash_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+      strings_column_view{dash_literal}, "-mm:ss a", legacy_policy, false);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(space_result->view(), space_expected);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(dash_result->view(), dash_expected);
+  }
+  auto const exception_space = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{space_literal}, " mm:ss a", false, true);
+  auto const exception_dash = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{dash_literal}, "-mm:ss a", false, true);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(exception_space->view(), space_expected);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(exception_dash->view(), dash_expected);
+
+  auto const numeric_literal = test::strings_column_wrapper{"111", "1112"};
+  auto const corrected_numeric =
+    test::fixed_width_column_wrapper<timestamp_us>({int64_t{11'000'000}, zero}, {true, false});
+  auto const legacy_numeric =
+    test::fixed_width_column_wrapper<timestamp_us>({zero, zero}, {false, false});
+  auto const corrected_numeric_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{numeric_literal}, "ss1", false, false);
+  auto const legacy_numeric_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{numeric_literal}, "ss1", true, false);
+  auto const exception_numeric_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{numeric_literal}, "ss1", false, true);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(corrected_numeric_result->view(), corrected_numeric);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(legacy_numeric_result->view(), legacy_numeric);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(exception_numeric_result->view(), corrected_numeric);
+
+  auto const text_literal = test::strings_column_wrapper{"PM1", "PM12"};
+  auto const corrected_text =
+    test::fixed_width_column_wrapper<timestamp_us>({noon, zero}, {true, false});
+  auto const legacy_text           = test::fixed_width_column_wrapper<timestamp_us>{noon, noon};
+  auto const corrected_text_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{text_literal}, "a1", false, false);
+  auto const legacy_text_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{text_literal}, "a1", true, false);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(corrected_text_result->view(), corrected_text);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(legacy_text_result->view(), legacy_text);
+  EXPECT_THROW(static_cast<void>(cudf_spark_jni::parse_timestamp_strings_with_format(
+                 strings_column_view{text_literal}, "a1", false, true)),
+               cudf_spark_jni::cast_error);
+}
+
+TEST_F(ParseTimestampWithFormatTests, AmPmWithExtendedTokens)
+{
+  constexpr int64_t zero       = 0;
+  auto const fraction          = test::strings_column_wrapper{"PM.123", "AM.000", "PM.12"};
+  auto const fraction_expected = test::fixed_width_column_wrapper<timestamp_us>{
+    int64_t{43'200'123'000}, zero, int64_t{43'200'120'000}};
+  auto const fraction_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{fraction}, "a.SSS", false, false);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(fraction_result->view(), fraction_expected);
+
+  auto const offset = test::strings_column_wrapper{"PM +08", "AM -05"};
+  auto const offset_expected =
+    test::fixed_width_column_wrapper<timestamp_us>{14'400'000'000, 18'000'000'000};
+  auto const offset_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{offset}, "a X", false, false);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(offset_result->view(), offset_expected);
+
+  auto const date = test::strings_column_wrapper{"1970-01-01TPM", "1970-01-01TAM"};
+  auto const date_expected =
+    test::fixed_width_column_wrapper<timestamp_us>{int64_t{43'200'000'000}, zero};
+  auto const date_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{date}, "yyyy-MM-dd'T'a", false, false);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(date_result->view(), date_expected);
+}
+
 TEST_F(ParseTimestampWithFormatTests, NonzeroOffsetInputView)
 {
   auto const strings = test::strings_column_wrapper({"outside",

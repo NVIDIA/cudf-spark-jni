@@ -288,15 +288,15 @@ struct timestamp_parse_timezone {
  * rewrite is folded into the state machine.
  *
  * Pattern letters follow JDK conventions: `y`/`M`/`d`/`H`/`m`/`s`/`a`. Lowercase
- * `m` is minute, not month. Non-year numeric letter runs must have length 2; longer
- * runs (e.g. `MMM` for month name) are rejected because this kernel does not
+ * `m` is minute, not month. Non-year numeric letter runs must have length 2; other
+ * lengths (e.g. `MMM` for month name) are rejected because this kernel does not
  * implement text forms. `a` has width one, matches AM/PM case-insensitively, and is
- * supported only without an explicit hour field; it resolves Spark's missing hour
- * to 0 for AM or 12 for PM. A space in the pattern matches exactly one ' ' in the
- * input; 'T' is rejected as the date/time separator under both policies (unlike
- * the format-less cast). CORRECTED additionally supports the quoted literal
- * `'T'`, fractional seconds (`S` through nine `S`s), and offsets `X`, `XX`,
- * `XXX`. By default, fractions accept 1 to the specified number of digits,
+ * supported at most once and only without an explicit hour field; it resolves Spark's
+ * missing hour to 0 for AM or 12 for PM. A space in the pattern matches exactly one
+ * ' ' in the input; 'T' is rejected as the date/time separator under both policies
+ * (unlike the format-less cast). CORRECTED additionally supports the quoted literal
+ * `'T'`, fractional seconds (`S` through nine `S`s), and offsets `X`, `XX`, `XXX`.
+ * By default, fractions accept 1 to the specified number of digits,
  * truncated to microseconds. Compatibility options may relax the minimum width
  * and permit offset seconds. X permits optional minutes, XX requires minutes
  * without a colon, and XXX requires a colon. All accept Z for zero offset. These
@@ -363,8 +363,9 @@ struct timestamp_parse_timezone {
  * parser. Every year field must use exactly yyyy and supports signed/extended years with
  * DateTimeFormatter's EXCEEDS_PAD rules, including patterns without fractions or offsets.
  * Month/day/hour/minute/second fields require exactly two digits. A width-one `a` without
- * an hour field resolves case-insensitive AM to hour 0 and PM to hour 12. Every repeated
- * field must agree; fractions are compared before microsecond truncation.
+ * an hour field may appear at most once and resolves case-insensitive AM to hour 0 and PM
+ * to hour 12. Every repeated field must agree; fractions are compared before microsecond
+ * truncation.
  *
  * @param input The input string column.
  * @param format Spark format pattern.

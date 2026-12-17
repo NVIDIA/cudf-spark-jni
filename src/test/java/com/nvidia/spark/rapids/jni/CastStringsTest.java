@@ -2159,6 +2159,74 @@ public class CastStringsTest {
             expectedUs(1970, 1, 1, 8, 0, 0), expectedUs(1970, 1, 1, 20, 0, 0), null, null)) {
       AssertUtils.assertColumnsAreEqual(expected, actual);
     }
+
+    assertParsedTimestamp(new String[]{"PM.123", "AM.000", "PM.12", null}, "a.SSS",
+        CastStrings.TIME_PARSER_POLICY_CORRECTED,
+        new Long[]{noon + 123_000, midnight, noon + 120_000, null});
+    assertParsedTimestamp(new String[]{"PM +08", "AM -05", null}, "a X",
+        CastStrings.TIME_PARSER_POLICY_CORRECTED,
+        new Long[]{expectedUs(1970, 1, 1, 4, 0, 0), expectedUs(1970, 1, 1, 5, 0, 0), null});
+    assertParsedTimestamp(new String[]{"1970-01-01TPM", "1970-01-01TAM", null},
+        "yyyy-MM-dd'T'a", CastStrings.TIME_PARSER_POLICY_CORRECTED,
+        new Long[]{noon, midnight, null});
+  }
+
+  @Test
+  void parseTimestampWithFormat_amPmWhitespaceAndDigitLiteralBoundaries() {
+    long noon = expectedUs(1970, 1, 1, 12, 0, 0);
+    long evening = expectedUs(1970, 1, 1, 12, 11, 11);
+    long legacyShortMinute = expectedUs(1970, 1, 1, 12, 1, 11);
+
+    String[] trailingSpaceInputs = {
+        "11:11 PM ", " 11:11 PM ", "11:11 PM", "1:11 PM ", null};
+    assertParsedTimestamp(trailingSpaceInputs, "mm:ss a ",
+        CastStrings.TIME_PARSER_POLICY_CORRECTED,
+        new Long[]{evening, null, null, null, null});
+    assertParsedTimestamp(trailingSpaceInputs, "mm:ss a ",
+        CastStrings.TIME_PARSER_POLICY_LEGACY,
+        new Long[]{evening, evening, null, legacyShortMinute, null});
+    assertParsedTimestamp(new String[]{"11:11 PM ", "11:11 PM", null}, "mm:ss a ",
+        CastStrings.TIME_PARSER_POLICY_EXCEPTION,
+        new Long[]{evening, null, null});
+    for (String input : new String[]{" 11:11 PM ", "1:11 PM "}) {
+      CastException error = assertExceptionPolicyDisagreement(input, "mm:ss a ");
+      Assertions.assertEquals(input, error.getStringWithError());
+    }
+
+    String[] spaceLiteralInputs = {" 11:11 PM", "11:11 PM", null};
+    Long[] spaceLiteralExpected = {evening, null, null};
+    for (int policy : new int[]{CastStrings.TIME_PARSER_POLICY_CORRECTED,
+        CastStrings.TIME_PARSER_POLICY_LEGACY, CastStrings.TIME_PARSER_POLICY_EXCEPTION}) {
+      assertParsedTimestamp(spaceLiteralInputs, " mm:ss a", policy, spaceLiteralExpected);
+    }
+
+    String[] dashLiteralInputs = {" -11:11 PM", "-11:11 PM", null};
+    Long[] dashLiteralExpected = {null, evening, null};
+    for (int policy : new int[]{CastStrings.TIME_PARSER_POLICY_CORRECTED,
+        CastStrings.TIME_PARSER_POLICY_LEGACY, CastStrings.TIME_PARSER_POLICY_EXCEPTION}) {
+      assertParsedTimestamp(dashLiteralInputs, "-mm:ss a", policy, dashLiteralExpected);
+    }
+
+    String[] numericLiteralInputs = {"111", "1112", null};
+    assertParsedTimestamp(numericLiteralInputs, "ss1",
+        CastStrings.TIME_PARSER_POLICY_CORRECTED,
+        new Long[]{expectedUs(1970, 1, 1, 0, 0, 11), null, null});
+    assertParsedTimestamp(numericLiteralInputs, "ss1",
+        CastStrings.TIME_PARSER_POLICY_LEGACY,
+        new Long[]{null, null, null});
+    assertParsedTimestamp(numericLiteralInputs, "ss1",
+        CastStrings.TIME_PARSER_POLICY_EXCEPTION,
+        new Long[]{expectedUs(1970, 1, 1, 0, 0, 11), null, null});
+
+    String[] textLiteralInputs = {"PM1", "PM12", null};
+    assertParsedTimestamp(textLiteralInputs, "a1", CastStrings.TIME_PARSER_POLICY_CORRECTED,
+        new Long[]{noon, null, null});
+    assertParsedTimestamp(textLiteralInputs, "a1", CastStrings.TIME_PARSER_POLICY_LEGACY,
+        new Long[]{noon, noon, null});
+    assertParsedTimestamp(new String[]{"PM1", null}, "a1",
+        CastStrings.TIME_PARSER_POLICY_EXCEPTION, new Long[]{noon, null});
+    CastException error = assertExceptionPolicyDisagreement("PM12", "a1");
+    Assertions.assertEquals("PM12", error.getStringWithError());
   }
 
   @Test
@@ -3041,6 +3109,8 @@ public class CastStringsTest {
           () -> CastStrings.parseTimestampWithFormat(in, "a a", false));
       Assertions.assertThrows(CudfException.class,
           () -> CastStrings.parseCsvDate(in, "a", false, true));
+      Assertions.assertThrows(CudfException.class,
+          () -> CastStrings.parseCsvDate(in, "yyyy-MM-dd a", false, true));
       // A valid numeric run length must still reject unsupported fields.
       Assertions.assertThrows(CudfException.class, () -> {
         try (ColumnVector ignored =
