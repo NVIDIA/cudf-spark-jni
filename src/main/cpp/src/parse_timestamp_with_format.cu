@@ -105,7 +105,6 @@ enum tok_kind : uint8_t {
   TOK_SKIP_HT_WS,       // skip [ \t]* (legacy whitespace fold)
   TOK_TRAIL_EOF,        // pos must equal end
   TOK_TRAIL_NON_DIGIT,  // pos == end OR p[pos] is not a digit (legacy tail rule)
-  TOK_TRAIL_ANY,        // legacy text/literal ending leaves any suffix unparsed
 };
 
 // `parsed_dt` slot for a digit token to write into.
@@ -176,6 +175,7 @@ struct compiled_format {
   std::vector<format_token> tokens;
   bool check_conflicts     = false;
   bool has_explicit_offset = false;
+  bool always_fails        = false;
 };
 
 format_token compile_extended_timestamp_token(char letter,
@@ -365,14 +365,15 @@ compiled_format compile_format(std::string const& fmt,
     result.check_conflicts |= strict && (seen_fields & fields) != 0;
     seen_fields |= fields;
     result.has_explicit_offset |= part.kind == TOK_OFFSET;
+    result.always_fails |= part.kind == TOK_LEGACY_CONSUMED_DIGIT_LITERAL;
     tokens.push_back(part);
   }
   if (strict) { compile_adjacent_widths(tokens); }
   bool const legacy_accepts_any_suffix =
     parts.back().kind == TOK_AM_PM || parts.back().kind == TOK_LITERAL;
-  auto const trailing_kind =
-    legacy ? (legacy_accepts_any_suffix ? TOK_TRAIL_ANY : TOK_TRAIL_NON_DIGIT) : TOK_TRAIL_EOF;
-  tokens.push_back({trailing_kind, 0, 0, 0});
+  if (!legacy || !legacy_accepts_any_suffix) {
+    tokens.push_back({legacy ? TOK_TRAIL_NON_DIGIT : TOK_TRAIL_EOF, 0, 0, 0});
+  }
   return result;
 }
 
@@ -463,20 +464,12 @@ __device__ bool read_fraction(date_parse::cursor<>& input, format_token token, i
 
 __device__ bool read_am_pm(date_parse::cursor<>& input, int& hour)
 {
-  auto probe       = input;
-  auto const first = probe.peek();
-  if (first == 'A' || first == 'a') {
-    hour = 0;
-  } else if (first == 'P' || first == 'p') {
-    hour = 12;
-  } else {
-    return false;
-  }
-  ++probe.pos;
-  auto const second = probe.peek();
-  if (second != 'M' && second != 'm') { return false; }
-  ++probe.pos;
-  input = probe;
+  if (input.end - input.pos < 2) { return false; }
+  auto const first  = static_cast<unsigned char>(input.data[input.pos] | 0x20);
+  auto const second = static_cast<unsigned char>(input.data[input.pos + 1] | 0x20);
+  if (second != 'm' || (first != 'a' && first != 'p')) { return false; }
+  hour = first == 'p' ? 12 : 0;
+  input.pos += 2;
   return true;
 }
 
@@ -566,7 +559,6 @@ __device__ bool walk_tokens(unsigned char const* p,
         break;
       case TOK_TRAIL_EOF: ok = input.eof(); break;
       case TOK_TRAIL_NON_DIGIT: ok = !(input.peek() >= '0' && input.peek() <= '9'); break;
-      case TOK_TRAIL_ANY: break;
       default: ok = false; break;
     }
     if (!ok) { return false; }
@@ -660,6 +652,7 @@ struct parse_with_format_fn {
     return false;
   }
 
+  template <bool ParseConflicts>
   __device__ bool parse(unsigned char const* p,
                         int size,
                         cudf::device_span<format_token const> parse_tokens,
@@ -669,7 +662,7 @@ struct parse_with_format_fn {
     int end = size;
 
     parsed_dt d{};
-    if (!walk_tokens<CheckConflicts>(
+    if (!walk_tokens<ParseConflicts>(
           p, pos, end, parse_tokens.data(), static_cast<int>(parse_tokens.size()), d) ||
         d.year < -999'999'999 || d.year > 999'999'999 ||
         !date_time_utils::is_valid_month_day(d.year, d.month, d.day) ||
@@ -708,17 +701,21 @@ struct parse_with_format_fn {
     auto const* p = reinterpret_cast<unsigned char const*>(sv.data());
 
     cudf::timestamp_us parsed;
-    if (parse(p, sv.size_bytes(), tokens, parsed)) {
+    if (parse<CheckConflicts>(p, sv.size_bytes(), tokens, parsed)) {
       validity[idx] = true;
       output[idx]   = parsed;
       return;
     }
 
     set_invalid(idx);
-    if (first_exception_row != nullptr && parse(p, sv.size_bytes(), legacy_tokens, parsed)) {
+    if (first_exception_row != nullptr) {
       auto first_exception_row_ref =
         cuda::atomic_ref<uint32_t, cuda::thread_scope_device>{*first_exception_row};
-      first_exception_row_ref.fetch_min(static_cast<uint32_t>(idx), cuda::memory_order_relaxed);
+      auto const row = static_cast<uint32_t>(idx);
+      if (row < first_exception_row_ref.load(cuda::memory_order_relaxed) &&
+          parse<false>(p, sv.size_bytes(), legacy_tokens, parsed)) {
+        first_exception_row_ref.fetch_min(row, cuda::memory_order_relaxed);
+      }
     }
   }
 };
@@ -788,13 +785,25 @@ std::unique_ptr<cudf::column> parse_timestamp_strings_with_format_impl(
   bool const exception_policy = dialect == format_dialect::exception_expression;
   auto compiled               = compile_format(format, dialect, options);
   auto const num_tokens       = compiled.tokens.size();
+  bool probe_legacy           = exception_policy;
   if (exception_policy) {
-    auto const legacy_tokens = compile_format(format, format_dialect::legacy_expression).tokens;
-    compiled.tokens.insert(compiled.tokens.end(), legacy_tokens.begin(), legacy_tokens.end());
+    auto const legacy_compiled = compile_format(format, format_dialect::legacy_expression);
+    probe_legacy               = !legacy_compiled.always_fails;
+    if (probe_legacy) {
+      compiled.tokens.insert(
+        compiled.tokens.end(), legacy_compiled.tokens.begin(), legacy_compiled.tokens.end());
+    }
   }
   auto const num_rows = input.size();
   if (num_rows == 0) {
     return cudf::make_empty_column(cudf::data_type{cudf::type_to_id<cudf::timestamp_us>()});
+  }
+  if (compiled.always_fails) {
+    return cudf::make_timestamp_column(cudf::data_type{cudf::type_to_id<cudf::timestamp_us>()},
+                                       num_rows,
+                                       cudf::mask_state::ALL_NULL,
+                                       stream,
+                                       mr);
   }
 
   auto const temp_mr = cudf::get_current_device_resource_ref();
@@ -803,7 +812,7 @@ std::unique_ptr<cudf::column> parse_timestamp_strings_with_format_impl(
   // The error modes are exclusive. All-ones means no error; checked overflow stores zero,
   // while EXCEPTION records the first row. Device initialization needs no host source.
   constexpr auto no_error = cuda::std::numeric_limits<uint32_t>::max();
-  rmm::device_uvector<uint32_t> error(check_overflow || exception_policy ? 1 : 0, stream, temp_mr);
+  rmm::device_uvector<uint32_t> error(check_overflow || probe_legacy ? 1 : 0, stream, temp_mr);
   if (!error.is_empty()) {
     JNI_CUDA_TRY(cudaMemsetAsync(error.data(), 0xff, sizeof(uint32_t), stream.get()));
   }
@@ -828,7 +837,7 @@ std::unique_ptr<cudf::column> parse_timestamp_strings_with_format_impl(
         cudf::device_span<format_token const>{device_tokens.data(), num_tokens},
         cudf::device_span<format_token const>{device_tokens.data() + num_tokens,
                                               device_tokens.size() - num_tokens},
-        exception_policy ? error.data() : nullptr,
+        probe_legacy ? error.data() : nullptr,
         validity.begin(),
         result->mutable_view().begin<cudf::timestamp_us>(),
         check_overflow ? error.data() : nullptr,
@@ -847,7 +856,7 @@ std::unique_ptr<cudf::column> parse_timestamp_strings_with_format_impl(
     dispatch(std::false_type{});
   }
 
-  if (exception_policy) {
+  if (probe_legacy) {
     auto const error_row = error.front_element(stream);
     if (error_row != no_error) {
       auto const row           = static_cast<cudf::size_type>(error_row);
