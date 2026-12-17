@@ -14,14 +14,18 @@
  * limitations under the License.
  */
 
+#include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 #include "protobuf/protobuf_kernels.cuh"
 
-#include <cudf/detail/utilities/cuda_memcpy.hpp>
 #include <cudf/lists/stream_compaction.hpp>
 #include <cudf/strings/detail/strings_column_factories.cuh>
 #include <cudf/unary.hpp>
+#include <cudf/utilities/memory_resource.hpp>
 
+#include <cuda/buffer>
 #include <cuda/iterator>
+#include <cuda/memory_resource>
 #include <cuda/stream>
 #include <thrust/iterator/counting_iterator.h>
 #include <thrust/iterator/transform_iterator.h>
@@ -37,7 +41,7 @@
 #include <string>
 #include <utility>
 
-namespace spark_rapids_jni::protobuf::detail {
+namespace cudf_spark_jni::protobuf::detail {
 
 enum_string_lookup_tables make_enum_string_lookup_tables(
   cudf::detail::host_vector<int32_t> const& valid_enums,
@@ -54,24 +58,24 @@ enum_string_lookup_tables protobuf_schema::enum_lookup(int schema_idx,
 field_descriptor_bundle make_field_descriptors(std::vector<int> const& field_indices,
                                                protobuf_schema const& schema,
                                                cuda::stream_ref stream,
-                                               rmm::device_async_resource_ref mr,
-                                               std::span<int const> output_indices)
+                                               cuda::mr::device_resource_ref mr,
+                                               std::span<int const> output_indices,
+                                               bool build_lookup)
 {
-  CUDF_EXPECTS(output_indices.empty() || output_indices.size() == field_indices.size(),
-               "protobuf field descriptor output index count must match field count");
-  auto h_descriptors =
-    cudf::detail::make_pinned_vector_async<field_descriptor>(field_indices.size(), stream);
+  JNI_EXPECTS(output_indices.empty() || output_indices.size() == field_indices.size(),
+              "protobuf field descriptor output index count must match field count");
+  std::vector<field_descriptor> h_descriptors(field_indices.size());
   auto const num_enum_values = std::transform_reduce(
     field_indices.begin(), field_indices.end(), size_t{0}, std::plus{}, [&](int idx) {
       return schema.field(idx).enum_valid_values.size();
     });
-  auto h_enum_values = cudf::detail::make_pinned_vector_async<int32_t>(num_enum_values, stream);
+  std::vector<int32_t> h_enum_values(num_enum_values);
   rmm::device_uvector<int32_t> d_enum_values(num_enum_values, stream, mr);
   for (size_t i = 0, enum_offset = 0; i < field_indices.size(); ++i) {
     auto const field     = schema.field(field_indices[i]);
     auto const enum_size = field.enum_valid_values.size();
-    CUDF_EXPECTS(std::in_range<int>(enum_size),
-                 "protobuf enum metadata exceeds supported value count");
+    JNI_EXPECTS(std::in_range<int>(enum_size),
+                "protobuf enum metadata exceeds supported value count");
     h_descriptors[i] = {
       .field_number          = field.schema.field_number,
       .expected_wire_type    = field.schema.wire_type,
@@ -83,13 +87,20 @@ field_descriptor_bundle make_field_descriptors(std::vector<int> const& field_ind
     std::ranges::copy(field.enum_valid_values, h_enum_values.begin() + enum_offset);
     enum_offset += enum_size;
   }
-  if (!h_enum_values.empty()) {
-    CUDF_CUDA_TRY(cudf::detail::memcpy_async(
-      d_enum_values.data(), h_enum_values.data(), h_enum_values.size() * sizeof(int32_t), stream));
-  }
+  auto const h_field_lookup =
+    build_lookup
+      ? build_field_lookup_table(h_descriptors.data(), static_cast<int>(h_descriptors.size()))
+      : std::vector<int>{};
 
-  auto d_descriptors = cudf::detail::make_device_uvector_async(h_descriptors, stream, mr);
-  return {std::move(h_descriptors), std::move(d_descriptors), std::move(d_enum_values)};
+  // Pre-allocate all device buffers so a failed allocation leaves no copy in flight, then
+  // finish every upload before returning and destroying the host staging vectors.
+  rmm::device_uvector<field_descriptor> d_descriptors(h_descriptors.size(), stream, mr);
+  rmm::device_uvector<int> d_field_lookup(h_field_lookup.size(), stream, mr);
+  copy_host_to_device_sync(std::array{make_host_to_device_copy(d_enum_values, h_enum_values),
+                                      make_host_to_device_copy(d_descriptors, h_descriptors),
+                                      make_host_to_device_copy(d_field_lookup, h_field_lookup)},
+                           stream);
+  return {std::move(d_descriptors), std::move(d_enum_values), std::move(d_field_lookup)};
 }
 
 namespace {
@@ -98,9 +109,9 @@ inline std::pair<cuda::device_buffer<cudf::bitmask_type>, cudf::size_type>
 make_null_mask_from_parent_locations(field_location const* parent_locs,
                                      int num_rows,
                                      cuda::stream_ref stream,
-                                     rmm::device_async_resource_ref mr)
+                                     cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(num_rows >= 0, std::string{__func__} + ": row count must be non-negative");
+  JNI_EXPECTS(num_rows >= 0, std::string{__func__} + ": row count must be non-negative");
   auto [mask, null_count] = cudf::detail::valid_if(
     thrust::make_counting_iterator<cudf::size_type>(0),
     thrust::make_counting_iterator<cudf::size_type>(num_rows),
@@ -117,11 +128,11 @@ inline void validate_nested_parent_view(
   std::source_location const& location = std::source_location::current())
 {
   auto const caller = location.function_name();
-  CUDF_EXPECTS(input.num_rows >= 0, std::string{caller} + ": row count must be non-negative");
-  CUDF_EXPECTS(parent.location_count == static_cast<std::size_t>(input.num_rows),
-               std::string{caller} + ": parent locations size must match row count");
-  CUDF_EXPECTS(parent.locations != nullptr || input.num_rows == 0,
-               std::string{caller} + ": parent locations must be non-null for non-empty input");
+  JNI_EXPECTS(input.num_rows >= 0, std::string{caller} + ": row count must be non-negative");
+  JNI_EXPECTS(parent.location_count == static_cast<std::size_t>(input.num_rows),
+              std::string{caller} + ": parent locations size must match row count");
+  JNI_EXPECTS(parent.locations != nullptr || input.num_rows == 0,
+              std::string{caller} + ": parent locations must be non-null for non-empty input");
 }
 
 inline void validate_protobuf_decode_context(
@@ -131,10 +142,10 @@ inline void validate_protobuf_decode_context(
   std::source_location const& location = std::source_location::current())
 {
   auto const caller = location.function_name();
-  CUDF_EXPECTS(context.error != nullptr, std::string{caller} + ": error buffer must be non-null");
-  CUDF_EXPECTS(context.error->size() == 1,
-               std::string{caller} + ": error buffer must contain exactly one element");
-  CUDF_EXPECTS(
+  JNI_EXPECTS(context.error != nullptr, std::string{caller} + ": error buffer must be non-null");
+  JNI_EXPECTS(context.error->size() == 1,
+              std::string{caller} + ": error buffer must contain exactly one element");
+  JNI_EXPECTS(
     context.row_force_null.empty() || parent.top_row_indices != nullptr ||
       context.row_force_null.size() == static_cast<size_t>(input.num_rows),
     std::string{caller} + ": row-force-null buffer must be empty, row-sized, or remapped");
@@ -146,7 +157,7 @@ inline std::unique_ptr<cudf::column> make_list_column_with_parent_nulls(
   std::unique_ptr<cudf::column> child_col,
   field_location const* parent_locs,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   auto [list_mask, list_null_count] =
     make_null_mask_from_parent_locations(parent_locs, num_rows, stream, mr);
@@ -155,11 +166,10 @@ inline std::unique_ptr<cudf::column> make_list_column_with_parent_nulls(
 }
 
 std::unique_ptr<cudf::column> drop_unknown_repeated_enum_values_impl(
-  std::unique_ptr<cudf::column> input, cuda::stream_ref stream, rmm::device_async_resource_ref mr)
+  std::unique_ptr<cudf::column> input, cuda::stream_ref stream, cuda::mr::device_resource_ref mr)
 {
   auto const input_view = cudf::lists_column_view{input->view()};
-  CUDF_EXPECTS(input_view.offset() == 0,
-               "repeated enum filtering requires an unsliced list column");
+  JNI_EXPECTS(input_view.offset() == 0, "repeated enum filtering requires an unsliced list column");
   auto const child = input_view.get_sliced_child(stream);
   if (child.null_count() == 0) return input;
 
@@ -183,7 +193,7 @@ std::unique_ptr<cudf::column> build_protobuf_field_values_column(
   LocationProvider const& loc_provider,
   ValidityFn validity_fn,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   return build_protobuf_field_values_column_shared(request, loc_provider, validity_fn, stream, mr);
 }
@@ -192,7 +202,7 @@ std::unique_ptr<cudf::column> build_protobuf_field_values_column(
 
 std::unique_ptr<cudf::column> drop_unknown_repeated_enum_values(std::unique_ptr<cudf::column> input,
                                                                 cuda::stream_ref stream,
-                                                                rmm::device_async_resource_ref mr)
+                                                                cuda::mr::device_resource_ref mr)
 {
   return drop_unknown_repeated_enum_values_impl(std::move(input), stream, mr);
 }
@@ -203,7 +213,7 @@ std::unique_ptr<cudf::column> make_list_column_with_input_nulls(
   std::unique_ptr<cudf::column> child_col,
   cudf::column_view const& binary_input,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   auto const input_null_count = binary_input.null_count();
   if (input_null_count > 0) {
@@ -222,13 +232,13 @@ std::unique_ptr<cudf::column> make_list_column_with_input_nulls(
 
 std::unique_ptr<cudf::column> make_empty_column_safe(cudf::data_type dtype,
                                                      cuda::stream_ref stream,
-                                                     rmm::device_async_resource_ref mr)
+                                                     cuda::mr::device_resource_ref mr)
 {
   switch (dtype.id()) {
     case cudf::type_id::LIST:  // bytes
       return make_empty_list_column(cudf::make_empty_column(cudf::type_id::UINT8), stream, mr);
     case cudf::type_id::STRUCT:
-      CUDF_FAIL(
+      JNI_FAIL(
         "Protobuf decode internal error: use make_empty_struct_column_with_schema for STRUCT");
     default: return cudf::make_empty_column(dtype);
   }
@@ -236,7 +246,7 @@ std::unique_ptr<cudf::column> make_empty_column_safe(cudf::data_type dtype,
 
 std::unique_ptr<cudf::column> make_empty_list_column(std::unique_ptr<cudf::column> element_col,
                                                      cuda::stream_ref stream,
-                                                     rmm::device_async_resource_ref mr)
+                                                     cuda::mr::device_resource_ref mr)
 {
   return cudf::make_lists_column(0,
                                  make_zero_offsets_column(0, stream, mr),
@@ -254,35 +264,39 @@ enum_string_lookup_tables make_enum_string_lookup_tables(
   std::vector<cudf::detail::host_vector<uint8_t>> const& enum_name_bytes,
   cuda::stream_ref stream)
 {
-  CUDF_EXPECTS(valid_enums.size() <= static_cast<size_t>(std::numeric_limits<int>::max()),
-               "protobuf enum metadata exceeds supported value count");
-  CUDF_EXPECTS(valid_enums.size() == enum_name_bytes.size(),
-               "protobuf enum values and names must have matching sizes");
-  auto const scratch_mr = cudf::get_current_device_resource_ref();
-  auto d_valid_enums    = cudf::detail::make_device_uvector_async(valid_enums, stream, scratch_mr);
+  JNI_EXPECTS(valid_enums.size() <= static_cast<size_t>(std::numeric_limits<int>::max()),
+              "protobuf enum metadata exceeds supported value count");
+  JNI_EXPECTS(valid_enums.size() == enum_name_bytes.size(),
+              "protobuf enum values and names must have matching sizes");
 
-  // Stream-ordered pinned deallocation keeps these staging buffers safe without a local sync.
-  auto h_name_offsets =
-    cudf::detail::make_pinned_vector_async<int32_t>(valid_enums.size() + 1, stream);
+  std::vector<int32_t> h_name_offsets(valid_enums.size() + 1);
   h_name_offsets[0]       = 0;
   size_t total_name_chars = 0;
   for (size_t k = 0; k < enum_name_bytes.size(); ++k) {
-    CUDF_EXPECTS(enum_name_bytes[k].size() <=
-                   static_cast<size_t>(std::numeric_limits<int32_t>::max()) - total_name_chars,
-                 "Enum name data exceeds 2 GB limit");
+    JNI_EXPECTS(enum_name_bytes[k].size() <=
+                  static_cast<size_t>(std::numeric_limits<int32_t>::max()) - total_name_chars,
+                "Enum name data exceeds 2 GB limit");
     total_name_chars += enum_name_bytes[k].size();
     h_name_offsets[k + 1] = static_cast<int32_t>(total_name_chars);
   }
 
-  auto h_name_chars = cudf::detail::make_pinned_vector_async<uint8_t>(total_name_chars, stream);
-  uint8_t* cursor   = h_name_chars.data();
+  std::vector<uint8_t> h_name_chars(total_name_chars);
+  uint8_t* cursor = h_name_chars.data();
   for (auto const& name : enum_name_bytes) {
     std::copy(name.cbegin(), name.cend(), cursor);
     cursor += name.size();
   }
 
-  auto d_name_offsets = cudf::detail::make_device_uvector_async(h_name_offsets, stream, scratch_mr);
-  auto d_name_chars   = cudf::detail::make_device_uvector_async(h_name_chars, stream, scratch_mr);
+  // Finish all three uploads before returning so both local staging and caller-owned context
+  // buffers (which may be pinned or read via stream-ordered copies) stay valid on any exit path.
+  auto const scratch_mr = cudf::get_current_device_resource_ref();
+  rmm::device_uvector<int32_t> d_valid_enums(valid_enums.size(), stream, scratch_mr);
+  rmm::device_uvector<int32_t> d_name_offsets(h_name_offsets.size(), stream, scratch_mr);
+  rmm::device_uvector<uint8_t> d_name_chars(h_name_chars.size(), stream, scratch_mr);
+  copy_host_to_device_sync(std::array{make_host_to_device_copy(d_valid_enums, valid_enums),
+                                      make_host_to_device_copy(d_name_offsets, h_name_offsets),
+                                      make_host_to_device_copy(d_name_chars, h_name_chars)},
+                           stream);
 
   return {std::move(d_valid_enums), std::move(d_name_offsets), std::move(d_name_chars)};
 }
@@ -293,7 +307,7 @@ std::unique_ptr<cudf::column> build_enum_string_values_column(
   enum_string_lookup_tables const& lookup,
   int num_rows,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   auto const scratch_mr = cudf::get_current_device_resource_ref();
   rmm::device_uvector<int32_t> lengths(num_rows, stream, scratch_mr);
@@ -303,7 +317,7 @@ std::unique_ptr<cudf::column> build_enum_string_values_column(
   auto [offsets_col, total_chars] =
     cudf::strings::detail::make_offsets_child_column(lengths.begin(), lengths.end(), stream, mr);
 
-  rmm::device_uvector<char> chars(total_chars, stream, mr);
+  cuda::device_buffer<char> chars(stream, mr, total_chars, cuda::no_init);
   if (total_chars > 0) {
     launch_copy_enum_string_chars(
       input, lookup.view(), offsets_col->view().data<int32_t>(), chars.data(), stream);
@@ -311,14 +325,14 @@ std::unique_ptr<cudf::column> build_enum_string_values_column(
 
   auto [mask, null_count] = make_null_mask_from_valid(valid, num_rows, stream, mr);
   return cudf::make_strings_column(
-    num_rows, std::move(offsets_col), chars.release(), null_count, std::move(mask));
+    num_rows, std::move(offsets_col), std::move(chars), null_count, std::move(mask));
 }
 
 std::unique_ptr<cudf::column> build_enum_string_column(rmm::device_uvector<int32_t>& enum_values,
                                                        rmm::device_uvector<bool>& valid,
                                                        protobuf_field_decode_request request,
                                                        cuda::stream_ref stream,
-                                                       rmm::device_async_resource_ref mr)
+                                                       cuda::mr::device_resource_ref mr)
 {
   auto const lookup = request.context.schema.enum_lookup(request.schema_idx, stream);
   validate_enum_values(enum_values, valid, lookup.view().domain, stream);
@@ -332,7 +346,7 @@ std::unique_ptr<cudf::column> build_repeated_enum_string_column(
   recursive_decode_context context,
   repeated_field_work work,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   validate_nonempty_repeated_field_work(work, input.num_rows);
 
@@ -372,7 +386,7 @@ std::unique_ptr<cudf::column> build_repeated_string_column(
   repeated_field_work work,
   rmm::device_uvector<protobuf_error>& d_error,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   validate_nonempty_repeated_field_work(work, input.num_rows);
 
@@ -394,12 +408,12 @@ std::unique_ptr<cudf::column> build_repeated_string_column(
       <<<blocks, threads, 0, stream.get()>>>(
         input.message_data, loc_provider, total_count, str_lengths.data(), d_error.data());
   }
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
 
   auto [str_offsets_col, total_chars] = cudf::strings::detail::make_offsets_child_column(
     str_lengths.begin(), str_lengths.end(), stream, mr);
 
-  rmm::device_uvector<char> chars(total_chars, stream, mr);
+  cuda::device_buffer<char> chars(stream, mr, total_chars, cuda::no_init);
   if (total_chars > 0) {
     auto const* offsets_data = str_offsets_col->view().data<cudf::size_type>();
     auto const* message_data = input.message_data;
@@ -409,7 +423,7 @@ std::unique_ptr<cudf::column> build_repeated_string_column(
       copy_repaired_utf8_kernel<field_occurrence_location_provider>
         <<<blocks, threads, 0, stream.get()>>>(
           input.message_data, loc_provider, total_count, offsets_data, chars_ptr);
-      CUDF_CHECK_CUDA(stream.get());
+      JNI_CHECK_CUDA(stream.get());
     } else {
       auto src_iter =
         cuda::transform_iterator(cuda::counting_iterator{0},
@@ -433,27 +447,26 @@ std::unique_ptr<cudf::column> build_repeated_string_column(
         }));
 
       size_t temp_storage_bytes = 0;
-      CUDF_CUDA_TRY(cub::DeviceMemcpy::Batched(
+      JNI_CUDA_TRY(cub::DeviceMemcpy::Batched(
         nullptr, temp_storage_bytes, src_iter, dst_iter, size_iter, total_count, stream.get()));
       rmm::device_buffer temp_storage(temp_storage_bytes, stream, scratch_mr);
-      CUDF_CUDA_TRY(cub::DeviceMemcpy::Batched(temp_storage.data(),
-                                               temp_storage_bytes,
-                                               src_iter,
-                                               dst_iter,
-                                               size_iter,
-                                               total_count,
-                                               stream.get()));
+      JNI_CUDA_TRY(cub::DeviceMemcpy::Batched(temp_storage.data(),
+                                              temp_storage_bytes,
+                                              src_iter,
+                                              dst_iter,
+                                              size_iter,
+                                              total_count,
+                                              stream.get()));
     }
   }
 
   std::unique_ptr<cudf::column> child_col;
   if (is_bytes) {
-    // Transfer ownership of the chars buffer instead of copying — the strings path below uses
-    // `chars.release()` for the same reason.
+    // Transfer ownership of the chars buffer instead of copying.
     auto bytes_child =
       std::make_unique<cudf::column>(cudf::data_type{cudf::type_id::UINT8},
                                      total_chars,
-                                     chars.release(),
+                                     std::move(chars).template as_bytes<std::byte>(),
                                      cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED),
                                      0);
     child_col = cudf::make_lists_column(total_count,
@@ -464,7 +477,7 @@ std::unique_ptr<cudf::column> build_repeated_string_column(
   } else {
     child_col = cudf::make_strings_column(total_count,
                                           std::move(str_offsets_col),
-                                          chars.release(),
+                                          std::move(chars),
                                           0,
                                           cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
   }
@@ -489,20 +502,17 @@ std::unique_ptr<cudf::column> build_merged_singular_struct_column(
   int depth,
   bool materialize_output,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(work.total_count > 1, "duplicate merge requires multiple fragments");
-  CUDF_EXPECTS(work.offsets.size() == static_cast<size_t>(input.num_rows) + 1,
-               "fragment offsets size must match row count");
-  CUDF_EXPECTS(work.occurrences.size() == static_cast<size_t>(work.total_count),
-               "fragment count mismatch");
+  JNI_EXPECTS(work.total_count > 1, "duplicate merge requires multiple fragments");
+  JNI_EXPECTS(work.offsets.size() == static_cast<size_t>(input.num_rows) + 1,
+              "fragment offsets size must match row count");
+  JNI_EXPECTS(work.occurrences.size() == static_cast<size_t>(work.total_count),
+              "fragment count mismatch");
   auto const scratch_mr = cudf::get_current_device_resource_ref();
 
   auto validation_fields =
-    make_field_descriptors(child_field_indices, context.schema, stream, scratch_mr);
-  auto h_field_lookup = build_field_lookup_table(
-    validation_fields.host.data(), static_cast<int>(validation_fields.host.size()), stream);
-  auto d_field_lookup = cudf::detail::make_device_uvector_async(h_field_lookup, stream, scratch_mr);
+    make_field_descriptors(child_field_indices, context.schema, stream, scratch_mr, {}, true);
 
   auto invalid_rows_storage = make_zeroed_atomic_flag_buffer(input.num_rows, stream, scratch_mr);
   auto const invalid_rows = cudf::device_span<bool>{static_cast<bool*>(invalid_rows_storage.data()),
@@ -510,10 +520,7 @@ std::unique_ptr<cudf::column> build_merged_singular_struct_column(
   field_occurrence_location_provider fragment_locations{input, parent, work.occurrences.data()};
   launch_validate_message_fragments(
     fragment_locations,
-    {{validation_fields.device.data(),
-      static_cast<int>(validation_fields.device.size()),
-      d_field_lookup.is_empty() ? nullptr : d_field_lookup.data(),
-      static_cast<int>(d_field_lookup.size())}},
+    {validation_fields.view()},
     work.total_count,
     invalid_rows.data(),
     context.runtime.row_force_null.empty() ? nullptr : context.runtime.row_force_null.data(),
@@ -568,16 +575,16 @@ std::unique_ptr<cudf::column> build_merged_singular_struct_column(
       }));
 
     size_t temp_storage_bytes = 0;
-    CUDF_CUDA_TRY(cub::DeviceMemcpy::Batched(
+    JNI_CUDA_TRY(cub::DeviceMemcpy::Batched(
       nullptr, temp_storage_bytes, src_iter, dst_iter, size_iter, work.total_count, stream.get()));
     rmm::device_buffer temp_storage(temp_storage_bytes, stream, scratch_mr);
-    CUDF_CUDA_TRY(cub::DeviceMemcpy::Batched(temp_storage.data(),
-                                             temp_storage_bytes,
-                                             src_iter,
-                                             dst_iter,
-                                             size_iter,
-                                             work.total_count,
-                                             stream.get()));
+    JNI_CUDA_TRY(cub::DeviceMemcpy::Batched(temp_storage.data(),
+                                            temp_storage_bytes,
+                                            src_iter,
+                                            dst_iter,
+                                            size_iter,
+                                            work.total_count,
+                                            stream.get()));
   }
 
   rmm::device_uvector<field_location> merged_parent_locations(input.num_rows, stream, scratch_mr);
@@ -621,13 +628,13 @@ std::unique_ptr<cudf::column> build_nested_struct_column(
   int depth,
   bool materialize_output,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   auto const& schema_context = context.schema;
   auto const& schema         = schema_context.fields();
   auto const decode_ctx      = context.runtime;
-  CUDF_EXPECTS(depth < MAX_NESTING_DEPTH,
-               "Nested protobuf struct depth exceeds supported decode recursion limit");
+  JNI_EXPECTS(depth < MAX_NESTING_DEPTH,
+              "Nested protobuf struct depth exceeds supported decode recursion limit");
   validate_nested_parent_view(input, parent);
   validate_protobuf_decode_context(decode_ctx, input, parent);
 
@@ -663,7 +670,6 @@ std::unique_ptr<cudf::column> build_nested_struct_column(
   auto const scratch_mr = cudf::get_current_device_resource_ref();
   auto child_field_descs =
     make_field_descriptors(child_field_indices, schema_context, stream, scratch_mr);
-  auto const& d_child_field_descs = child_field_descs.device;
 
   auto const child_location_count = static_cast<size_t>(input.num_rows) * num_child_fields;
   rmm::device_uvector<field_location> d_child_locations(
@@ -673,9 +679,9 @@ std::unique_ptr<cudf::column> build_nested_struct_column(
                                                                            : child_location_count,
     stream,
     scratch_mr);
-  CUDF_EXPECTS((repeated_child_positions.empty() && singular_message_positions.empty()) ||
-                 d_occurrence_info.size() == child_location_count,
-               "Protobuf decode internal error: nested occurrence count buffer size mismatch");
+  JNI_EXPECTS((repeated_child_positions.empty() && singular_message_positions.empty()) ||
+                d_occurrence_info.size() == child_location_count,
+              "Protobuf decode internal error: nested occurrence count buffer size mismatch");
   auto d_multiple_message_fields = cudf::detail::make_zeroed_device_uvector_async<int>(
     singular_message_positions.empty() ? 0 : num_child_fields, stream, scratch_mr);
   auto const occurrence_stride = d_occurrence_info.is_empty() ? 0 : num_child_fields;
@@ -689,10 +695,7 @@ std::unique_ptr<cudf::column> build_nested_struct_column(
       .repeated_info           = {.data = d_occurrence_info.data(), .stride = occurrence_stride},
       .singular_message_info   = {.data = d_occurrence_info.data(), .stride = occurrence_stride},
       .multiple_message_fields = d_multiple_message_fields.data(),
-      .lookup                  = {.data        = d_child_field_descs.data(),
-                                  .size        = num_child_fields,
-                                  .direct      = nullptr,
-                                  .direct_size = 0}},
+      .lookup                  = child_field_descs.view()},
     decode_ctx.error->data(),
     !decode_ctx.row_force_null.empty() ? decode_ctx.row_force_null.data() : nullptr,
     depth + 1,
@@ -712,10 +715,10 @@ std::unique_ptr<cudf::column> build_nested_struct_column(
   if (!singular_message_positions.empty()) {
     auto h_multiple_message_fields =
       cudf::detail::make_pinned_vector_async<int>(num_child_fields, stream);
-    CUDF_CUDA_TRY(cudf::detail::memcpy_async(h_multiple_message_fields.data(),
-                                             d_multiple_message_fields.data(),
-                                             num_child_fields * sizeof(int),
-                                             stream));
+    JNI_CUDA_TRY(memcpy_async(h_multiple_message_fields.data(),
+                              d_multiple_message_fields.data(),
+                              num_child_fields * sizeof(int),
+                              stream));
     stream.sync();
 
     std::vector<int> merge_positions;
@@ -826,7 +829,7 @@ std::unique_ptr<cudf::column> build_nested_struct_column(
                                           num_child_fields};
 
     auto valid_fn = [loc_provider, has_def] __device__(cudf::size_type row) {
-      return has_def || loc_provider.valid(row);
+      return has_def ? loc_provider.parent_locations[row].is_present() : loc_provider.valid(row);
     };
     auto const request =
       protobuf_field_decode_request{context, input.message_data, child_schema_idx, input.num_rows};
@@ -853,7 +856,7 @@ std::unique_ptr<cudf::column> build_repeated_child_list_column(protobuf_input_vi
                                                                repeated_field_work work,
                                                                bool materialize_output,
                                                                cuda::stream_ref stream,
-                                                               rmm::device_async_resource_ref mr)
+                                                               cuda::mr::device_resource_ref mr)
 {
   auto const& schema_context = context.schema;
   auto const& schema         = schema_context.fields();
@@ -861,15 +864,15 @@ std::unique_ptr<cudf::column> build_repeated_child_list_column(protobuf_input_vi
   validate_nested_parent_view(input, parent);
   validate_protobuf_decode_context(decode_ctx, input, parent);
   auto const child_schema_idx = work.schema_idx;
-  CUDF_EXPECTS(child_schema_idx >= 0 && child_schema_idx < static_cast<int>(schema.size()),
-               "Protobuf decode internal error: nested repeated schema index is out of bounds");
-  CUDF_EXPECTS(schema[child_schema_idx].is_repeated,
-               "nested repeated child builder requires a repeated child schema");
+  JNI_EXPECTS(child_schema_idx >= 0 && child_schema_idx < static_cast<int>(schema.size()),
+              "Protobuf decode internal error: nested repeated schema index is out of bounds");
+  JNI_EXPECTS(schema[child_schema_idx].is_repeated,
+              "nested repeated child builder requires a repeated child schema");
   auto const elem_type     = cudf::data_type{schema[child_schema_idx].output_type};
   auto const is_enum_field = !schema_context.field(child_schema_idx).enum_valid_values.empty();
 
-  CUDF_EXPECTS(work.offsets.size() == static_cast<size_t>(input.num_rows) + 1,
-               "Protobuf decode internal error: nested repeated offsets size mismatch");
+  JNI_EXPECTS(work.offsets.size() == static_cast<size_t>(input.num_rows) + 1,
+              "Protobuf decode internal error: nested repeated offsets size mismatch");
   auto const scratch_mr  = cudf::get_current_device_resource_ref();
   auto const total_count = work.total_count;
 
@@ -884,8 +887,8 @@ std::unique_ptr<cudf::column> build_repeated_child_list_column(protobuf_input_vi
       input.num_rows, std::move(offsets_col), std::move(child_col), parent.locations, stream, mr);
   }
 
-  CUDF_EXPECTS(work.occurrences.size() == static_cast<size_t>(total_count),
-               "Protobuf decode internal error: nested repeated occurrences size mismatch");
+  JNI_EXPECTS(work.occurrences.size() == static_cast<size_t>(total_count),
+              "Protobuf decode internal error: nested repeated occurrences size mismatch");
   auto list_offsets   = std::move(work.offsets);
   auto& d_occurrences = work.occurrences;
 
@@ -952,7 +955,7 @@ std::unique_ptr<cudf::column> build_repeated_struct_column(
   repeated_field_work work,
   bool materialize_output,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   auto const decode_ctx = context.runtime;
   validate_nonempty_repeated_field_work(work, input.num_rows);
@@ -985,4 +988,4 @@ std::unique_ptr<cudf::column> build_repeated_struct_column(
     input.num_rows, std::move(offsets_col), std::move(struct_values), binary_input, stream, mr);
 }
 
-}  // namespace spark_rapids_jni::protobuf::detail
+}  // namespace cudf_spark_jni::protobuf::detail

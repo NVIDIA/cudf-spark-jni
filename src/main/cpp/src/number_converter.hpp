@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,12 +20,13 @@
 #include <cudf/utilities/default_stream.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/stream>
 
 #include <memory>
 #include <variant>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 using convert_number_t = std::variant<cudf::column_view, cudf::string_scalar, int>;
 
@@ -51,8 +52,8 @@ std::unique_ptr<cudf::column> convert(
   convert_number_t const& input,
   convert_number_t const& from_base,
   convert_number_t const& to_base,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  *
@@ -70,7 +71,7 @@ bool is_convert_overflow(
   convert_number_t const& input,
   convert_number_t const& from_base,
   convert_number_t const& to_base,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

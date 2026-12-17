@@ -42,7 +42,7 @@ fi
 
 find "$tmp_path" -type f -name "*.so" | while read -r so_file; do
     # Check if *.so file has a dynamic link to CUDA Runtime
-    if objdump -p "$so_file" | grep NEEDED | grep -qi cudart; then
+    if objdump -p "$so_file" | grep NEEDED | grep -i cudart >/dev/null; then
         echo "Dynamic link to CUDA Runtime found in $so_file..."
         ldd "$so_file"
         exit 1

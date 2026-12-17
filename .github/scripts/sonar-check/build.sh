@@ -6,7 +6,9 @@
 set -euo pipefail
 
 cd "$GITHUB_WORKSPACE/source"
-[[ "$(git rev-parse HEAD)" = "$APPROVED_SHA" ]]
+[[ "$MERGE_SHA" =~ ^[0-9a-f]{40}$ && "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$APPROVED_SHA" =~ ^[0-9a-f]{40}$ ]]
+[[ "$(git --no-replace-objects rev-parse --verify 'HEAD^{commit}')" == "$MERGE_SHA" ]]
+[[ "$(git --no-replace-objects show -s --format=%P HEAD)" == "$BASE_SHA $APPROVED_SHA" ]]
 [[ -z "${SONAR_TOKEN:-}" ]]
 [[ -z "${GITHUB_RUNNER_ADMIN_TOKEN:-}" ]]
 
@@ -16,7 +18,7 @@ mvn --batch-mode --no-transfer-progress \
   --settings "$GITHUB_WORKSPACE/workflow/.github/scripts/gpu-ci/${MVN_SETTINGS_FILE:-settings.xml}" \
   -DskipTests=true -Dmaven.antrun.skip=true test-compile
 
-if ! find target/classes -type f -name '*.class' -print -quit | grep -q .; then
+if ! find target/classes -type f -name '*.class' -print -quit | grep . >/dev/null; then
   echo 'Java compilation produced no class files for Sonar.' >&2
   exit 1
 fi

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -14,8 +14,9 @@
  * limitations under the License.
  */
 
-#include "../nvtx_ranges.hpp"
+#include "definitions.hpp"
 #include "iceberg_bucket.hpp"
+#include "nvtx_ranges.hpp"
 
 #include <cudf/column/column_device_view.cuh>
 #include <cudf/column/column_factories.hpp>
@@ -31,16 +32,19 @@
 
 #include <rmm/exec_policy.hpp>
 
-#include <cuco/detail/hash_functions/murmurhash3.cuh>
+#include <cuda/functional>
+#include <cuda/memory_resource>
 #include <cuda/std/array>
 #include <cuda/std/bit>
+#include <cuda/std/cstddef>
 #include <cuda/std/limits>
+#include <cuda/std/span>
 #include <cuda/stream>
 #include <thrust/tabulate.h>
 
 #include <cstdint>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 
@@ -54,7 +58,7 @@ constexpr int32_t INT_MAX_VALUE = cuda::std::numeric_limits<int32_t>::max();
  * - com.google.common.hash.Murmur3_32HashFunction (Guava)
  * - org.apache.iceberg.transforms.Bucket
  *
- * The core byte hashing is delegated to cuco::detail::MurmurHash3_32, which implements the
+ * The core byte hashing is delegated to CCCL's cuda::hash (murmurhash3_32), which implements the
  * standard MurmurHash3_32 algorithm. This class adds Iceberg-specific type handling on top:
  * - hash_int: promotes int32 to int64 then hashes (Iceberg specific behavior)
  * - hash_long: hashes int64 directly as 8 bytes
@@ -63,13 +67,13 @@ constexpr int32_t INT_MAX_VALUE = cuda::std::numeric_limits<int32_t>::max();
 class iceberg_murmur_hash3_32 {
  public:
   /**
-   * @brief Hash a byte array using cuco's MurmurHash3_32 implementation
+   * @brief Hash a byte array using CCCL's MurmurHash3_32 implementation
    */
   __device__ static inline int32_t hash_bytes(uint8_t const* data, int32_t len)
   {
-    cuco::detail::MurmurHash3_32<int> const hasher{0};
-    return static_cast<int32_t>(
-      hasher.compute_hash(reinterpret_cast<cuda::std::byte const*>(data), len));
+    return cuda::hash<cuda::std::byte const, cuda::hash_algorithm::murmurhash3_32>{0}(
+      cuda::std::span{reinterpret_cast<cuda::std::byte const*>(data),
+                      static_cast<cuda::std::size_t>(len)});
   }
 
   /**
@@ -395,9 +399,9 @@ void generate_buckets(GeneratorFunc generator,
 std::unique_ptr<cudf::column> compute_bucket_impl(cudf::column_view const& input,
                                                   int32_t num_buckets,
                                                   cuda::stream_ref stream,
-                                                  rmm::device_async_resource_ref mr)
+                                                  cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(num_buckets > 0, "num_buckets must be positive");
+  JNI_EXPECTS(num_buckets > 0, "num_buckets must be positive");
 
   cudf::size_type num_rows = input.size();
   if (num_rows == 0) { return cudf::make_empty_column(cudf::type_id::INT32); }
@@ -445,7 +449,7 @@ std::unique_ptr<cudf::column> compute_bucket_impl(cudf::column_view const& input
       // Binary is represented as LIST of UINT8
       cudf::lists_column_view list_col(input);
       auto const child = list_col.child();
-      CUDF_EXPECTS(child.type().id() == cudf::type_id::UINT8, "Binary type must be LIST of UINT8");
+      JNI_EXPECTS(child.type().id() == cudf::type_id::UINT8, "Binary type must be LIST of UINT8");
 
       auto const offsets_view = list_col.offsets();
       generate_buckets(bucket_binary_fn{child.begin<uint8_t>(),
@@ -457,8 +461,8 @@ std::unique_ptr<cudf::column> compute_bucket_impl(cudf::column_view const& input
       break;
     }
     default:
-      CUDF_FAIL("Unsupported type for bucket transform: " +
-                std::to_string(static_cast<int>(type_id)));
+      JNI_FAIL("Unsupported type for bucket transform: " +
+               std::to_string(static_cast<int>(type_id)));
   }
 
   return output;
@@ -469,10 +473,10 @@ std::unique_ptr<cudf::column> compute_bucket_impl(cudf::column_view const& input
 std::unique_ptr<cudf::column> compute_bucket(cudf::column_view const& input,
                                              int32_t num_buckets,
                                              cuda::stream_ref stream,
-                                             rmm::device_async_resource_ref mr)
+                                             cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return compute_bucket_impl(input, num_buckets, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

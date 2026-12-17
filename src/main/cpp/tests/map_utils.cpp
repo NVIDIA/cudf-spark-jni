@@ -13,6 +13,8 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "definitions.hpp"
+
 #include <cudf_test/base_fixture.hpp>
 #include <cudf_test/column_wrapper.hpp>
 
@@ -27,7 +29,7 @@ using int_col  = cudf::test::fixed_width_column_wrapper<int32_t>;
 struct MapUtilsTests : public cudf::test::BaseFixture {};
 
 // ---------------------------------------------------------------------------
-// Input-validation branches: covers the three CUDF_EXPECTS at map_utils.cpp:
+// Input-validation branches: covers the three JNI_EXPECTS at map_utils.cpp:
 // non-LIST input, LIST child not STRUCT, STRUCT not 2 children.
 // ---------------------------------------------------------------------------
 
@@ -35,7 +37,7 @@ TEST_F(MapUtilsTests, NonListInputThrows)
 {
   auto const input = int_col{1, 2, 3};
   EXPECT_THROW(
-    static_cast<void>(spark_rapids_jni::map_from_entries(input, /*throw_on_null_key=*/true)),
+    static_cast<void>(cudf_spark_jni::map_from_entries(input, /*throw_on_null_key=*/true)),
     cudf::logic_error);
 }
 
@@ -49,7 +51,7 @@ TEST_F(MapUtilsTests, ListOfNonStructThrows)
                                       std::move(children),
                                       0,
                                       cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
-  EXPECT_THROW(static_cast<void>(spark_rapids_jni::map_from_entries(list->view(), true)),
+  EXPECT_THROW(static_cast<void>(cudf_spark_jni::map_from_entries(list->view(), true)),
                cudf::logic_error);
 }
 
@@ -64,7 +66,7 @@ TEST_F(MapUtilsTests, StructWithWrongArityThrows)
                                       std::move(structs),
                                       0,
                                       cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
-  EXPECT_THROW(static_cast<void>(spark_rapids_jni::map_from_entries(list->view(), true)),
+  EXPECT_THROW(static_cast<void>(cudf_spark_jni::map_from_entries(list->view(), true)),
                cudf::logic_error);
 }
 
@@ -73,8 +75,7 @@ TEST_F(MapUtilsTests, StructWithWrongArityThrows)
 TEST_F(MapUtilsTests, EmptyNonListInputStillThrows)
 {
   auto const input = int_col{};
-  EXPECT_THROW(static_cast<void>(spark_rapids_jni::map_from_entries(input, true)),
-               cudf::logic_error);
+  EXPECT_THROW(static_cast<void>(cudf_spark_jni::map_from_entries(input, true)), cudf::logic_error);
 }
 
 // ---------------------------------------------------------------------------
@@ -97,7 +98,7 @@ TEST_F(MapUtilsTests, StringKeyNullThrows)
                                           std::move(structs),
                                           0,
                                           cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
-  EXPECT_THROW(static_cast<void>(spark_rapids_jni::map_from_entries(list_col->view(), true)),
+  EXPECT_THROW(static_cast<void>(cudf_spark_jni::map_from_entries(list_col->view(), true)),
                cudf::logic_error);
 }
 
@@ -114,17 +115,17 @@ TEST_F(MapUtilsTests, StringKeyNonNullIsValidMap)
                                           std::move(structs),
                                           0,
                                           cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
-  EXPECT_TRUE(spark_rapids_jni::is_valid_map(list_col->view(), true));
+  EXPECT_TRUE(cudf_spark_jni::is_valid_map(list_col->view(), true));
 
   std::unique_ptr<cudf::column> result;
-  EXPECT_NO_THROW(result = spark_rapids_jni::map_from_entries(list_col->view(), true));
+  EXPECT_NO_THROW(result = cudf_spark_jni::map_from_entries(list_col->view(), true));
   ASSERT_NE(result, nullptr);
   EXPECT_EQ(result->size(), 2);
   EXPECT_EQ(result->null_count(), 0);
 }
 
 // Pins the validation order: a zero-row LIST<INT32> input must throw on the
-// "list child must be a STRUCT column" CUDF_EXPECTS — not silently take the
+// "list child must be a STRUCT column" JNI_EXPECTS — not silently take the
 // empty-input fast-path.  Without this test, swapping the order of the
 // validation block and the `input.size() == 0` early return would let
 // invalid-shape empty inputs through.
@@ -137,7 +138,7 @@ TEST_F(MapUtilsTests, EmptyListOfNonStructStillThrows)
                                           std::move(children),
                                           0,
                                           cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
-  EXPECT_THROW(static_cast<void>(spark_rapids_jni::map_from_entries(list_col->view(), true)),
+  EXPECT_THROW(static_cast<void>(cudf_spark_jni::map_from_entries(list_col->view(), true)),
                cudf::logic_error);
 }
 
@@ -163,10 +164,10 @@ TEST_F(MapUtilsTests, NullStructEntryMasksRowSlowPath)
                                           cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
 
   // is_valid_map sees the null struct entry and returns false.
-  EXPECT_FALSE(spark_rapids_jni::is_valid_map(list_col->view(), true));
+  EXPECT_FALSE(cudf_spark_jni::is_valid_map(list_col->view(), true));
 
   std::unique_ptr<cudf::column> result;
-  EXPECT_NO_THROW(result = spark_rapids_jni::map_from_entries(list_col->view(), true));
+  EXPECT_NO_THROW(result = cudf_spark_jni::map_from_entries(list_col->view(), true));
   ASSERT_NE(result, nullptr);
   EXPECT_EQ(result->size(), 2);
   EXPECT_EQ(result->null_count(), 1);  // exactly row 0 is null
@@ -176,7 +177,7 @@ TEST_F(MapUtilsTests, NullStructEntryMasksRowSlowPath)
 TEST_F(MapUtilsTests, IsValidMapNonListInputThrows)
 {
   auto const input = int_col{1, 2, 3};
-  EXPECT_THROW(static_cast<void>(spark_rapids_jni::is_valid_map(input, true)), cudf::logic_error);
+  EXPECT_THROW(static_cast<void>(cudf_spark_jni::is_valid_map(input, true)), cudf::logic_error);
 }
 
 // is_valid_map throws on null key in valid struct under throw_on_null_key=true,
@@ -193,7 +194,7 @@ TEST_F(MapUtilsTests, IsValidMapNullKeyPolicyVariants)
                                           0,
                                           cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
 
-  EXPECT_THROW(static_cast<void>(spark_rapids_jni::is_valid_map(list_col->view(), true)),
+  EXPECT_THROW(static_cast<void>(cudf_spark_jni::is_valid_map(list_col->view(), true)),
                cudf::logic_error);
-  EXPECT_TRUE(spark_rapids_jni::is_valid_map(list_col->view(), false));
+  EXPECT_TRUE(cudf_spark_jni::is_valid_map(list_col->view(), false));
 }

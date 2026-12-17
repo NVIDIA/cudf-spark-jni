@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -14,16 +14,19 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
+
 #include <cudf/table/table_view.hpp>
 
 #include <rmm/exec_policy.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/std/type_traits>
 #include <cuda/stream>
 
 #include <vector>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 // TODO: this is duplicated from cudf because the cudf function is not marked as constexpr, so it
 // cannot be called on the gpu. there is an issue filed against cudf to make
@@ -62,12 +65,12 @@ struct shuffle_split_col_data {
 
   __host__ __device__ constexpr cudf::size_type num_children() const
   {
-    return spark_rapids_jni::is_fixed_point(cudf::data_type{type}) ? 0 : param.num_children;
+    return cudf_spark_jni::is_fixed_point(cudf::data_type{type}) ? 0 : param.num_children;
   }
   cudf::size_type scale() const
   {
-    CUDF_EXPECTS(cudf::is_fixed_point(cudf::data_type{type}),
-                 "Unexpected call to scale() on a non-fixed-point type.");
+    JNI_EXPECTS(cudf::is_fixed_point(cudf::data_type{type}),
+                "Unexpected call to scale() on a non-fixed-point type.");
     return param.scale;
   }
 
@@ -143,7 +146,7 @@ struct shuffle_split_output {
 shuffle_split_output shuffle_split(cudf::table_view const& input,
                                    std::vector<cudf::size_type> const& splits,
                                    cuda::stream_ref stream,
-                                   rmm::device_async_resource_ref mr);
+                                   cuda::mr::device_resource_ref mr);
 
 /**
  * @brief Buffer slice representing a portion of the shared allocated buffer
@@ -190,6 +193,6 @@ shuffle_assemble_result shuffle_assemble(shuffle_split_metadata const& metadata,
                                          cudf::device_span<uint8_t const> partitions,
                                          cudf::device_span<size_t const> partition_offsets,
                                          cuda::stream_ref stream,
-                                         rmm::device_async_resource_ref mr);
+                                         cuda::mr::device_resource_ref mr);
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

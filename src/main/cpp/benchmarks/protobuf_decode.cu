@@ -14,20 +14,25 @@
  * limitations under the License.
  */
 
+#include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 #include "protobuf/protobuf.hpp"
 #include "protobuf/protobuf_kernels.cuh"
 
 #include <cudf/column/column_factories.hpp>
-#include <cudf/detail/utilities/cuda_memcpy.hpp>
+#include <cudf/detail/utilities/buffer_factories.hpp>
 #include <cudf/detail/utilities/vector_factories.hpp>
 #include <cudf/lists/lists_column_view.hpp>
 #include <cudf/null_mask.hpp>
 #include <cudf/utilities/default_stream.hpp>
+#include <cudf/utilities/memory_resource.hpp>
 
 #include <rmm/device_buffer.hpp>
 #include <rmm/device_uvector.hpp>
 #include <rmm/exec_policy.hpp>
 
+#include <cuda/buffer>
+#include <cuda/memory_resource>
 #include <cuda/stream>
 #include <thrust/fill.h>
 #include <thrust/iterator/counting_iterator.h>
@@ -53,8 +58,8 @@
 
 namespace {
 
-namespace protobuf        = spark_rapids_jni::protobuf;
-namespace protobuf_detail = spark_rapids_jni::protobuf::detail;
+namespace protobuf        = cudf_spark_jni::protobuf;
+namespace protobuf_detail = cudf_spark_jni::protobuf::detail;
 
 int sample_count_around_average(int average, std::mt19937& rng)
 {
@@ -155,8 +160,8 @@ std::unique_ptr<cudf::column> make_binary_column(std::vector<std::vector<uint8_t
   h_offsets[0] = 0;
   for (size_t i = 0; i < messages.size(); i++) {
     auto const next_offset = static_cast<size_t>(h_offsets[i]) + messages[i].size();
-    CUDF_EXPECTS(std::in_range<int32_t>(next_offset),
-                 "benchmark input exceeds the LIST offset range");
+    JNI_EXPECTS(std::in_range<int32_t>(next_offset),
+                "benchmark input exceeds the LIST offset range");
     h_offsets[i + 1] = static_cast<int32_t>(next_offset);
   }
   int32_t const total_bytes = h_offsets.back();
@@ -167,8 +172,8 @@ std::unique_ptr<cudf::column> make_binary_column(std::vector<std::vector<uint8_t
     h_data.insert(h_data.end(), m.begin(), m.end());
   }
 
-  rmm::device_buffer d_data(h_data.data(), h_data.size(), stream, mr);
-  rmm::device_buffer d_offsets(h_offsets.data(), h_offsets.size() * sizeof(int32_t), stream, mr);
+  auto d_data    = cudf::detail::make_device_buffer_async(h_data, stream, mr);
+  auto d_offsets = cudf::detail::make_device_buffer_async(h_offsets, stream, mr);
   stream.sync();
 
   auto child_col =
@@ -300,7 +305,7 @@ struct FlatScalarCase {
             encode_fixed64_field(buf, fn, static_cast<double>(int_dist(rng)));
             break;
           case cudf::type_id::BOOL8: encode_varint_field(buf, fn, rng() % 2); break;
-          default: CUDF_FAIL("unsupported generated scalar type");
+          default: JNI_FAIL("unsupported generated scalar type");
         }
       }
       for (int i = 0; i < num_string_fields(); i++, fn++) {
@@ -383,7 +388,7 @@ struct NestedMessageCase {
             case cudf::type_id::STRING:
               encode_string_field(inner, i + 1, random_string(str_len_dist(rng)));
               break;
-            default: CUDF_FAIL("unsupported generated nested type");
+            default: JNI_FAIL("unsupported generated nested type");
           }
         }
       });
@@ -576,7 +581,7 @@ struct WideRepeatedMessageCase {
               case cudf::type_id::STRING:
                 encode_string_field(inner, field_number, random_string(str_len_dist(rng)));
                 break;
-              default: CUDF_FAIL("unsupported generated repeated child type");
+              default: JNI_FAIL("unsupported generated repeated child type");
             }
           }
         });
@@ -796,8 +801,8 @@ void encode_string_field_record(std::vector<uint8_t>& buf,
 {
   encode_tag(buf, field_number, static_cast<int>(proto_wire_type::LEN));
   encode_varint(buf, value.size());
-  CUDF_EXPECTS(std::in_range<int32_t>(buf.size()) && std::in_range<int32_t>(value.size()),
-               "protobuf benchmark field exceeds supported range");
+  JNI_EXPECTS(std::in_range<int32_t>(buf.size()) && std::in_range<int32_t>(value.size()),
+              "protobuf benchmark field exceeds supported range");
   auto const data_offset = static_cast<uint32_t>(buf.size());
   buf.insert(buf.end(), value.begin(), value.end());
   occurrences.push_back({row_idx, data_offset, static_cast<uint32_t>(value.size())});
@@ -851,8 +856,8 @@ struct RepeatedChildStringOnlyCase {
                                      row);
         }
       }
-      CUDF_EXPECTS(std::in_range<int32_t>(message.size()),
-                   "protobuf benchmark parent exceeds supported length");
+      JNI_EXPECTS(std::in_range<int32_t>(message.size()),
+                  "protobuf benchmark parent exceeds supported length");
       result.parent_locations[row] = {0, static_cast<uint32_t>(message.size())};
     }
     return result;
@@ -864,9 +869,9 @@ void copy_to_device(rmm::device_uvector<T>& destination,
                     std::vector<T> const& source,
                     cuda::stream_ref stream)
 {
-  CUDF_EXPECTS(destination.size() == source.size(), "benchmark H2D size mismatch");
+  JNI_EXPECTS(destination.size() == source.size(), "benchmark H2D size mismatch");
   if (!source.empty()) {
-    CUDF_CUDA_TRY(cudf::detail::memcpy_async(
+    JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
       destination.data(), source.data(), source.size() * sizeof(T), stream));
   }
 }
@@ -875,11 +880,11 @@ void expect_no_protobuf_error(rmm::device_uvector<protobuf_detail::protobuf_erro
                               cuda::stream_ref stream)
 {
   auto host_error = protobuf_detail::protobuf_error::NONE;
-  CUDF_CUDA_TRY(cudf::detail::memcpy_async(
+  JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
     &host_error, error.data(), sizeof(protobuf_detail::protobuf_error), stream));
   stream.sync();
-  CUDF_EXPECTS(host_error == protobuf_detail::protobuf_error::NONE,
-               protobuf_detail::error_message(host_error));
+  JNI_EXPECTS(host_error == protobuf_detail::protobuf_error::NONE,
+              protobuf_detail::error_message(host_error));
 }
 
 struct repeated_child_count_scan_work {
@@ -890,7 +895,7 @@ struct repeated_child_count_scan_work {
   repeated_child_count_scan_work(int num_rows,
                                  int32_t count,
                                  cuda::stream_ref stream,
-                                 rmm::device_async_resource_ref mr)
+                                 cuda::mr::device_resource_ref mr)
     : total_count(count), offsets(num_rows + 1, stream, mr), occurrences(count, stream, mr)
   {
   }
@@ -904,7 +909,7 @@ struct repeated_child_build_work {
   repeated_child_build_work(int num_rows,
                             int32_t count,
                             cuda::stream_ref stream,
-                            rmm::device_async_resource_ref mr)
+                            cuda::mr::device_resource_ref mr)
     : total_count(count), counts(num_rows, stream, mr), occurrences(count, stream, mr)
   {
   }
@@ -1058,7 +1063,7 @@ struct hidden_fields_case {
             encode_string_field(buf, i + 1, s);
             break;
           }
-          default: CUDF_FAIL("unsupported generated hidden-field type");
+          default: JNI_FAIL("unsupported generated hidden-field type");
         }
       }
     };
@@ -1403,8 +1408,8 @@ static void BM_protobuf_repeated_child_string_count_scan(nvbench::state& state)
           occurrence_counts.data(), child_idx, num_repeated_children});
       auto const actual_total = thrust::reduce(
         rmm::exec_policy_nosync(stream, mr), counts_begin, counts_begin + num_rows, int64_t{0});
-      CUDF_EXPECTS(actual_total == work.total_count,
-                   "repeated child count differs from generated benchmark data");
+      JNI_EXPECTS(actual_total == work.total_count,
+                  "repeated child count differs from generated benchmark data");
       thrust::exclusive_scan(rmm::exec_policy_nosync(stream, mr),
                              counts_begin,
                              counts_begin + num_rows,
@@ -1470,7 +1475,7 @@ static void BM_protobuf_repeated_child_string_build(nvbench::state& state)
 
     for (int child_idx = 0; child_idx < num_repeated_children; ++child_idx) {
       auto const& work = child_work[child_idx];
-      rmm::device_uvector<int32_t> list_offsets(num_rows + 1, stream, mr);
+      cuda::device_buffer<int32_t> list_offsets(stream, mr, num_rows + 1, cuda::no_init);
       thrust::exclusive_scan(rmm::exec_policy_nosync(stream, mr),
                              work.counts.begin(),
                              work.counts.end(),
@@ -1501,7 +1506,7 @@ static void BM_protobuf_repeated_child_string_build(nvbench::state& state)
       auto offsets_column =
         std::make_unique<cudf::column>(cudf::data_type{cudf::type_id::INT32},
                                        num_rows + 1,
-                                       list_offsets.release(),
+                                       std::move(list_offsets),
                                        cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED),
                                        0);
       results.push_back(

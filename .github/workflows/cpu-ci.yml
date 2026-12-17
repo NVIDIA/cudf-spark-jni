@@ -51,15 +51,35 @@ jobs:
         uses: NVIDIA/spark-rapids-common/checkout@main
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 2
           persist-credentials: false
-      - name: Select checks from the full PR diff
-        id: select
-        uses: NVIDIA/spark-rapids-common/workflow-suite-selector@main
+      - name: Checkout shared CI helpers
+        uses: NVIDIA/spark-rapids-common/checkout@main
         with:
-          catalog-path: .github/cpu-ci-suites.json
-          base-branch: ${{ github.base_ref }}
-          selector-job: select
-          allow-closed-pr: 'true'
+          repository: NVIDIA/spark-rapids-common
+          ref: main
+          path: .ci-common
+          persist-credentials: false
+      - name: Select checks from verified PR merge
+        id: select
+        env:
+          BASE_BRANCH: ${{ github.base_ref }}
+        uses: actions/github-script@v9
+        with:
+          retries: 2
+          retry-exempt-status-codes: 400,401,403,404,410,422,429,451
+          script: |
+            const {selectSuites} = require('./.ci-common/workflow-suite-selector/index.js');
+            const {selectPullRequestSuites} = require('./.github/scripts/gpu-ci/merge.js');
+            await selectPullRequestSuites({
+              github, context, core,
+              baseBranch: process.env.BASE_BRANCH,
+              catalogPath: '.github/cpu-ci-suites.json',
+              selectorJob: 'select',
+              selectSuites,
+              allowClosedPr: 'true',
+              runAttempt: process.env.GITHUB_RUN_ATTEMPT,
+            });
       - name: Read project version
         if: contains(fromJSON(steps.select.outputs.suites), 'jni-images')
         id: version
@@ -77,14 +97,6 @@ jobs:
         with:
           config: ci/toolchains.json
           version-key: ${{ fromJSON(steps.version.outputs.metadata).toolchain-key }}
-      - name: Checkout shared image metadata helper
-        if: contains(fromJSON(steps.select.outputs.suites), 'jni-images')
-        uses: NVIDIA/spark-rapids-common/checkout@main
-        with:
-          repository: NVIDIA/spark-rapids-common
-          ref: main
-          path: .ci-common
-          persist-credentials: false
       - name: Read the checked-out project's image catalog
         if: contains(fromJSON(steps.select.outputs.suites), 'jni-images')
         id: catalog
@@ -227,10 +239,30 @@ jobs:
       - name: Test Sonar selection with mocked GitHub responses
         run: node --test .github/scripts/sonar-check/test/*.test.js
 
+  gpu-ci-scripts:
+    name: GPU CI merge script tests
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.suites), 'gpu-ci-scripts')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout PR merge commit
+        uses: NVIDIA/spark-rapids-common/checkout@main
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Test GPU CI merge resolution and worker checks with mocked GitHub responses
+        run: node --test .github/scripts/gpu-ci/test/*.test.js
+
   gate:
     name: CPU CI gate
     if: always() && github.repository == 'NVIDIA/cudf-spark-jni'
-    needs: [select, jni-images, sonar-check]
+    needs: [select, jni-images, sonar-check, gpu-ci-scripts]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}

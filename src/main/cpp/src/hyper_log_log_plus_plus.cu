@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "definitions.hpp"
 #include "hash/hash.hpp"
 #include "hyper_log_log_plus_plus.hpp"
 #include "hyper_log_log_plus_plus_const.hpp"
@@ -37,13 +38,14 @@
 #include <cuda/atomic>
 #include <cuda/cmath>
 #include <cuda/hierarchy>
+#include <cuda/memory_resource>
 #include <cuda/std/__algorithm/min.h>  // TODO #include <cuda/std/algorithm> once available
 #include <cuda/std/bit>
 #include <cuda/stream>
 #include <thrust/for_each.h>
 #include <thrust/iterator/counting_iterator.h>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 
@@ -173,7 +175,7 @@ __device__ inline int get_register_value(int64_t const ten_registers, int reg_id
  * registers_thread_cache and get the final result.
  */
 template <int block_size, int num_hashs_per_thread>
-__launch_bounds__(block_size) CUDF_KERNEL void partial_group_sketches_from_hashs_kernel(
+__launch_bounds__(block_size) JNI_KERNEL void partial_group_sketches_from_hashs_kernel(
   cudf::column_device_view hashs,
   cudf::device_span<cudf::size_type const> group_labels,
   int64_t const precision,                          // num of bits for register addressing, e.g.: 9
@@ -295,7 +297,7 @@ __launch_bounds__(block_size) CUDF_KERNEL void partial_group_sketches_from_hashs
  * max value in the same group, and then update to registers_output_cache
  */
 template <int block_size>
-__launch_bounds__(block_size) CUDF_KERNEL
+__launch_bounds__(block_size) JNI_KERNEL
   void merge_sketches_vertically(int64_t num_sketches,
                                  int64_t num_registers_per_sketch,
                                  int* const registers_output_cache,
@@ -364,7 +366,7 @@ __launch_bounds__(block_size) CUDF_KERNEL
  * 100001-100001-100001-100001-100001-100001-100001-100001-100001-100001
  */
 template <int block_size>
-__launch_bounds__(block_size) CUDF_KERNEL
+__launch_bounds__(block_size) JNI_KERNEL
   void compact_kernel(int64_t const num_groups,
                       int64_t const num_registers_per_sketch,
                       cudf::device_span<int64_t*> sketches_output,
@@ -398,7 +400,7 @@ std::unique_ptr<cudf::column> group_hllpp(cudf::column_view const& input,
                                           cudf::device_span<cudf::size_type const> group_labels,
                                           int64_t const precision,
                                           cuda::stream_ref stream,
-                                          rmm::device_async_resource_ref mr)
+                                          cuda::mr::device_resource_ref mr)
 {
   int64_t num_registers_per_sketch   = 1 << precision;
   constexpr int64_t block_size       = 256;
@@ -447,7 +449,7 @@ std::unique_ptr<cudf::column> group_hllpp(cudf::column_view const& input,
 
   // 4. create output columns
   auto num_long_cols      = num_registers_per_sketch / REGISTERS_PER_LONG + 1;
-  auto const results_iter = spark_rapids_jni::util::make_counting_transform_iterator(0, [&](int i) {
+  auto const results_iter = cudf_spark_jni::util::make_counting_transform_iterator(0, [&](int i) {
     return cudf::make_numeric_column(
       cudf::data_type{cudf::type_id::INT64}, num_groups, cudf::mask_state::UNALLOCATED, stream, mr);
   });
@@ -502,7 +504,7 @@ std::unique_ptr<cudf::column> group_hllpp(cudf::column_view const& input,
  * registers_output_cache, registers_thread_cache
  */
 template <int block_size, int num_longs_per_threads>
-__launch_bounds__(block_size) CUDF_KERNEL
+__launch_bounds__(block_size) JNI_KERNEL
   void partial_group_long_sketches_kernel(cudf::device_span<int64_t const*> sketches_input,
                                           int64_t const num_sketches_input,
                                           int64_t const num_threads_per_col,
@@ -590,7 +592,7 @@ std::unique_ptr<cudf::column> group_merge_hllpp(
   cudf::device_span<cudf::size_type const> group_labels,
   int64_t const precision,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   int64_t num_registers_per_sketch        = 1 << precision;
   int64_t const num_sketches              = hll_input.size();
@@ -611,7 +613,7 @@ std::unique_ptr<cudf::column> group_merge_hllpp(
       rmm::device_uvector<int32_t>(num_threads_per_col_phase1, stream, default_mr);
 
     cudf::structs_column_view scv(hll_input);
-    auto const input_iter = spark_rapids_jni::util::make_counting_transform_iterator(
+    auto const input_iter = cudf_spark_jni::util::make_counting_transform_iterator(
       0, [&](int i) { return scv.get_sliced_child(i, stream).begin<int64_t>(); });
     auto input_cols = std::vector<int64_t const*>(input_iter, input_iter + num_long_cols);
     auto d_inputs   = cudf::detail::make_device_uvector(input_cols, stream, default_mr);
@@ -639,7 +641,7 @@ std::unique_ptr<cudf::column> group_merge_hllpp(
   }
 
   // create output columns
-  auto const results_iter = spark_rapids_jni::util::make_counting_transform_iterator(0, [&](int i) {
+  auto const results_iter = cudf_spark_jni::util::make_counting_transform_iterator(0, [&](int i) {
     return cudf::make_numeric_column(
       cudf::data_type{cudf::type_id::INT64}, num_groups, cudf::mask_state::UNALLOCATED, stream, mr);
   });
@@ -671,7 +673,7 @@ std::unique_ptr<cudf::column> group_merge_hllpp(
  * Use shared memory to speedup the fetch max atomic operation.
  */
 template <int block_size>
-__launch_bounds__(block_size) CUDF_KERNEL
+__launch_bounds__(block_size) JNI_KERNEL
   void reduce_hllpp_kernel(cudf::column_device_view hashs,
                            cudf::device_span<int64_t*> output,
                            int precision,
@@ -731,7 +733,7 @@ __launch_bounds__(block_size) CUDF_KERNEL
 std::unique_ptr<cudf::scalar> reduce_hllpp(cudf::column_view const& input,
                                            int64_t const precision,
                                            cuda::stream_ref stream,
-                                           rmm::device_async_resource_ref mr)
+                                           cuda::mr::device_resource_ref mr)
 {
   int64_t num_registers_per_sketch = 1L << precision;
   // 1. compute all the hashs
@@ -743,7 +745,7 @@ std::unique_ptr<cudf::scalar> reduce_hllpp(cudf::column_view const& input,
 
   // 2. generate long columns, the size of each long column is 1
   auto num_long_cols      = num_registers_per_sketch / REGISTERS_PER_LONG + 1;
-  auto const results_iter = spark_rapids_jni::util::make_counting_transform_iterator(0, [&](int i) {
+  auto const results_iter = cudf_spark_jni::util::make_counting_transform_iterator(0, [&](int i) {
     return cudf::make_numeric_column(cudf::data_type{cudf::type_id::INT64},
                                      1 /**num_groups*/,
                                      cudf::mask_state::UNALLOCATED,
@@ -780,7 +782,7 @@ std::unique_ptr<cudf::scalar> reduce_hllpp(cudf::column_view const& input,
 }
 
 template <int block_size>
-__launch_bounds__(block_size) CUDF_KERNEL
+__launch_bounds__(block_size) JNI_KERNEL
   void reduce_merge_hll_kernel_vertically(cudf::device_span<int64_t const*> sketch_longs,
                                           cudf::size_type num_sketches,
                                           int num_registers_per_sketch,
@@ -801,20 +803,20 @@ __launch_bounds__(block_size) CUDF_KERNEL
 std::unique_ptr<cudf::scalar> reduce_merge_hllpp(cudf::column_view const& input,
                                                  int64_t const precision,
                                                  cuda::stream_ref stream,
-                                                 rmm::device_async_resource_ref mr)
+                                                 cuda::mr::device_resource_ref mr)
 {
   // create device input
   int64_t num_registers_per_sketch = 1 << precision;
   auto num_long_cols               = num_registers_per_sketch / REGISTERS_PER_LONG + 1;
   cudf::structs_column_view scv(input);
-  auto const input_iter = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto const input_iter = cudf_spark_jni::util::make_counting_transform_iterator(
     0, [&](int i) { return scv.get_sliced_child(i, stream).begin<int64_t>(); });
   auto input_cols       = std::vector<int64_t const*>(input_iter, input_iter + num_long_cols);
   auto const default_mr = cudf::get_current_device_resource_ref();
   auto d_inputs         = cudf::detail::make_device_uvector(input_cols, stream, default_mr);
 
   // create one row output
-  auto const results_iter = spark_rapids_jni::util::make_counting_transform_iterator(0, [&](int i) {
+  auto const results_iter = cudf_spark_jni::util::make_counting_transform_iterator(0, [&](int i) {
     return cudf::make_numeric_column(cudf::data_type{cudf::type_id::INT64},
                                      1 /** num_rows */,
                                      cudf::mask_state::UNALLOCATED,
@@ -883,9 +885,9 @@ std::unique_ptr<cudf::column> group_hyper_log_log_plus_plus(
   cudf::device_span<cudf::size_type const> group_labels,
   int64_t const precision,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(precision >= 4, "HyperLogLogPlusPlus requires precision bigger than 4.");
+  JNI_EXPECTS(precision >= 4, "HyperLogLogPlusPlus requires precision bigger than 4.");
   auto adjust_precision = precision > MAX_PRECISION ? MAX_PRECISION : precision;
   return group_hllpp(input, num_groups, group_labels, adjust_precision, stream, mr);
 }
@@ -896,65 +898,64 @@ std::unique_ptr<cudf::column> group_merge_hyper_log_log_plus_plus(
   cudf::device_span<cudf::size_type const> group_labels,
   int64_t const precision,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(precision >= 4, "HyperLogLogPlusPlus requires precision bigger than 4.");
-  CUDF_EXPECTS(input.type().id() == cudf::type_id::STRUCT,
-               "HyperLogLogPlusPlus buffer type must be a STRUCT of long columns.");
+  JNI_EXPECTS(precision >= 4, "HyperLogLogPlusPlus requires precision bigger than 4.");
+  JNI_EXPECTS(input.type().id() == cudf::type_id::STRUCT,
+              "HyperLogLogPlusPlus buffer type must be a STRUCT of long columns.");
   for (auto i = 0; i < input.num_children(); i++) {
-    CUDF_EXPECTS(input.child(i).type().id() == cudf::type_id::INT64,
-                 "HyperLogLogPlusPlus buffer type must be a STRUCT of long columns.");
+    JNI_EXPECTS(input.child(i).type().id() == cudf::type_id::INT64,
+                "HyperLogLogPlusPlus buffer type must be a STRUCT of long columns.");
   }
   auto adjust_precision   = precision > MAX_PRECISION ? MAX_PRECISION : precision;
   auto expected_num_longs = (1 << adjust_precision) / REGISTERS_PER_LONG + 1;
-  CUDF_EXPECTS(input.num_children() == expected_num_longs,
-               "The num of long columns in input is incorrect.");
+  JNI_EXPECTS(input.num_children() == expected_num_longs,
+              "The num of long columns in input is incorrect.");
   return group_merge_hllpp(input, num_groups, group_labels, adjust_precision, stream, mr);
 }
 
 std::unique_ptr<cudf::scalar> reduce_hyper_log_log_plus_plus(cudf::column_view const& input,
                                                              int64_t const precision,
                                                              cuda::stream_ref stream,
-                                                             rmm::device_async_resource_ref mr)
+                                                             cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(precision >= 4, "HyperLogLogPlusPlus requires precision bigger than 4.");
+  JNI_EXPECTS(precision >= 4, "HyperLogLogPlusPlus requires precision bigger than 4.");
   auto adjust_precision = precision > MAX_PRECISION ? MAX_PRECISION : precision;
   return reduce_hllpp(input, adjust_precision, stream, mr);
 }
 
-std::unique_ptr<cudf::scalar> reduce_merge_hyper_log_log_plus_plus(
-  cudf::column_view const& input,
-  int64_t const precision,
-  cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+std::unique_ptr<cudf::scalar> reduce_merge_hyper_log_log_plus_plus(cudf::column_view const& input,
+                                                                   int64_t const precision,
+                                                                   cuda::stream_ref stream,
+                                                                   cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(precision >= 4, "HyperLogLogPlusPlus requires precision bigger than 4.");
-  CUDF_EXPECTS(input.type().id() == cudf::type_id::STRUCT,
-               "HyperLogLogPlusPlus buffer type must be a STRUCT of long columns.");
+  JNI_EXPECTS(precision >= 4, "HyperLogLogPlusPlus requires precision bigger than 4.");
+  JNI_EXPECTS(input.type().id() == cudf::type_id::STRUCT,
+              "HyperLogLogPlusPlus buffer type must be a STRUCT of long columns.");
   for (auto i = 0; i < input.num_children(); i++) {
-    CUDF_EXPECTS(input.child(i).type().id() == cudf::type_id::INT64,
-                 "HyperLogLogPlusPlus buffer type must be a STRUCT of long columns.");
+    JNI_EXPECTS(input.child(i).type().id() == cudf::type_id::INT64,
+                "HyperLogLogPlusPlus buffer type must be a STRUCT of long columns.");
   }
   auto adjust_precision   = precision > MAX_PRECISION ? MAX_PRECISION : precision;
   auto expected_num_longs = (1 << adjust_precision) / REGISTERS_PER_LONG + 1;
-  CUDF_EXPECTS(input.num_children() == expected_num_longs,
-               "The num of long columns in input is incorrect.");
+  JNI_EXPECTS(input.num_children() == expected_num_longs,
+              "The num of long columns in input is incorrect.");
   return reduce_merge_hllpp(input, adjust_precision, stream, mr);
 }
 
 std::unique_ptr<cudf::column> estimate_from_hll_sketches(cudf::column_view const& input,
                                                          int precision,
                                                          cuda::stream_ref stream,
-                                                         rmm::device_async_resource_ref mr)
+                                                         cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(precision >= 4, "HyperLogLogPlusPlus requires precision bigger than 4.");
-  CUDF_EXPECTS(input.type().id() == cudf::type_id::STRUCT,
-               "HyperLogLogPlusPlus buffer type must be a STRUCT of long columns.");
+  JNI_EXPECTS(precision >= 4, "HyperLogLogPlusPlus requires precision bigger than 4.");
+  JNI_EXPECTS(input.type().id() == cudf::type_id::STRUCT,
+              "HyperLogLogPlusPlus buffer type must be a STRUCT of long columns.");
   for (auto i = 0; i < input.num_children(); i++) {
-    CUDF_EXPECTS(input.child(i).type().id() == cudf::type_id::INT64,
-                 "HyperLogLogPlusPlus buffer type must be a STRUCT of long columns.");
+    JNI_EXPECTS(input.child(i).type().id() == cudf::type_id::INT64,
+                "HyperLogLogPlusPlus buffer type must be a STRUCT of long columns.");
   }
-  auto const input_iter = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto const input_iter = cudf_spark_jni::util::make_counting_transform_iterator(
     0, [&](int i) { return input.child(i).begin<int64_t>(); });
   auto const h_input_ptrs =
     std::vector<int64_t const*>(input_iter, input_iter + input.num_children());
@@ -970,4 +971,4 @@ std::unique_ptr<cudf::column> estimate_from_hll_sketches(cudf::column_view const
   return result;
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

@@ -15,6 +15,7 @@
  */
 
 #include "cudf_jni_apis.hpp"
+#include "definitions.hpp"
 #include "hyper_log_log_plus_plus.hpp"
 #include "hyper_log_log_plus_plus_host_udf.hpp"
 
@@ -34,14 +35,14 @@ Java_com_nvidia_spark_rapids_jni_HyperLogLogPlusPlusHostUDF_createHLLPPHostUDF(J
       // The value of agg_type must be sync with
       // `HyperLogLogPlusPlusHostUDF.java#AggregationType`.
       switch (agg_type) {
-        case 0: return spark_rapids_jni::create_hllpp_reduction_host_udf(precision);
-        case 1: return spark_rapids_jni::create_hllpp_reduction_merge_host_udf(precision);
-        case 2: return spark_rapids_jni::create_hllpp_groupby_host_udf(precision);
-        case 3: return spark_rapids_jni::create_hllpp_groupby_merge_host_udf(precision);
-        default: CUDF_FAIL("Invalid aggregation type.");
+        case 0: return cudf_spark_jni::create_hllpp_reduction_host_udf(precision);
+        case 1: return cudf_spark_jni::create_hllpp_reduction_merge_host_udf(precision);
+        case 2: return cudf_spark_jni::create_hllpp_groupby_host_udf(precision);
+        case 3: return cudf_spark_jni::create_hllpp_groupby_merge_host_udf(precision);
+        default: JNI_FAIL("Invalid aggregation type.");
       }
     }();
-    CUDF_EXPECTS(udf_ptr != nullptr, "Invalid HyperLogLogPlusPlus(HLLPP) UDF instance.");
+    JNI_EXPECTS(udf_ptr != nullptr, "Invalid HyperLogLogPlusPlus(HLLPP) UDF instance.");
 
     return std::bit_cast<jlong>(udf_ptr);
   }
@@ -58,7 +59,7 @@ Java_com_nvidia_spark_rapids_jni_HyperLogLogPlusPlusHostUDF_estimateDistinctValu
     cudf::jni::auto_set_device(env);
     auto const sketch_view = std::bit_cast<cudf::column_view const*>(sketches);
     return cudf::jni::ptr_as_jlong(
-      spark_rapids_jni::estimate_from_hll_sketches(*sketch_view, precision).release());
+      cudf_spark_jni::estimate_from_hll_sketches(*sketch_view, precision).release());
   }
   JNI_CATCH(env, 0);
 }

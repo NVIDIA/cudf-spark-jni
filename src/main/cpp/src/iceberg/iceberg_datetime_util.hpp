@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -21,11 +21,12 @@
 #include <cudf/utilities/default_stream.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/stream>
 
 #include <memory>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 /**
  * @brief Calculates the difference in years between the epoch year (1970) and the
@@ -39,8 +40,8 @@ namespace spark_rapids_jni {
  */
 std::unique_ptr<cudf::column> years_from_epoch(
   cudf::column_view const& input,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Calculates the difference in months between the epoch month (1970-01) and the
@@ -54,8 +55,8 @@ std::unique_ptr<cudf::column> years_from_epoch(
  */
 std::unique_ptr<cudf::column> months_from_epoch(
   cudf::column_view const& input,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Calculates the difference in days between the epoch day (1970-01-01) and the
@@ -69,8 +70,8 @@ std::unique_ptr<cudf::column> months_from_epoch(
  */
 std::unique_ptr<cudf::column> days_from_epoch(
   cudf::column_view const& input,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * Calculates the difference in hours between the epoch hour (1970-01-01T00:00:00)
@@ -84,7 +85,7 @@ std::unique_ptr<cudf::column> days_from_epoch(
  */
 std::unique_ptr<cudf::column> hours_from_epoch(
   cudf::column_view const& input,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

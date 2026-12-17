@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 #include "nvtx_ranges.hpp"
 #include "row_conversion.hpp"
 #include "utilities/integer_utils.hpp"
@@ -42,9 +44,12 @@
 
 #include <cooperative_groups.h>
 #include <cuda/barrier>
+#include <cuda/buffer>
 #include <cuda/cmath>
 #include <cuda/functional>
+#include <cuda/memory_resource>
 #include <cuda/std/bit>
+#include <cuda/std/execution>
 #include <cuda/std/functional>
 #include <cuda/std/iterator>
 #include <cuda/std/limits>
@@ -88,7 +93,7 @@ using detail::make_device_uvector;
 using detail::make_device_uvector_async;
 using rmm::device_uvector;
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 namespace detail {
 
 /*
@@ -192,9 +197,9 @@ struct tile_info {
  *
  */
 struct row_batch {
-  size_type num_bytes;                    // number of bytes in this batch
-  size_type row_count;                    // number of rows in the batch
-  device_uvector<size_type> row_offsets;  // offsets column of output cudf column
+  size_type num_bytes;                         // number of bytes in this batch
+  size_type row_count;                         // number of rows in the batch
+  cuda::device_buffer<size_type> row_offsets;  // offsets column of output cudf column
 };
 
 /**
@@ -246,8 +251,7 @@ build_string_row_offsets(table_view const& tbl,
                     stencil,
                     std::back_inserter(offsets_iterators),
                     cuda::std::identity{});
-    return make_device_uvector(
-      offsets_iterators, stream, rmm::mr::get_current_device_resource_ref());
+    return make_device_uvector(offsets_iterators, stream, cudf::get_current_device_resource_ref());
   }();
 
   auto const num_columns = static_cast<size_type>(d_offsets_iterators.size());
@@ -326,14 +330,14 @@ struct fixed_width_row_offset_functor {
  * @param output_nm array of pointers to the output null masks
  * @param input_data pointing to the incoming row data
  */
-CUDF_KERNEL void copy_from_rows_fixed_width_optimized(size_type const num_rows,
-                                                      size_type const num_columns,
-                                                      size_type const row_size,
-                                                      size_type const* input_offset_in_row,
-                                                      size_type const* num_bytes,
-                                                      int8_t** output_data,
-                                                      bitmask_type** output_nm,
-                                                      int8_t const* input_data)
+JNI_KERNEL void copy_from_rows_fixed_width_optimized(size_type const num_rows,
+                                                     size_type const num_columns,
+                                                     size_type const row_size,
+                                                     size_type const* input_offset_in_row,
+                                                     size_type const* num_bytes,
+                                                     int8_t** output_data,
+                                                     bitmask_type** output_nm,
+                                                     int8_t const* input_data)
 {
   // We are going to copy the data in two passes.
   // The first pass copies a chunk of data into shared memory.
@@ -445,15 +449,15 @@ CUDF_KERNEL void copy_from_rows_fixed_width_optimized(size_type const num_rows,
   }
 }
 
-CUDF_KERNEL void copy_to_rows_fixed_width_optimized(size_type const start_row,
-                                                    size_type const num_rows,
-                                                    size_type const num_columns,
-                                                    size_type const row_size,
-                                                    size_type const* output_offset_in_row,
-                                                    size_type const* num_bytes,
-                                                    int8_t const** input_data,
-                                                    bitmask_type const** input_nm,
-                                                    int8_t* output_data)
+JNI_KERNEL void copy_to_rows_fixed_width_optimized(size_type const start_row,
+                                                   size_type const num_rows,
+                                                   size_type const num_columns,
+                                                   size_type const row_size,
+                                                   size_type const* output_offset_in_row,
+                                                   size_type const* num_bytes,
+                                                   int8_t const** input_data,
+                                                   bitmask_type const** input_nm,
+                                                   int8_t* output_data)
 {
   // We are going to copy the data in two passes.
   // The first pass copies a chunk of data into shared memory.
@@ -595,16 +599,16 @@ CUDF_KERNEL void copy_to_rows_fixed_width_optimized(size_type const start_row,
  *
  */
 template <int block_size, typename RowOffsetFunctor>
-__launch_bounds__(block_size) CUDF_KERNEL void copy_to_rows(size_type const num_rows,
-                                                            size_type const num_columns,
-                                                            size_type const shmem_used_per_tile,
-                                                            device_span<tile_info const> tile_infos,
-                                                            int8_t const** input_data,
-                                                            size_type const* col_sizes,
-                                                            size_type const* col_offsets,
-                                                            RowOffsetFunctor row_offsets,
-                                                            size_type const* batch_row_boundaries,
-                                                            int8_t** output_data)
+__launch_bounds__(block_size) JNI_KERNEL void copy_to_rows(size_type const num_rows,
+                                                           size_type const num_columns,
+                                                           size_type const shmem_used_per_tile,
+                                                           device_span<tile_info const> tile_infos,
+                                                           int8_t const** input_data,
+                                                           size_type const* col_sizes,
+                                                           size_type const* col_offsets,
+                                                           RowOffsetFunctor row_offsets,
+                                                           size_type const* batch_row_boundaries,
+                                                           int8_t** output_data)
 {
   // We are going to copy the data in two passes.
   // The first pass copies a chunk of data into shared memory.
@@ -730,7 +734,7 @@ __launch_bounds__(block_size) CUDF_KERNEL void copy_to_rows(size_type const num_
  *
  */
 template <int block_size, typename RowOffsetFunctor>
-__launch_bounds__(block_size) CUDF_KERNEL
+__launch_bounds__(block_size) JNI_KERNEL
   void copy_validity_to_rows(size_type const num_rows,
                              size_type const num_columns,
                              size_type const shmem_used_per_tile,
@@ -842,7 +846,7 @@ __launch_bounds__(block_size) CUDF_KERNEL
  *
  */
 template <int block_size, typename RowOffsetFunctor>
-__launch_bounds__(block_size) CUDF_KERNEL
+__launch_bounds__(block_size) JNI_KERNEL
   void copy_strings_to_rows(size_type const num_rows,
                             size_type const num_variable_columns,
                             int8_t const** variable_input_data,
@@ -915,7 +919,7 @@ __launch_bounds__(block_size) CUDF_KERNEL
  *
  */
 template <int block_size, typename RowOffsetFunctor>
-__launch_bounds__(block_size) CUDF_KERNEL
+__launch_bounds__(block_size) JNI_KERNEL
   void copy_from_rows(size_type const num_rows,
                       size_type const num_columns,
                       size_type const shmem_used_per_tile,
@@ -1025,7 +1029,7 @@ __launch_bounds__(block_size) CUDF_KERNEL
  *
  */
 template <int block_size, typename RowOffsetFunctor>
-__launch_bounds__(block_size) CUDF_KERNEL
+__launch_bounds__(block_size) JNI_KERNEL
   void copy_validity_from_rows(size_type const num_rows,
                                size_type const num_columns,
                                size_type const shmem_used_per_tile,
@@ -1146,7 +1150,7 @@ __launch_bounds__(block_size) CUDF_KERNEL
  * @param num_string_columns number of string columns in the table
  */
 template <int block_size, typename RowOffsetFunctor>
-__launch_bounds__(block_size) CUDF_KERNEL
+__launch_bounds__(block_size) JNI_KERNEL
   void copy_strings_from_rows(RowOffsetFunctor row_offsets,
                               int32_t** string_row_offsets,
                               int32_t** string_lengths,
@@ -1233,7 +1237,7 @@ static int calc_fixed_width_kernel_dims(size_type const num_columns,
   // dimension is associated with one or more warps, that should correspond to the validity
   // words directly.
   int const block_size = (max_block_size / 32) * 32;
-  CUDF_EXPECTS(block_size != 0, "Row size is too large to fit in shared memory");
+  JNI_EXPECTS(block_size != 0, "Row size is too large to fit in shared memory");
 
   // The maximum number of blocks supported in the x dimension is 2 ^ 31 - 1
   // but in practice having too many can cause some overhead that I don't totally
@@ -1269,12 +1273,12 @@ static std::unique_ptr<column> fixed_width_convert_to_rows(
   scalar const& zero,
   scalar const& scalar_size_per_row,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   int64_t const total_allocation = static_cast<int64_t>(size_per_row) * num_rows;
   // We made a mistake in the split somehow
-  CUDF_EXPECTS(total_allocation < std::numeric_limits<size_type>::max(),
-               "Table is too large to fit!");
+  JNI_EXPECTS(total_allocation < std::numeric_limits<size_type>::max(),
+              "Table is too large to fit!");
 
   // Allocate and set the offsets row for the byte array
   std::unique_ptr<column> offsets =
@@ -1436,7 +1440,7 @@ std::vector<detail::tile_info> build_validity_tile_infos(size_type const& num_co
 
   // we fit as much as we can given the column stride note that an element in the table takes just 1
   // bit, but a row with a single element still takes 8 bytes!
-  auto const bytes_per_row = spark_rapids_jni::util::round_up_safe(
+  auto const bytes_per_row = cudf_spark_jni::util::round_up_safe(
     cuda::ceil_div(column_stride, CHAR_BIT), JCUDF_ROW_ALIGNMENT);
   auto const row_stride =
     std::min(num_rows, cuda::round_down(shmem_limit_per_tile / bytes_per_row, 64));
@@ -1506,7 +1510,7 @@ batch_data build_batches(size_type num_rows,
                          RowSize row_sizes,
                          bool all_fixed_width,
                          cuda::stream_ref stream,
-                         rmm::device_async_resource_ref mr)
+                         cuda::mr::device_resource_ref mr)
 {
   auto const total_size =
     thrust::reduce(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
@@ -1563,24 +1567,24 @@ batch_data build_batches(size_type num_rows,
 
     // If fewer than 32 rows fit before exceeding MAX_BATCH_SIZE, cuda::round_down(batch_size, 32)
     // would yield zero, and last_row_end would never advance. Surface this as an exception instead.
-    CUDF_EXPECTS(ub == search_end || batch_size >= 32,
-                 "Row too large: fewer than 32 rows fit in the 2 GiB row batch limit. "
-                 "Reduce per-row data volume.");
+    JNI_EXPECTS(ub == search_end || batch_size >= 32,
+                "Row too large: fewer than 32 rows fit in the 2 GiB row batch limit. "
+                "Reduce per-row data volume.");
 
     size_type const row_end = ub == search_end ? batch_size + last_row_end
                                                : last_row_end + cuda::round_down(batch_size, 32);
     // Defensive invariant: the while-loop only terminates if last_row_end strictly advances.
-    CUDF_EXPECTS(row_end > last_row_end,
-                 "build_batches did not make positive progress (row_end did not advance).");
+    JNI_EXPECTS(row_end > last_row_end,
+                "build_batches did not make positive progress (row_end did not advance).");
 
     // build offset list for each row in this batch
     auto const num_rows_in_batch = row_end - last_row_end;
 
     // build offset list for each row in this batch
     auto const num_entries = row_end - last_row_end + 1;
-    device_uvector<size_type> output_batch_row_offsets(num_entries, stream, mr);
+    cuda::device_buffer<size_type> output_batch_row_offsets(stream, mr, num_entries, cuda::no_init);
 
-    auto row_size_iter_bounded = spark_rapids_jni::util::make_counting_transform_iterator(
+    auto row_size_iter_bounded = cudf_spark_jni::util::make_counting_transform_iterator(
       0, row_size_functor(row_end, row_sizes, last_row_end));
 
     thrust::exclusive_scan(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
@@ -1588,17 +1592,22 @@ batch_data build_batches(size_type num_rows,
                            row_size_iter_bounded + num_entries,
                            output_batch_row_offsets.begin());
 
-    auto const batch_bytes = output_batch_row_offsets.element(num_rows_in_batch, stream);
+    size_type batch_bytes;
+    JNI_CUDA_TRY(cudaMemcpyAsync(&batch_bytes,
+                                 output_batch_row_offsets.data() + num_rows_in_batch,
+                                 sizeof(size_type),
+                                 cudaMemcpyDefault,
+                                 stream.get()));
+    cudf::detail::sync_stream(stream);
 
     // The output_batch_row_offsets vector is used as the offset column of the returned data. This
     // needs to be individually allocated, but the kernel needs a contiguous array of offsets or
     // more global lookups are necessary.
     if (!all_fixed_width) {
-      CUDF_CUDA_TRY(cudaMemcpyAsync(batch_row_offsets.data() + last_row_end,
-                                    output_batch_row_offsets.data(),
-                                    num_rows_in_batch * sizeof(size_type),
-                                    cudaMemcpyDefault,
-                                    stream.get()));
+      JNI_CUDA_TRY(memcpy_async(batch_row_offsets.data() + last_row_end,
+                                output_batch_row_offsets.data(),
+                                num_rows_in_batch * sizeof(size_type),
+                                stream));
     }
 
     batch_row_boundaries.push_back(row_end);
@@ -1609,7 +1618,7 @@ batch_data build_batches(size_type num_rows,
 
   return {std::move(batch_row_offsets),
           make_device_uvector_async(
-            batch_row_boundaries, stream, rmm::mr::get_current_device_resource_ref()),
+            batch_row_boundaries, stream, cudf::get_current_device_resource_ref()),
           std::move(batch_row_boundaries),
           std::move(row_batches)};
 }
@@ -1689,7 +1698,7 @@ size_type build_tiles(
                    num_tiles.end());
 
   device_uvector<size_type> tile_starts(num_batches + 1, stream);
-  auto tile_iter = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto tile_iter = cudf_spark_jni::util::make_counting_transform_iterator(
     0,
     cuda::proclaim_return_type<size_type>(
       [num_tiles = num_tiles.data(), num_batches] __device__(auto i) {
@@ -1769,7 +1778,7 @@ void determine_tiles(std::vector<size_type> const& column_sizes,
   // or columns.
   auto const square_bias         = 32;  // bias towards columns for performance reasons
   auto const optimal_square_len  = static_cast<size_type>(sqrt(shmem_limit_per_tile));
-  auto const desired_tile_height = spark_rapids_jni::util::round_up_safe<int>(
+  auto const desired_tile_height = cudf_spark_jni::util::round_up_safe<int>(
     std::min(optimal_square_len / square_bias, total_number_of_rows), cudf::detail::warp_size);
   auto const tile_height = std::clamp(desired_tile_height, 1, first_row_batch_size);
 
@@ -1827,12 +1836,12 @@ std::vector<std::unique_ptr<column>> convert_to_rows(
   column_info_s const& column_info,
   std::optional<rmm::device_uvector<cudf::detail::input_offsetalator>> variable_width_offsets,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   int device_id;
-  CUDF_CUDA_TRY(cudaGetDevice(&device_id));
+  JNI_CUDA_TRY(cudaGetDevice(&device_id));
   int total_shmem_in_bytes;
-  CUDF_CUDA_TRY(
+  JNI_CUDA_TRY(
     cudaDeviceGetAttribute(&total_shmem_in_bytes, cudaDevAttrMaxSharedMemoryPerBlock, device_id));
 
 #ifndef __CUDA_ARCH__  // __host__ code.
@@ -1854,9 +1863,9 @@ std::vector<std::unique_ptr<column>> convert_to_rows(
   };
 
   auto dev_col_sizes = make_device_uvector_async(
-    column_info.column_sizes, stream, rmm::mr::get_current_device_resource_ref());
+    column_info.column_sizes, stream, cudf::get_current_device_resource_ref());
   auto dev_col_starts = make_device_uvector_async(
-    column_info.column_starts, stream, rmm::mr::get_current_device_resource_ref());
+    column_info.column_starts, stream, cudf::get_current_device_resource_ref());
 
   // Get the pointers to the input columnar data ready
   auto const data_begin = cuda::make_transform_iterator(tbl.begin(), [](auto const& c) {
@@ -1870,22 +1879,31 @@ std::vector<std::unique_ptr<column>> convert_to_rows(
   std::vector<bitmask_type const*> input_nm(nm_begin, nm_begin + tbl.num_columns());
 
   auto dev_input_data =
-    make_device_uvector_async(input_data, stream, rmm::mr::get_current_device_resource_ref());
+    make_device_uvector_async(input_data, stream, cudf::get_current_device_resource_ref());
   auto dev_input_nm =
-    make_device_uvector_async(input_nm, stream, rmm::mr::get_current_device_resource_ref());
+    make_device_uvector_async(input_nm, stream, cudf::get_current_device_resource_ref());
 
   // the first batch always exists unless we were sent an empty table
   auto const first_batch_size = batch_info.row_batches[0].row_count;
 
-  std::vector<rmm::device_buffer> output_buffers;
+  std::vector<cuda::device_buffer<int8_t>> output_buffers;
   std::vector<int8_t*> output_data;
   output_data.reserve(batch_info.row_batches.size());
   output_buffers.reserve(batch_info.row_batches.size());
-  std::transform(
-    batch_info.row_batches.begin(),
-    batch_info.row_batches.end(),
-    std::back_inserter(output_buffers),
-    [&](auto const& batch) { return rmm::device_buffer(batch.num_bytes, stream, mr); });
+  // Row and field offsets assume an aligned buffer base: string offset/length pairs use
+  // uint32_t stores in copy_strings_to_rows, and fixed-width row readers use int64_t loads.
+  // Match the 8-byte row layout alignment; an int8_t buffer only guarantees byte alignment.
+  std::transform(batch_info.row_batches.begin(),
+                 batch_info.row_batches.end(),
+                 std::back_inserter(output_buffers),
+                 [&](auto const& batch) {
+                   return cuda::device_buffer<int8_t>(
+                     stream,
+                     mr,
+                     batch.num_bytes,
+                     cuda::no_init,
+                     cuda::std::execution::prop{cuda::allocation_alignment, JCUDF_ROW_ALIGNMENT});
+                 });
   std::transform(
     output_buffers.begin(), output_buffers.end(), std::back_inserter(output_data), [](auto& buf) {
       return static_cast<int8_t*>(buf.data());
@@ -1935,8 +1953,8 @@ std::vector<std::unique_ptr<column>> convert_to_rows(
   auto validity_tile_infos = detail::build_validity_tile_infos(
     tbl.num_columns(), num_rows, shmem_limit_per_tile, batch_info.row_batches);
 
-  auto dev_validity_tile_infos = make_device_uvector_async(
-    validity_tile_infos, stream, rmm::mr::get_current_device_resource_ref());
+  auto dev_validity_tile_infos =
+    make_device_uvector_async(validity_tile_infos, stream, cudf::get_current_device_resource_ref());
 
   auto const validity_offset = column_info.column_starts.back();
 
@@ -1972,8 +1990,8 @@ std::vector<std::unique_ptr<column>> convert_to_rows(
     auto const variable_width_table =
       select_columns(tbl, [](auto col) { return is_compound(col.type()); });
 
-    CUDF_EXPECTS(!variable_width_table.is_empty(), "No variable-width columns when expected!");
-    CUDF_EXPECTS(variable_width_offsets.has_value(), "No variable width offset data!");
+    JNI_EXPECTS(!variable_width_table.is_empty(), "No variable-width columns when expected!");
+    JNI_EXPECTS(variable_width_offsets.has_value(), "No variable width offset data!");
 
     auto const variable_data_begin = cuda::make_transform_iterator(
       variable_width_table.begin(),
@@ -1982,9 +2000,9 @@ std::vector<std::unique_ptr<column>> convert_to_rows(
       variable_data_begin, variable_data_begin + variable_width_table.num_columns());
 
     auto dev_variable_input_data = make_device_uvector_async(
-      variable_width_input_data, stream, rmm::mr::get_current_device_resource_ref());
+      variable_width_input_data, stream, cudf::get_current_device_resource_ref());
     auto dev_variable_col_output_offsets = make_device_uvector_async(
-      column_info.variable_width_column_starts, stream, rmm::mr::get_current_device_resource_ref());
+      column_info.variable_width_column_starts, stream, cudf::get_current_device_resource_ref());
 
     for (uint i = 0; i < batch_info.row_batches.size(); i++) {
       auto const batch_row_offset = batch_info.batch_row_boundaries[i];
@@ -2029,7 +2047,7 @@ std::vector<std::unique_ptr<column>> convert_to_rows(
       auto offsets =
         std::make_unique<column>(data_type{type_id::INT32},
                                  (size_type)offset_count,
-                                 batch_info.row_batches[batch].row_offsets.release(),
+                                 std::move(batch_info.row_batches[batch].row_offsets),
                                  cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED),
                                  0);
       auto data = std::make_unique<column>(data_type{type_id::INT8},
@@ -2081,14 +2099,14 @@ inline bool check_supported_columns(table_view const& tbl, bool fixed_width_only
         "are accepted.";
   bool all_fixed_width = true;
   for (auto const& c : tbl) {
-    CUDF_EXPECTS(is_supported_row_conversion_type(c.type(), fixed_width_only), type_msg);
+    JNI_EXPECTS(is_supported_row_conversion_type(c.type(), fixed_width_only), type_msg);
     all_fixed_width = all_fixed_width && is_fixed_width(c.type());
     // The row_conversion kernels assume column_view::offset() == 0 throughout. A non-zero
     // offset would make data<int8_t>() return a byte-misaligned pointer (head + offset
     // bytes instead of head + offset * sizeof(T)) and would also misalign the null_mask.
-    CUDF_EXPECTS(c.offset() == 0,
-                 "Sliced columns (column_view::offset() != 0) are not supported by row "
-                 "conversion. The caller must materialize a contiguous copy first.");
+    JNI_EXPECTS(c.offset() == 0,
+                "Sliced columns (column_view::offset() != 0) are not supported by row "
+                "conversion. The caller must materialize a contiguous copy first.");
   }
   return all_fixed_width;
 }
@@ -2101,7 +2119,7 @@ inline void check_supported_schema(std::vector<data_type> const& schema, bool fi
         "accepts fixed-width columns."
       : "Unsupported schema type for row conversion. Only fixed-width and STRING are accepted.";
   for (auto const& t : schema) {
-    CUDF_EXPECTS(is_supported_row_conversion_type(t, fixed_width_only), type_msg);
+    JNI_EXPECTS(is_supported_row_conversion_type(t, fixed_width_only), type_msg);
   }
 }
 
@@ -2117,7 +2135,7 @@ inline void check_supported_schema(std::vector<data_type> const& schema, bool fi
  */
 std::vector<std::unique_ptr<column>> convert_to_rows(table_view const& tbl,
                                                      cuda::stream_ref stream,
-                                                     rmm::device_async_resource_ref mr)
+                                                     cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   auto const fixed_width_only = check_supported_columns(tbl, /*fixed_width_only=*/false);
@@ -2161,7 +2179,7 @@ std::vector<std::unique_ptr<column>> convert_to_rows(table_view const& tbl,
     auto offset_data = detail::build_string_row_offsets(tbl, size_per_row, stream);
     auto& row_sizes  = std::get<0>(offset_data);
 
-    auto row_size_iter = spark_rapids_jni::util::make_counting_transform_iterator(
+    auto row_size_iter = cudf_spark_jni::util::make_counting_transform_iterator(
       0, detail::row_size_functor(num_rows, row_sizes.data(), 0));
 
     auto batch_info = detail::build_batches(num_rows, row_size_iter, fixed_width_only, stream, mr);
@@ -2179,7 +2197,7 @@ std::vector<std::unique_ptr<column>> convert_to_rows(table_view const& tbl,
 }
 
 std::vector<std::unique_ptr<column>> convert_to_rows_fixed_width_optimized(
-  table_view const& tbl, cuda::stream_ref stream, rmm::device_async_resource_ref mr)
+  table_view const& tbl, cuda::stream_ref stream, cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   // check_supported_columns rejects non-fixed-width columns up front, so the body below does not
@@ -2278,20 +2296,20 @@ void fixup_null_counts(std::vector<std::unique_ptr<column>>& output_columns,
 std::unique_ptr<table> convert_from_rows(lists_column_view const& input,
                                          std::vector<data_type> const& schema,
                                          cuda::stream_ref stream,
-                                         rmm::device_async_resource_ref mr)
+                                         cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   // verify that the types are what we expect
   column_view child    = input.child();
   auto const list_type = child.type().id();
-  CUDF_EXPECTS(list_type == type_id::INT8 || list_type == type_id::UINT8,
-               "Only a list of bytes is supported as input");
+  JNI_EXPECTS(list_type == type_id::INT8 || list_type == type_id::UINT8,
+              "Only a list of bytes is supported as input");
   check_supported_schema(schema, /*fixed_width_only=*/false);
   // The kernels assume both the parent list and its byte child carry no slice offset; otherwise
   // child.data<int8_t>() and the null_mask would point into the middle of the underlying buffers.
-  CUDF_EXPECTS(input.parent().offset() == 0 && child.offset() == 0,
-               "Sliced row list (parent or child offset != 0) is not supported by row "
-               "conversion.");
+  JNI_EXPECTS(input.parent().offset() == 0 && child.offset() == 0,
+              "Sliced row list (parent or child offset != 0) is not supported by row "
+              "conversion.");
 
   // convert any strings in the schema to two int32 columns
   // This allows us to leverage the fixed-width copy code to fill in our offset and string length
@@ -2311,9 +2329,9 @@ std::unique_ptr<table> convert_from_rows(lists_column_view const& input,
   auto const num_rows    = input.parent().size();
 
   int device_id;
-  CUDF_CUDA_TRY(cudaGetDevice(&device_id));
+  JNI_CUDA_TRY(cudaGetDevice(&device_id));
   int total_shmem_in_bytes;
-  CUDF_CUDA_TRY(
+  JNI_CUDA_TRY(
     cudaDeviceGetAttribute(&total_shmem_in_bytes, cudaDevAttrMaxSharedMemoryPerBlock, device_id));
 
 #ifndef __CUDA_ARCH__  // __host__ code.
@@ -2340,12 +2358,12 @@ std::unique_ptr<table> convert_from_rows(lists_column_view const& input,
                     detail::compute_column_information(schema.begin(), schema.end()).size_per_row,
                     JCUDF_ROW_ALIGNMENT)
                 : size_per_row;
-  CUDF_EXPECTS(static_cast<int64_t>(min_row_bytes) * num_rows <= child.size(),
-               "The layout of the data appears to be off");
+  JNI_EXPECTS(static_cast<int64_t>(min_row_bytes) * num_rows <= child.size(),
+              "The layout of the data appears to be off");
   auto dev_col_starts = make_device_uvector_async(
-    column_info.column_starts, stream, rmm::mr::get_current_device_resource_ref());
+    column_info.column_starts, stream, cudf::get_current_device_resource_ref());
   auto dev_col_sizes = make_device_uvector_async(
-    column_info.column_sizes, stream, rmm::mr::get_current_device_resource_ref());
+    column_info.column_sizes, stream, cudf::get_current_device_resource_ref());
 
   // Allocate the columns we are going to write into
   std::vector<std::unique_ptr<column>> output_columns;
@@ -2360,7 +2378,7 @@ std::unique_ptr<table> convert_from_rows(lists_column_view const& input,
                                                size_type num_rows,
                                                bool include_nm,
                                                cuda::stream_ref stream,
-                                               rmm::device_async_resource_ref mr) {
+                                               cuda::mr::device_resource_ref mr) {
       auto column =
         make_fixed_width_column(type,
                                 num_rows,
@@ -2375,11 +2393,11 @@ std::unique_ptr<table> convert_from_rows(lists_column_view const& input,
     if (i.id() == type_id::STRING) {
       auto const int32type = data_type(type_id::INT32);
       auto offset_col =
-        make_col(int32type, num_rows, true, stream, rmm::mr::get_current_device_resource_ref());
+        make_col(int32type, num_rows, true, stream, cudf::get_current_device_resource_ref());
       string_row_offsets.push_back(offset_col->mutable_view().data<int32_t>());
       string_row_offset_columns.emplace_back(std::move(offset_col));
       auto length_col =
-        make_col(int32type, num_rows, false, stream, rmm::mr::get_current_device_resource_ref());
+        make_col(int32type, num_rows, false, stream, cudf::get_current_device_resource_ref());
       string_lengths.push_back(length_col->mutable_view().data<int32_t>());
       string_length_columns.emplace_back(std::move(length_col));
       // placeholder
@@ -2389,20 +2407,20 @@ std::unique_ptr<table> convert_from_rows(lists_column_view const& input,
     }
   }
 
-  auto dev_string_row_offsets = make_device_uvector_async(
-    string_row_offsets, stream, rmm::mr::get_current_device_resource_ref());
+  auto dev_string_row_offsets =
+    make_device_uvector_async(string_row_offsets, stream, cudf::get_current_device_resource_ref());
   auto dev_string_lengths =
-    make_device_uvector_async(string_lengths, stream, rmm::mr::get_current_device_resource_ref());
+    make_device_uvector_async(string_lengths, stream, cudf::get_current_device_resource_ref());
 
   // build the row_batches from the passed in list column
   std::vector<detail::row_batch> row_batches;
   row_batches.push_back(
-    {detail::row_batch{child.size(), num_rows, device_uvector<size_type>(0, stream)}});
+    {detail::row_batch{child.size(), num_rows, cuda::device_buffer<size_type>{stream, mr}}});
 
   auto dev_output_data =
-    make_device_uvector_async(output_data, stream, rmm::mr::get_current_device_resource_ref());
+    make_device_uvector_async(output_data, stream, cudf::get_current_device_resource_ref());
   auto dev_output_nm =
-    make_device_uvector_async(output_nm, stream, rmm::mr::get_current_device_resource_ref());
+    make_device_uvector_async(output_nm, stream, cudf::get_current_device_resource_ref());
 
   // only ever get a single batch when going from rows, so boundaries are 0, num_rows
   constexpr auto num_batches = 2;
@@ -2455,8 +2473,8 @@ std::unique_ptr<table> convert_from_rows(lists_column_view const& input,
   auto validity_tile_infos =
     detail::build_validity_tile_infos(schema.size(), num_rows, shmem_limit_per_tile, row_batches);
 
-  auto dev_validity_tile_infos = make_device_uvector_async(
-    validity_tile_infos, stream, rmm::mr::get_current_device_resource_ref());
+  auto dev_validity_tile_infos =
+    make_device_uvector_async(validity_tile_infos, stream, cudf::get_current_device_resource_ref());
 
   dim3 const validity_blocks(validity_tile_infos.size());
 
@@ -2515,17 +2533,17 @@ std::unique_ptr<table> convert_from_rows(lists_column_view const& input,
         dev_validity_tile_infos,
         child.data<int8_t>());
 
-    std::vector<device_uvector<size_type>> string_col_offsets;
-    std::vector<rmm::device_uvector<char>> string_data_cols;
+    std::vector<cuda::device_buffer<size_type>> string_col_offsets;
+    std::vector<cuda::device_buffer<char>> string_data_cols;
     std::vector<size_type*> string_col_offset_ptrs;
     std::vector<char*> string_data_col_ptrs;
     for (auto& col_string_lengths : string_lengths) {
-      device_uvector<size_type> output_string_offsets(num_rows + 1, stream, mr);
+      cuda::device_buffer<size_type> output_string_offsets(stream, mr, num_rows + 1, cuda::no_init);
       auto tmp = cuda::proclaim_return_type<int32_t>(
         [num_rows, col_string_lengths] __device__(auto const& i) {
           return i < num_rows ? col_string_lengths[i] : 0;
         });
-      auto bounded_iter = spark_rapids_jni::util::make_counting_transform_iterator(0, tmp);
+      auto bounded_iter = cudf_spark_jni::util::make_counting_transform_iterator(0, tmp);
       thrust::exclusive_scan(
         rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
         bounded_iter,
@@ -2533,8 +2551,14 @@ std::unique_ptr<table> convert_from_rows(lists_column_view const& input,
         output_string_offsets.begin());
 
       // allocate destination string column
-      rmm::device_uvector<char> string_data(
-        output_string_offsets.element(num_rows, stream), stream, mr);
+      size_type chars_size;
+      JNI_CUDA_TRY(cudaMemcpyAsync(&chars_size,
+                                   output_string_offsets.data() + num_rows,
+                                   sizeof(size_type),
+                                   cudaMemcpyDefault,
+                                   stream.get()));
+      cudf::detail::sync_stream(stream);
+      cuda::device_buffer<char> string_data(stream, mr, chars_size, cuda::no_init);
 
       string_col_offset_ptrs.push_back(output_string_offsets.data());
       string_data_col_ptrs.push_back(string_data.data());
@@ -2542,9 +2566,9 @@ std::unique_ptr<table> convert_from_rows(lists_column_view const& input,
       string_data_cols.push_back(std::move(string_data));
     }
     auto dev_string_col_offsets = make_device_uvector_async(
-      string_col_offset_ptrs, stream, rmm::mr::get_current_device_resource_ref());
+      string_col_offset_ptrs, stream, cudf::get_current_device_resource_ref());
     auto dev_string_data_cols = make_device_uvector_async(
-      string_data_col_ptrs, stream, rmm::mr::get_current_device_resource_ref());
+      string_data_col_ptrs, stream, cudf::get_current_device_resource_ref());
 
     dim3 const string_blocks(
       std::min(std::max(MIN_STRING_BLOCKS, num_rows / NUM_STRING_ROWS_PER_BLOCK_FROM_ROWS),
@@ -2572,7 +2596,7 @@ std::unique_ptr<table> convert_from_rows(lists_column_view const& input,
           std::make_unique<cudf::column>(std::move(string_col_offsets[string_idx]),
                                          cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED),
                                          0),
-          string_data_cols[string_idx].release(),
+          std::move(string_data_cols[string_idx]),
           0,
           std::move(*string_data.null_mask.release()));
         // Null count set to 0, temporarily. Will be fixed up before return.
@@ -2601,18 +2625,18 @@ std::unique_ptr<table> convert_from_rows(lists_column_view const& input,
 std::unique_ptr<table> convert_from_rows_fixed_width_optimized(lists_column_view const& input,
                                                                std::vector<data_type> const& schema,
                                                                cuda::stream_ref stream,
-                                                               rmm::device_async_resource_ref mr)
+                                                               cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   // verify that the types are what we expect
   column_view child    = input.child();
   auto const list_type = child.type().id();
-  CUDF_EXPECTS(list_type == type_id::INT8 || list_type == type_id::UINT8,
-               "Only a list of bytes is supported as input");
+  JNI_EXPECTS(list_type == type_id::INT8 || list_type == type_id::UINT8,
+              "Only a list of bytes is supported as input");
   check_supported_schema(schema, /*fixed_width_only=*/true);
-  CUDF_EXPECTS(input.parent().offset() == 0 && child.offset() == 0,
-               "Sliced row list (parent or child offset != 0) is not supported by row "
-               "conversion.");
+  JNI_EXPECTS(input.parent().offset() == 0 && child.offset() == 0,
+              "Sliced row list (parent or child offset != 0) is not supported by row "
+              "conversion.");
 
   auto const num_columns = schema.size();
 
@@ -2627,12 +2651,12 @@ std::unique_ptr<table> convert_from_rows_fixed_width_optimized(lists_column_view
   // Ideally we would check that the offsets are all the same, etc. but for now this is probably
   // fine. The product is computed in 64 bits: size_per_row * num_rows overflows int for large
   // inputs.
-  CUDF_EXPECTS(static_cast<int64_t>(size_per_row) * num_rows == child.size(),
-               "The layout of the data appears to be off");
+  JNI_EXPECTS(static_cast<int64_t>(size_per_row) * num_rows == child.size(),
+              "The layout of the data appears to be off");
   auto dev_column_start =
-    make_device_uvector_async(column_start, stream, rmm::mr::get_current_device_resource_ref());
+    make_device_uvector_async(column_start, stream, cudf::get_current_device_resource_ref());
   auto dev_column_size =
-    make_device_uvector_async(column_size, stream, rmm::mr::get_current_device_resource_ref());
+    make_device_uvector_async(column_size, stream, cudf::get_current_device_resource_ref());
 
   // Allocate the columns we are going to write into
   std::vector<std::unique_ptr<column>> output_columns;
@@ -2678,4 +2702,4 @@ std::unique_ptr<table> convert_from_rows_fixed_width_optimized(lists_column_view
   return std::make_unique<table>(std::move(output_columns));
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

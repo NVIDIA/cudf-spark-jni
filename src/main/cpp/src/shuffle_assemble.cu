@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 #include "nvtx_ranges.hpp"
 #include "shuffle_split.hpp"
 #include "shuffle_split_detail.hpp"
@@ -32,6 +34,7 @@
 #include <cudf/types.hpp>
 #include <cudf/utilities/bit.hpp>
 #include <cudf/utilities/default_stream.hpp>
+#include <cudf/utilities/memory_resource.hpp>
 #include <cudf/utilities/span.hpp>
 
 #include <rmm/exec_policy.hpp>
@@ -39,6 +42,7 @@
 #include <cub/device/device_memcpy.cuh>
 #include <cuda/cmath>
 #include <cuda/functional>
+#include <cuda/memory_resource>
 #include <cuda/std/bit>
 #include <cuda/std/type_traits>
 #include <cuda/std/utility>
@@ -56,10 +60,10 @@
 #include <cstddef>
 #include <numeric>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 using namespace cudf;
-using namespace spark_rapids_jni::detail;
+using namespace cudf_spark_jni::detail;
 
 /*
  * Code block for computing assemble_column_info structures for columns and column instances.
@@ -175,9 +179,7 @@ int compute_offset_column_info_traverse(cudf::host_span<shuffle_split_col_data c
  * children.
  */
 rmm::device_uvector<offset_column_info> compute_offset_column_info(
-  shuffle_split_metadata const& metadata,
-  cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  shuffle_split_metadata const& metadata, cuda::stream_ref stream, cuda::mr::device_resource_ref mr)
 {
   std::vector<offset_column_info> offset_info;
   offset_info.reserve(metadata.col_info.size());
@@ -296,7 +298,7 @@ assemble_build_column_info(shuffle_split_metadata const& h_global_metadata,
                            cudf::device_span<uint8_t const> partitions,
                            cudf::device_span<size_t const> partition_offsets,
                            cuda::stream_ref stream,
-                           rmm::device_async_resource_ref mr)
+                           cuda::mr::device_resource_ref mr)
 {
   auto temp_mr = cudf::get_current_device_resource_ref();
   rmm::device_uvector<shuffle_split_col_data> global_metadata =
@@ -325,11 +327,11 @@ assemble_build_column_info(shuffle_split_metadata const& h_global_metadata,
     [] __device__(bitmask_type const* const has_validity_buf, int col_index) -> bool {
       return has_validity_buf[col_index / 32] & (1 << (col_index % 32)) ? 1 : 0;
     });
-  auto column_keys = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto column_keys = cudf_spark_jni::util::make_counting_transform_iterator(
     0, cuda::proclaim_return_type<size_type>([num_partitions] __device__(size_type i) {
       return i / num_partitions;
     }));
-  auto has_validity_values = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto has_validity_values = cudf_spark_jni::util::make_counting_transform_iterator(
     0,
     cuda::proclaim_return_type<bool>([num_partitions,
                                       partitions        = partitions.data(),
@@ -441,11 +443,11 @@ assemble_build_column_info(shuffle_split_metadata const& h_global_metadata,
     });
 
   // compute row indices per column instance
-  auto col_inst_row_index = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto col_inst_row_index = cudf_spark_jni::util::make_counting_transform_iterator(
     0, cuda::proclaim_return_type<int&>([col_instance_vertical] __device__(int i) -> int& {
       return col_instance_vertical(i).row_index;
     }));
-  auto col_inst_row_count = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto col_inst_row_count = cudf_spark_jni::util::make_counting_transform_iterator(
     0, cuda::proclaim_return_type<size_type>([col_instance_vertical] __device__(int i) {
       return col_instance_vertical(i).num_rows;
     }));
@@ -456,11 +458,11 @@ assemble_build_column_info(shuffle_split_metadata const& h_global_metadata,
                                 col_inst_row_index);
 
   // compute char indices per column instance
-  auto col_inst_char_index = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto col_inst_char_index = cudf_spark_jni::util::make_counting_transform_iterator(
     0, cuda::proclaim_return_type<int&>([col_instance_vertical] __device__(int i) -> int& {
       return col_instance_vertical(i).char_index;
     }));
-  auto col_inst_char_count = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto col_inst_char_count = cudf_spark_jni::util::make_counting_transform_iterator(
     0, cuda::proclaim_return_type<size_type>([col_instance_vertical] __device__(int i) {
       return col_instance_vertical(i).num_chars;
     }));
@@ -507,7 +509,7 @@ namespace {
 __host__ __device__ constexpr size_t bitmask_allocation_size_bytes(size_type number_of_bits,
                                                                    int pad)
 {
-  return spark_rapids_jni::util::round_up_safe((number_of_bits + 7) / 8, pad);
+  return cudf_spark_jni::util::round_up_safe((number_of_bits + 7) / 8, pad);
 }
 
 /**
@@ -644,12 +646,12 @@ rmm::device_uvector<std::invoke_result_t<GroupFunction>> transform_expand(
   SizeIterator last,
   GroupFunction op,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   auto temp_mr = cudf::get_current_device_resource_ref();
 
   auto value_count  = std::distance(first, last);
-  auto size_wrapper = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto size_wrapper = cudf_spark_jni::util::make_counting_transform_iterator(
     0, cuda::proclaim_return_type<size_t>([value_count, first] __device__(size_t i) {
       return i >= value_count ? 0 : first[i];
     }));
@@ -700,7 +702,7 @@ struct shared_buffer_size_functor {
     offsets_size = 0;
 
     // data
-    data_size = spark_rapids_jni::util::round_up_safe(
+    data_size = cudf_spark_jni::util::round_up_safe(
       cudf::type_dispatcher(data_type{col.type}, size_of_helper{}) * col.num_rows, split_align);
   }
 
@@ -745,7 +747,7 @@ struct shared_buffer_size_functor {
 
     // chars
     data_size =
-      spark_rapids_jni::util::round_up_safe(static_cast<size_t>(col.num_chars), split_align);
+      cudf_spark_jni::util::round_up_safe(static_cast<size_t>(col.num_chars), split_align);
 
     // offsets
     offsets_size = get_output_offsets_size(col);
@@ -759,7 +761,7 @@ struct shared_buffer_size_functor {
                   size_t& offsets_size,
                   size_t& data_size)
   {
-    CUDF_FAIL("Unsupported type in shared_buffer_size_functor");
+    JNI_FAIL("Unsupported type in shared_buffer_size_functor");
   }
 
  private:
@@ -769,7 +771,7 @@ struct shared_buffer_size_functor {
   size_t get_output_validity_size(assemble_column_info const& col) const
   {
     return col.has_validity
-             ? spark_rapids_jni::util::round_up_safe(
+             ? cudf_spark_jni::util::round_up_safe(
                  bitmask_allocation_size_bytes(col.num_rows, split_align), split_align)
              : 0;
   }
@@ -779,8 +781,7 @@ struct shared_buffer_size_functor {
    */
   size_t get_output_offsets_size(assemble_column_info const& col) const
   {
-    return spark_rapids_jni::util::round_up_safe(sizeof(size_type) * (col.num_rows + 1),
-                                                 split_align);
+    return cudf_spark_jni::util::round_up_safe(sizeof(size_type) * (col.num_rows + 1), split_align);
   }
 };
 
@@ -862,7 +863,7 @@ std::pair<shuffle_assemble_result, rmm::device_uvector<assemble_batch>> assemble
   cudf::device_span<size_t const> partition_offsets,
   size_t per_partition_metadata_size,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   auto temp_mr                    = cudf::get_current_device_resource_ref();
   auto const num_columns          = column_info.size();
@@ -1053,7 +1054,7 @@ std::pair<shuffle_assemble_result, rmm::device_uvector<assemble_batch>> assemble
     //      validity  offsets  data
     // P0:  0 A       0 B      0 C
     // P1   0 D       0 E      0 E
-    auto section_keys = spark_rapids_jni::util::make_counting_transform_iterator(
+    auto section_keys = cudf_spark_jni::util::make_counting_transform_iterator(
       0, cuda::proclaim_return_type<size_t>([num_columns] __device__(size_t i) {
         return (i / num_columns);
       }));
@@ -1104,11 +1105,11 @@ std::pair<shuffle_assemble_result, rmm::device_uvector<assemble_batch>> assemble
     // compute: destination buffer offsets. see note above about ordering of dst_offsets.
     // Note: we're wasting a little work here as the work for validity has to be redone later.
     {
-      auto dst_buf_key = spark_rapids_jni::util::make_counting_transform_iterator(
+      auto dst_buf_key = cudf_spark_jni::util::make_counting_transform_iterator(
         0, cuda::proclaim_return_type<size_t>([num_partitions] __device__(size_t i) {
           return i / num_partitions;
         }));
-      auto size_iter = spark_rapids_jni::util::make_counting_transform_iterator(
+      auto size_iter = cudf_spark_jni::util::make_counting_transform_iterator(
         0,
         cuda::proclaim_return_type<size_t>([src_sizes_unpadded = src_sizes_unpadded.begin(),
                                             num_partitions,
@@ -1195,7 +1196,7 @@ std::pair<shuffle_assemble_result, rmm::device_uvector<assemble_batch>> assemble
       }
       return src_sizes_unpadded[src_buf_index];
     });
-  auto batch_count_iter = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto batch_count_iter = cudf_spark_jni::util::make_counting_transform_iterator(
     0,
     cuda::proclaim_return_type<size_t>(
       [batch_src_buf_size, src_buf_to_type] __device__(size_t src_buf_index) {
@@ -1587,7 +1588,7 @@ void assemble_copy(cudf::device_span<assemble_batch> batches,
 
   // main data copy. everything except validity and offsets
   {
-    auto input_iter = spark_rapids_jni::util::make_counting_transform_iterator(
+    auto input_iter = cudf_spark_jni::util::make_counting_transform_iterator(
       0,
       cuda::proclaim_return_type<void*>(
         [batches = batches.begin(), num_columns = column_info.size()] __device__(size_t i) {
@@ -1595,7 +1596,7 @@ void assemble_copy(cudf::device_span<assemble_batch> batches,
                    ? reinterpret_cast<void*>(const_cast<uint8_t*>(batches[i].src))
                    : nullptr;
         }));
-    auto output_iter = spark_rapids_jni::util::make_counting_transform_iterator(
+    auto output_iter = cudf_spark_jni::util::make_counting_transform_iterator(
       0,
       cuda::proclaim_return_type<void*>(
         [batches = batches.begin(), num_columns = column_info.size()] __device__(size_t i) {
@@ -1603,7 +1604,7 @@ void assemble_copy(cudf::device_span<assemble_batch> batches,
                    ? reinterpret_cast<void*>(const_cast<uint8_t*>(batches[i].dst))
                    : nullptr;
         }));
-    auto size_iter = spark_rapids_jni::util::make_counting_transform_iterator(
+    auto size_iter = cudf_spark_jni::util::make_counting_transform_iterator(
       0,
       cuda::proclaim_return_type<size_t>(
         [batches = batches.begin(), num_columns = column_info.size()] __device__(size_t i) {
@@ -1641,11 +1642,10 @@ void assemble_copy(cudf::device_span<assemble_batch> batches,
 
   // we have to sync because the build_table step will need the cpu-side valid_count in
   // h_column_info when constructing the columns.
-  cudaMemcpyAsync(h_column_info.data(),
-                  column_info.data(),
-                  column_info.size() * sizeof(assemble_column_info),
-                  cudaMemcpyDefault,
-                  stream.get());
+  JNI_CUDA_TRY(memcpy_async(h_column_info.data(),
+                            column_info.data(),
+                            column_info.size() * sizeof(assemble_column_info),
+                            stream));
   stream.sync();
 }
 
@@ -1749,7 +1749,7 @@ struct assemble_column_view_functor {
   cudf::host_span<assemble_column_info const> assemble_data;
   shuffle_assemble_result const& assemble_result;
   cuda::stream_ref stream;
-  rmm::device_async_resource_ref mr;
+  cuda::mr::device_resource_ref mr;
 
   template <cudf::concepts::fixed_width T>
   std::pair<size_t, std::unique_ptr<cudf::column_view>> operator()(size_t col_index) const
@@ -1768,7 +1768,7 @@ struct assemble_column_view_functor {
     // Create cudf::data_type with proper scale for fixed-point types
     cudf::type_id type = static_cast<cudf::type_id>(col.type);
     int32_t scale =
-      spark_rapids_jni::is_fixed_point(cudf::data_type{col.type}) ? meta_col.scale() : 0;
+      cudf_spark_jni::is_fixed_point(cudf::data_type{col.type}) ? meta_col.scale() : 0;
     cudf::data_type dtype{type, scale};
 
     cudf::size_type null_count = col.has_validity ? (col.num_rows - col.valid_count) : 0;
@@ -1905,7 +1905,7 @@ struct assemble_column_view_functor {
              not cudf::concepts::string_view<T> and not cudf::concepts::list_view<T>)
   std::pair<size_t, std::unique_ptr<cudf::column_view>> operator()(size_t col_index) const
   {
-    CUDF_FAIL("Unsupported type in assemble_column_view_functor");
+    JNI_FAIL("Unsupported type in assemble_column_view_functor");
   }
 };
 
@@ -1914,7 +1914,7 @@ void build_table(cudf::host_span<shuffle_split_col_data const> column_meta,
                  cudf::host_span<assemble_column_info const> assemble_data,
                  shuffle_assemble_result& assemble_result,
                  cuda::stream_ref stream,
-                 rmm::device_async_resource_ref mr)
+                 cuda::mr::device_resource_ref mr)
 {
   // create native cudf::column_view objects pointing to slices in the shared buffer
   std::vector<std::unique_ptr<cudf::column_view>> column_views;
@@ -1937,21 +1937,21 @@ void build_table(cudf::host_span<shuffle_split_col_data const> column_meta,
 }  // namespace
 
 /**
- * @copydoc spark_rapids_jni::shuffle_assemble
+ * @copydoc cudf_spark_jni::shuffle_assemble
  */
 shuffle_assemble_result shuffle_assemble(shuffle_split_metadata const& metadata,
                                          cudf::device_span<uint8_t const> partitions,
                                          cudf::device_span<size_t const> _partition_offsets,
                                          cuda::stream_ref stream,
-                                         rmm::device_async_resource_ref mr)
+                                         cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
   auto temp_mr = cudf::get_current_device_resource_ref();
 
   // trim off trailing empty partitions to handle ambiguities with copying offsets
-  CUDF_EXPECTS(_partition_offsets.size() > 0,
-               "Encountered an invalid offset buffer in shuffle_assemble");
+  JNI_EXPECTS(_partition_offsets.size() > 0,
+              "Encountered an invalid offset buffer in shuffle_assemble");
   auto iter = thrust::make_transform_iterator(
     thrust::counting_iterator(size_t{0}),
     cuda::proclaim_return_type<size_t>(
@@ -2031,4 +2031,4 @@ shuffle_assemble_result shuffle_assemble(shuffle_split_metadata const& metadata,
   return std::move(assemble_result);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "generate_input.hpp"
 #include "random_distribution_factory.cuh"
 
@@ -39,9 +40,7 @@
 #include <cudf/utilities/memory_resource.hpp>
 #include <cudf/utilities/traits.hpp>
 
-#include <rmm/device_buffer.hpp>
-#include <rmm/device_uvector.hpp>
-
+#include <cuda/buffer>
 #include <cuda/cmath>
 #include <cuda/functional>
 #include <cuda/iterator>
@@ -108,7 +107,7 @@ double get_distribution_mean(distribution_params<T> const& dist)
       else
         return dist.lower_bound - half_gauss_mean;
     }
-    default: CUDF_FAIL("Unsupported distribution type.");
+    default: JNI_FAIL("Unsupported distribution type.");
   }
 }
 
@@ -158,14 +157,14 @@ double avg_element_size(data_profile const& profile, cudf::data_type dtype);
 template <cudf::concepts::fixed_width T>
 double non_fixed_width_size(data_profile const& profile)
 {
-  CUDF_FAIL("Should not be called, use `size_of` for this type instead");
+  JNI_FAIL("Should not be called, use `size_of` for this type instead");
 }
 
 template <typename T>
   requires(not cudf::concepts::fixed_width<T>)
 double non_fixed_width_size(data_profile const& profile)
 {
-  CUDF_FAIL("not implemented!");
+  JNI_FAIL("not implemented!");
 }
 
 template <>
@@ -300,7 +299,8 @@ struct random_value_fn<T, std::enable_if_t<cudf::is_chrono<T>()>> {
     } else {
       // Don't need a random seconds generator for sub-second intervals
       seconds_gen = [range_s](thrust::minstd_rand&, size_t size) {
-        rmm::device_uvector<int64_t> result(size, cudf::get_default_stream());
+        cuda::device_buffer<int64_t> result(
+          cudf::get_default_stream(), cudf::get_current_device_resource_ref(), size, cuda::no_init);
         thrust::uninitialized_fill(
           thrust::device, result.begin(), result.end(), range_s.second.count());
         return result;
@@ -315,11 +315,12 @@ struct random_value_fn<T, std::enable_if_t<cudf::is_chrono<T>()>> {
     }
   }
 
-  rmm::device_uvector<T> operator()(thrust::minstd_rand& engine, unsigned size)
+  cuda::device_buffer<T> operator()(thrust::minstd_rand& engine, unsigned size)
   {
     auto const sec = seconds_gen(engine, size);
     auto const ns  = nanoseconds_gen(engine, size);
-    rmm::device_uvector<T> result(size, cudf::get_default_stream());
+    cuda::device_buffer<T> result(
+      cudf::get_default_stream(), cudf::get_current_device_resource_ref(), size, cuda::no_init);
     thrust::transform(
       thrust::device,
       sec.begin(),
@@ -366,7 +367,7 @@ struct random_value_fn<T, std::enable_if_t<cudf::is_fixed_point<T>()>> {
     return scale.value_or(numeric::scale_type{0});
   }
 
-  rmm::device_uvector<DeviceType> operator()(thrust::minstd_rand& engine, unsigned size)
+  cuda::device_buffer<DeviceType> operator()(thrust::minstd_rand& engine, unsigned size)
   {
     return dist(engine, size);
   }
@@ -401,8 +402,9 @@ struct random_value_fn<T, typename std::enable_if_t<std::is_same_v<T, bool>>> {
 
   random_value_fn(distribution_params<bool> const& desc)
     : dist{[valid_prob = desc.probability_true](thrust::minstd_rand& engine,
-                                                size_t size) -> rmm::device_uvector<bool> {
-        rmm::device_uvector<bool> result(size, cudf::get_default_stream());
+                                                size_t size) -> cuda::device_buffer<bool> {
+        cuda::device_buffer<bool> result(
+          cudf::get_default_stream(), cudf::get_current_device_resource_ref(), size, cuda::no_init);
         thrust::tabulate(
           thrust::device, result.begin(), result.end(), bool_generator(engine, valid_prob));
         return result;
@@ -422,7 +424,7 @@ struct random_value_fn<T, typename std::enable_if_t<std::is_same_v<T, bool>>> {
  * @param engine       Random engine
  * @return Generated indices of type `cudf::size_type`
  */
-rmm::device_uvector<cudf::size_type> sample_indices_with_run_length(cudf::size_type avg_run_len,
+cuda::device_buffer<cudf::size_type> sample_indices_with_run_length(cudf::size_type avg_run_len,
                                                                     cudf::size_type cardinality,
                                                                     cudf::size_type num_rows,
                                                                     thrust::minstd_rand& engine)
@@ -447,8 +449,8 @@ rmm::device_uvector<cudf::size_type> sample_indices_with_run_length(cudf::size_t
           auto sample_idx = thrust::upper_bound(thrust::seq, rb, re, i) - rb;
           return samples_indices[sample_idx];
         }));
-    rmm::device_uvector<cudf::size_type> repeated_sample_indices(num_rows,
-                                                                 cudf::get_default_stream());
+    cuda::device_buffer<cudf::size_type> repeated_sample_indices(
+      cudf::get_default_stream(), cudf::get_current_device_resource_ref(), num_rows, cuda::no_init);
     thrust::copy(thrust::device,
                  avg_repeated_sample_indices_iterator,
                  avg_repeated_sample_indices_iterator + num_rows,
@@ -539,7 +541,7 @@ std::unique_ptr<cudf::column> create_random_utf8_string_column(data_profile cons
     valid_lengths, valid_lengths + num_rows, stream, mr);
   // use the offsetalator to normalize the offset values for use by the string_generator
   auto offsets_itr = cudf::detail::offsetalator_factory::make_input_iterator(offsets->view());
-  rmm::device_uvector<char> chars(chars_length, cudf::get_default_stream());
+  cuda::device_buffer<char> chars(stream, mr, chars_length, cuda::no_init);
   thrust::for_each_n(thrust::device,
                      thrust::make_zip_iterator(cuda::std::make_tuple(offsets_itr, offsets_itr + 1)),
                      num_rows,
@@ -554,7 +556,7 @@ std::unique_ptr<cudf::column> create_random_utf8_string_column(data_profile cons
 
   return cudf::make_strings_column(num_rows,
                                    std::move(offsets),
-                                   chars.release(),
+                                   std::move(chars),
                                    null_count,
                                    std::move(*result_bitmask.release()));
 }
@@ -624,8 +626,10 @@ std::unique_ptr<cudf::column> create_random_column(data_profile const& profile,
 
   // Distribution for picking elements from the array of samples
   auto const avg_run_len = profile.get_avg_run_length();
-  rmm::device_uvector<DeviceType> data(0, cudf::get_default_stream());
-  rmm::device_uvector<bool> null_mask(0, cudf::get_default_stream());
+  cuda::device_buffer<DeviceType> data(
+    cudf::get_default_stream(), cudf::get_current_device_resource_ref(), 0, cuda::no_init);
+  cuda::device_buffer<bool> null_mask(
+    cudf::get_default_stream(), cudf::get_current_device_resource_ref(), 0, cuda::no_init);
 
   if (profile.get_cardinality() == 0 and avg_run_len == 1) {
     data      = value_dist(engine, num_rows);
@@ -635,14 +639,16 @@ std::unique_ptr<cudf::column> create_random_column(data_profile const& profile,
       return (profile_cardinality == 0 or profile_cardinality > num_rows) ? num_rows
                                                                           : profile_cardinality;
     }();
-    rmm::device_uvector<bool> samples_null_mask = valid_dist(engine, cardinality);
-    rmm::device_uvector<DeviceType> samples     = value_dist(engine, cardinality);
+    cuda::device_buffer<bool> samples_null_mask = valid_dist(engine, cardinality);
+    cuda::device_buffer<DeviceType> samples     = value_dist(engine, cardinality);
 
     // generate n samples and gather.
     auto const sample_indices =
       sample_indices_with_run_length(avg_run_len, cardinality, num_rows, engine);
-    data      = rmm::device_uvector<DeviceType>(num_rows, cudf::get_default_stream());
-    null_mask = rmm::device_uvector<bool>(num_rows, cudf::get_default_stream());
+    data = cuda::device_buffer<DeviceType>(
+      cudf::get_default_stream(), cudf::get_current_device_resource_ref(), num_rows, cuda::no_init);
+    null_mask = cuda::device_buffer<bool>(
+      cudf::get_default_stream(), cudf::get_current_device_resource_ref(), num_rows, cuda::no_init);
     thrust::gather(
       thrust::device, sample_indices.begin(), sample_indices.end(), samples.begin(), data.begin());
     thrust::gather(thrust::device,
@@ -660,7 +666,7 @@ std::unique_ptr<cudf::column> create_random_column(data_profile const& profile,
                   0};
 
   return std::make_unique<cudf::column>(
-    dtype, num_rows, data.release(), std::move(*result_bitmask.release()), null_count);
+    dtype, num_rows, std::move(data), std::move(*result_bitmask.release()), null_count);
 }
 
 /**
@@ -698,7 +704,7 @@ std::unique_ptr<cudf::column> create_random_column<cudf::dictionary32>(data_prof
                                                                        thrust::minstd_rand& engine,
                                                                        cudf::size_type num_rows)
 {
-  CUDF_FAIL("not implemented yet");
+  JNI_FAIL("not implemented yet");
 }
 
 template <>
@@ -744,7 +750,7 @@ std::unique_ptr<cudf::column> create_random_column<cudf::struct_view>(data_profi
       // Adopt remaining children as evenly as possible
       auto const num_to_adopt = cuda::ceil_div(std::distance(current_child, children.end()),
                                                std::distance(current_parent, parents.end()));
-      CUDF_EXPECTS(num_to_adopt > 0, "No children columns left to adopt");
+      JNI_EXPECTS(num_to_adopt > 0, "No children columns left to adopt");
 
       std::vector<std::unique_ptr<cudf::column>> children_to_adopt;
       children_to_adopt.insert(children_to_adopt.end(),
@@ -757,12 +763,12 @@ std::unique_ptr<cudf::column> create_random_column<cudf::struct_view>(data_profi
     }
 
     if (lvl == 1) {
-      CUDF_EXPECTS(parents.size() == 1, "There should be one top-level column");
+      JNI_EXPECTS(parents.size() == 1, "There should be one top-level column");
       return std::move(parents.front());
     }
     children = std::move(parents);
   }
-  CUDF_FAIL("Reached unreachable code in struct column creation");
+  JNI_FAIL("Reached unreachable code in struct column creation");
 }
 
 template <typename T>
@@ -820,13 +826,13 @@ std::unique_ptr<cudf::column> create_random_column<cudf::list_view>(data_profile
       offsets.begin(), clamp_down{current_child_column->size()});
 
     thrust::exclusive_scan(thrust::device, offsets.begin(), offsets.end(), output_offsets);
-    thrust::device_pointer_cast(offsets.end())[-1] =
+    thrust::device_pointer_cast(offsets.data() + offsets.size())[-1] =
       current_child_column->size();  // Always include all elements
 
     auto offsets_column =
       std::make_unique<cudf::column>(cudf::data_type{cudf::type_id::INT32},
                                      current_num_rows + 1,
-                                     offsets.release(),
+                                     std::move(offsets),
                                      cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED),
                                      0);
 
@@ -933,7 +939,7 @@ template <>
 std::unique_ptr<cudf::column> create_distinct_rows_column<cudf::dictionary32>(
   data_profile const& profile, thrust::minstd_rand& engine, cudf::size_type num_rows)
 {
-  CUDF_FAIL("not implemented yet");
+  JNI_FAIL("not implemented yet");
 }
 
 template <>
@@ -1004,9 +1010,9 @@ std::unique_ptr<cudf::table> create_random_table(std::vector<cudf::type_id> cons
       return sum + avg_element_size(profile, cudf::data_type(tid));
     });
   std::size_t const num_rows = std::lround(table_bytes.size / avg_row_bytes);
-  CUDF_EXPECTS(num_rows > 0, "Table size is too small for the given data types");
-  CUDF_EXPECTS(num_rows < std::numeric_limits<cudf::size_type>::max(),
-               "Table size is too large for the given data types");
+  JNI_EXPECTS(num_rows > 0, "Table size is too small for the given data types");
+  JNI_EXPECTS(num_rows < std::numeric_limits<cudf::size_type>::max(),
+              "Table size is too large for the given data types");
 
   return create_random_table(
     dtype_ids, row_count{static_cast<cudf::size_type>(num_rows)}, profile, seed);
@@ -1117,8 +1123,8 @@ std::pair<cuda::device_buffer<cudf::bitmask_type>, cudf::size_type> create_rando
   if (not null_probability.has_value()) {
     return {cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED), 0};
   }
-  CUDF_EXPECTS(*null_probability >= 0.0 and *null_probability <= 1.0,
-               "Null probability must be within the range [0.0, 1.0]");
+  JNI_EXPECTS(*null_probability >= 0.0 and *null_probability <= 1.0,
+              "Null probability must be within the range [0.0, 1.0]");
   if (*null_probability == 0.0f) {
     return {cudf::create_null_mask(size, cudf::mask_state::ALL_VALID), 0};
   } else if (*null_probability == 1.0) {
@@ -1167,7 +1173,7 @@ std::vector<cudf::type_id> get_type_or_group(int32_t id)
       case type_group_id::FIXED_POINT: return cudf::is_fixed_point;
       case type_group_id::COMPOUND: return cudf::is_compound;
       case type_group_id::NESTED: return cudf::is_nested;
-      default: CUDF_FAIL("Invalid data type group");
+      default: JNI_FAIL("Invalid data type group");
     }
   }();
   std::vector<cudf::type_id> types;

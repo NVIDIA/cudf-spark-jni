@@ -15,6 +15,7 @@
  */
 
 #include "cast_string.hpp"
+#include "definitions.hpp"
 #include "nvtx_ranges.hpp"
 
 #include <cudf/column/column_device_view.cuh>
@@ -28,14 +29,15 @@
 
 #include <cuda/cmath>
 #include <cuda/hierarchy>
+#include <cuda/memory_resource>
 #include <cuda/stream>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace detail {
 namespace {
-CUDF_KERNEL void compute_output_size_kernel(cudf::column_device_view d_longs,
-                                            cudf::size_type* d_sizes)
+JNI_KERNEL void compute_output_size_kernel(cudf::column_device_view d_longs,
+                                           cudf::size_type* d_sizes)
 {
   auto const tid = cuda::gpu_thread.index_as<cudf::thread_index_type>(cuda::grid).x;
   if (tid >= d_longs.size()) { return; }
@@ -71,9 +73,9 @@ CUDF_KERNEL void compute_output_size_kernel(cudf::column_device_view d_longs,
  * @param d_offsets Input offset calculator to manage the offsets in the output character array.
  */
 template <int num_threads_per_row>
-CUDF_KERNEL void long_to_binary_string_kernel(cudf::column_device_view d_longs,
-                                              char* d_chars,
-                                              cudf::detail::input_offsetalator d_offsets)
+JNI_KERNEL void long_to_binary_string_kernel(cudf::column_device_view d_longs,
+                                             char* d_chars,
+                                             cudf::detail::input_offsetalator d_offsets)
 {
   auto const tid     = cuda::gpu_thread.index_as<cudf::thread_index_type>(cuda::grid).x;
   auto const row_idx = tid / num_threads_per_row;
@@ -100,9 +102,9 @@ CUDF_KERNEL void long_to_binary_string_kernel(cudf::column_device_view d_longs,
 
 std::unique_ptr<cudf::column> long_to_binary_string(cudf::column_view const& input,
                                                     cuda::stream_ref stream,
-                                                    rmm::device_async_resource_ref mr)
+                                                    cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(input.type().id() == cudf::type_id::INT64, "Input column must be long type");
+  JNI_EXPECTS(input.type().id() == cudf::type_id::INT64, "Input column must be long type");
 
   if (input.is_empty()) return cudf::make_empty_column(cudf::type_id::STRING);
 
@@ -126,7 +128,7 @@ std::unique_ptr<cudf::column> long_to_binary_string(cudf::column_view const& inp
     cudf::detail::offsetalator_factory::make_input_iterator(offsets->view());
 
   // Now build the chars column
-  rmm::device_uvector<char> chars(bytes, stream, mr);
+  cuda::device_buffer<char> chars(stream, mr, bytes, cuda::no_init);
   char* d_chars = chars.data();
 
   // Fill in the chars data
@@ -140,7 +142,7 @@ std::unique_ptr<cudf::column> long_to_binary_string(cudf::column_view const& inp
 
   return cudf::make_strings_column(input.size(),
                                    std::move(offsets),
-                                   chars.release(),
+                                   std::move(chars),
                                    input.null_count(),
                                    cudf::copy_bitmask(input, stream, mr));
 }
@@ -150,10 +152,10 @@ std::unique_ptr<cudf::column> long_to_binary_string(cudf::column_view const& inp
 // external API
 std::unique_ptr<cudf::column> long_to_binary_string(cudf::column_view const& input,
                                                     cuda::stream_ref stream,
-                                                    rmm::device_async_resource_ref mr)
+                                                    cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return detail::long_to_binary_string(input, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

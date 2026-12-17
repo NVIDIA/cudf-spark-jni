@@ -32,7 +32,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_iceberg_IcebergBucket_c
     cudf::jni::auto_set_device(env);
     auto const input_cv = std::bit_cast<cudf::column_view const*>(input_column);
     return cudf::jni::release_as_jlong(
-      spark_rapids_jni::compute_bucket(*input_cv, num_buckets, cudf::get_default_stream()));
+      cudf_spark_jni::compute_bucket(*input_cv, num_buckets, cudf::get_default_stream()));
   }
   JNI_CATCH(env, 0);
 }

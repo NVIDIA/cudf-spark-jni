@@ -16,6 +16,7 @@
 
 #include "cast_string.hpp"
 #include "cudf_jni_apis.hpp"
+#include "definitions.hpp"
 #include "dtype_utils.hpp"
 #include "jni_utils.hpp"
 
@@ -45,7 +46,7 @@ constexpr jint TIME_PARSER_POLICY_EXCEPTION = 2;
 
 #define CATCH_CAST_EXCEPTION(env, ret_val)                                                     \
   JNI_CATCH_BEGIN(env, ret_val)                                                                \
-  catch (spark_rapids_jni::cast_error const& e)                                                \
+  catch (cudf_spark_jni::cast_error const& e)                                                  \
   {                                                                                            \
     if (env->ExceptionOccurred()) { return ret_val; }                                          \
     jclass ex_class = env->FindClass(JNI_CAST_ERROR_CLASS);                                    \
@@ -90,7 +91,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_CastStrings_toInteger(
     cudf::jni::auto_set_device(env);
 
     cudf::strings_column_view scv{*std::bit_cast<cudf::column_view const*>(input_column)};
-    return cudf::jni::release_as_jlong(spark_rapids_jni::string_to_integer(
+    return cudf::jni::release_as_jlong(cudf_spark_jni::string_to_integer(
       cudf::jni::make_data_type(j_dtype, 0), scv, ansi_enabled, strip, cudf::get_default_stream()));
   }
   CATCH_CAST_EXCEPTION(env, 0);
@@ -112,7 +113,7 @@ Java_com_nvidia_spark_rapids_jni_CastStrings_toDecimal(JNIEnv* env,
     cudf::jni::auto_set_device(env);
 
     cudf::strings_column_view scv{*std::bit_cast<cudf::column_view const*>(input_column)};
-    return cudf::jni::release_as_jlong(spark_rapids_jni::string_to_decimal(
+    return cudf::jni::release_as_jlong(cudf_spark_jni::string_to_decimal(
       precision, scale, scv, ansi_enabled, strip, cudf::get_default_stream()));
   }
   CATCH_CAST_EXCEPTION(env, 0);
@@ -128,7 +129,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_CastStrings_toFloat(
     cudf::jni::auto_set_device(env);
 
     cudf::strings_column_view scv{*std::bit_cast<cudf::column_view const*>(input_column)};
-    return cudf::jni::release_as_jlong(spark_rapids_jni::string_to_float(
+    return cudf::jni::release_as_jlong(cudf_spark_jni::string_to_float(
       cudf::jni::make_data_type(j_dtype, 0), scv, ansi_enabled, cudf::get_default_stream()));
   }
   CATCH_CAST_EXCEPTION(env, 0);
@@ -146,7 +147,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_CastStrings_fromFloat(J
     cudf::jni::auto_set_device(env);
 
     auto const& cv = *std::bit_cast<cudf::column_view const*>(input_column);
-    return cudf::jni::release_as_jlong(spark_rapids_jni::float_to_string(
+    return cudf::jni::release_as_jlong(cudf_spark_jni::float_to_string(
       cv, json_string, cudf::get_default_stream(), cudf::get_current_device_resource_ref()));
   }
   CATCH_CAST_EXCEPTION(env, 0);
@@ -163,7 +164,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_CastStrings_fromFloatWi
 
     auto const& cv = *std::bit_cast<cudf::column_view const*>(input_column);
     return cudf::jni::release_as_jlong(
-      spark_rapids_jni::format_float(cv, digits, cudf::get_default_stream()));
+      cudf_spark_jni::format_float(cv, digits, cudf::get_default_stream()));
   }
   CATCH_CAST_EXCEPTION(env, 0);
 }
@@ -180,7 +181,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_CastStrings_fromDecimal
 
     auto const& cv = *std::bit_cast<cudf::column_view const*>(input_column);
     return cudf::jni::release_as_jlong(
-      spark_rapids_jni::decimal_to_non_ansi_string(cv, cudf::get_default_stream()));
+      cudf_spark_jni::decimal_to_non_ansi_string(cv, cudf::get_default_stream()));
   }
   CATCH_CAST_EXCEPTION(env, 0);
 }
@@ -196,7 +197,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_CastStrings_fromLongToB
 
     auto const& cv = *std::bit_cast<cudf::column_view const*>(input_column);
     return cudf::jni::release_as_jlong(
-      spark_rapids_jni::long_to_binary_string(cv, cudf::get_default_stream()));
+      cudf_spark_jni::long_to_binary_string(cv, cudf::get_default_stream()));
   }
   CATCH_CAST_EXCEPTION(env, 0);
 }
@@ -210,7 +211,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_CastStrings_toIntegersW
   {
     if (base != 10 && base != 16) {
       auto const error_msg = "Bases supported 10, 16; Actual: " + std::to_string(base);
-      throw spark_rapids_jni::cast_error(0, error_msg);
+      throw cudf_spark_jni::cast_error(0, error_msg);
     }
 
     jni::auto_set_device(env);
@@ -221,7 +222,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_CastStrings_toIntegersW
       switch (base) {
         case 10: return R"(^\s*(-?[0-9]+).*)"; break;
         case 16: return R"(^\s*(-?[0-9a-fA-F]+).*)"; break;
-        default: throw spark_rapids_jni::cast_error(0, "INFEASIBLE"); break;
+        default: throw cudf_spark_jni::cast_error(0, "INFEASIBLE"); break;
       }
     }();
 
@@ -242,7 +243,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_CastStrings_toIntegersW
           return copy_if_else(*neg_vals, *pos_vals, *is_negative);
         }
         default: {
-          throw spark_rapids_jni::cast_error(0, "INFEASIBLE");
+          throw cudf_spark_jni::cast_error(0, "INFEASIBLE");
           break;
         }
       }
@@ -294,7 +295,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_CastStrings_fromInteger
         }
         default: {
           auto const error_msg = "Bases supported 10, 16; Actual: " + std::to_string(base);
-          throw spark_rapids_jni::cast_error(0, error_msg);
+          throw cudf_spark_jni::cast_error(0, error_msg);
         }
       }
     }();
@@ -319,8 +320,8 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_CastStrings_bytesToHex(
       switch (col.type().id()) {
         case cudf::type_id::LIST: {
           auto const lv = cudf::lists_column_view(col);
-          CUDF_EXPECTS(lv.child().type().id() == cudf::type_id::UINT8,
-                       "bytesToHex: LIST child must be UINT8 (BinaryType)");
+          JNI_EXPECTS(lv.child().type().id() == cudf::type_id::UINT8,
+                      "bytesToHex: LIST child must be UINT8 (BinaryType)");
           return cudf::column_view(cudf::data_type{cudf::type_id::STRING},
                                    col.size(),
                                    lv.child().head<char>(),
@@ -330,11 +331,11 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_CastStrings_bytesToHex(
                                    {lv.offsets()});
         }
         case cudf::type_id::STRING: return col;
-        default: CUDF_FAIL("bytesToHex: unsupported input type, expected STRING or LIST<INT8>");
+        default: JNI_FAIL("bytesToHex: unsupported input type, expected STRING or LIST<INT8>");
       }
     }();
     auto const input = cudf::strings_column_view{str_col};
-    auto result      = spark_rapids_jni::bytes_to_hex(input, cudf::get_default_stream());
+    auto result      = cudf_spark_jni::bytes_to_hex(input, cudf::get_default_stream());
     return cudf::jni::release_as_jlong(result);
   }
   CATCH_CAST_EXCEPTION(env, 0);
@@ -350,7 +351,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_CastStrings_hexToBytes(
     cudf::jni::auto_set_device(env);
     auto const input =
       cudf::strings_column_view{*std::bit_cast<cudf::column_view const*>(input_column)};
-    auto result = spark_rapids_jni::hex_to_bytes(input, cudf::get_default_stream());
+    auto result = cudf_spark_jni::hex_to_bytes(input, cudf::get_default_stream());
     return cudf::jni::release_as_jlong(result);
   }
   CATCH_CAST_EXCEPTION(env, 0);
@@ -383,14 +384,14 @@ Java_com_nvidia_spark_rapids_jni_CastStrings_parseTimestampStringsToIntermediate
     auto const* tz_name_to_index = std::bit_cast<cudf::column_view const*>(tz_name_to_index_map);
     auto const* timezone_info    = std::bit_cast<cudf::table_view const*>(timezone_info_table);
     auto const spark_system =
-      spark_rapids_jni::spark_system(platform, majorVersion, minorVersion, patchVersion);
+      cudf_spark_jni::spark_system(platform, majorVersion, minorVersion, patchVersion);
     return cudf::jni::release_as_jlong(
-      spark_rapids_jni::parse_timestamp_strings(input_view,
-                                                default_timezone_index,
-                                                default_epoch_day,
-                                                *tz_name_to_index,
-                                                *timezone_info,
-                                                spark_system));
+      cudf_spark_jni::parse_timestamp_strings(input_view,
+                                              default_timezone_index,
+                                              default_epoch_day,
+                                              *tz_name_to_index,
+                                              *timezone_info,
+                                              spark_system));
   }
   JNI_CATCH(env, 0);
 }
@@ -405,7 +406,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_CastStrings_parseDateSt
 
     auto const input_view =
       cudf::strings_column_view(*std::bit_cast<cudf::column_view const*>(input_column));
-    return cudf::jni::release_as_jlong(spark_rapids_jni::parse_strings_to_date(input_view));
+    return cudf::jni::release_as_jlong(cudf_spark_jni::parse_strings_to_date(input_view));
   }
   JNI_CATCH(env, 0);
 }
@@ -429,7 +430,7 @@ Java_com_nvidia_spark_rapids_jni_CastStrings_parseCsvDate(JNIEnv* env,
       auto const text = cudf::jni::native_jstring(env, j_format);
       format.emplace(text.get(), text.size_bytes());
     }
-    return cudf::jni::release_as_jlong(spark_rapids_jni::parse_csv_date_strings(
+    return cudf::jni::release_as_jlong(cudf_spark_jni::parse_csv_date_strings(
       input,
       format,
       {.enable_fallback         = static_cast<bool>(fallback),
@@ -466,7 +467,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_CastStrings_parseTimest
     auto const format           = std::string(format_jstr.get(), format_jstr.size_bytes());
     auto const legacy           = time_parser_policy == TIME_PARSER_POLICY_LEGACY;
     auto const exception_policy = time_parser_policy == TIME_PARSER_POLICY_EXCEPTION;
-    return cudf::jni::release_as_jlong(spark_rapids_jni::parse_timestamp_strings_with_format(
+    return cudf::jni::release_as_jlong(cudf_spark_jni::parse_timestamp_strings_with_format(
       input_view,
       format,
       legacy,
@@ -502,19 +503,18 @@ Java_com_nvidia_spark_rapids_jni_CastStrings_parseTimestampWithFormatChecked(
       cudf::strings_column_view(*std::bit_cast<cudf::column_view const*>(input_column));
     auto const format_jstr = cudf::jni::native_jstring(env, j_format);
     auto const format      = std::string(format_jstr.get(), format_jstr.size_bytes());
-    return cudf::jni::release_as_jlong(
-      spark_rapids_jni::parse_timestamp_strings_with_format_checked(
-        input_view,
-        format,
-        {.allow_offset_seconds     = static_cast<bool>(allow_offset_seconds),
-         .allow_empty_fraction     = static_cast<bool>(allow_empty_fraction),
-         .adjacent_single_fraction = static_cast<bool>(adjacent_single_fraction)},
-        {.transitions    = std::bit_cast<cudf::table_view const*>(timezone_info),
-         .index          = static_cast<cudf::size_type>(timezone_index),
-         .offset_seconds = static_cast<int32_t>(default_offset_seconds)}));
+    return cudf::jni::release_as_jlong(cudf_spark_jni::parse_timestamp_strings_with_format_checked(
+      input_view,
+      format,
+      {.allow_offset_seconds     = static_cast<bool>(allow_offset_seconds),
+       .allow_empty_fraction     = static_cast<bool>(allow_empty_fraction),
+       .adjacent_single_fraction = static_cast<bool>(adjacent_single_fraction)},
+      {.transitions    = std::bit_cast<cudf::table_view const*>(timezone_info),
+       .index          = static_cast<cudf::size_type>(timezone_index),
+       .offset_seconds = static_cast<int32_t>(default_offset_seconds)}));
   }
   JNI_CATCH_BEGIN(env, 0)
-  catch (spark_rapids_jni::timestamp_parse_overflow const& e)
+  catch (cudf_spark_jni::timestamp_parse_overflow const& e)
   {
     JNI_EXCEPTION_OCCURRED_CHECK(env, 0);
     JNI_THROW_NEW(env, "java/lang/ArithmeticException", e.what(), 0);

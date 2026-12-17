@@ -21,15 +21,14 @@
 #include <cudf/utilities/default_stream.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 
-#include <rmm/resource_ref.hpp>
-
+#include <cuda/memory_resource>
 #include <cuda/stream>
 
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 /**
  * @brief Convert input column timestamps in current timezone to UTC
@@ -50,8 +49,8 @@ std::unique_ptr<cudf::column> convert_timestamp_to_utc(
   cudf::column_view const& input,
   cudf::table_view const& timezone_info,
   cudf::size_type const tz_index,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Convert input column timestamps in UTC to specified timezone
@@ -72,8 +71,8 @@ std::unique_ptr<cudf::column> convert_utc_timestamp_to_timezone(
   cudf::column_view const& input,
   cudf::table_view const& timezone_info,
   cudf::size_type const tz_index,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Convert timestamps in multiple timezones to UTC.
@@ -103,8 +102,8 @@ std::unique_ptr<cudf::column> convert_timestamp_to_utc(
   cudf::column_view const& tz_offset,
   cudf::table_view const& timezone_info,
   cudf::column_view const tz_indices,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Recurring DST rule parameters derived from JVM timezone APIs.
@@ -186,10 +185,10 @@ struct orc_to_spark_options {
   int64_t writer_2015_year_base_offset_us,
   orc_tz_side writer,
   orc_tz_side reader,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref(),
-  bool writer_reader_rules_differ   = true,
-  bool writer_borrow_applied        = true);
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref(),
+  bool writer_reader_rules_differ  = true,
+  bool writer_borrow_applied       = true);
 
 /**
  * @brief Apply Apache ORC SerializationUtils.convertFromUtc semantics.
@@ -204,8 +203,8 @@ struct orc_to_spark_options {
 [[nodiscard]] std::unique_ptr<cudf::column> convert_orc_from_utc(
   cudf::column_view const& input,
   orc_tz_side reader,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Convert an ORC timestamp to Spark's timestamp representation.
@@ -234,8 +233,8 @@ struct orc_to_spark_options {
   cudf::table_view const* java_time_info,
   cudf::size_type java_time_tz_index,
   orc_to_spark_options options,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief JNI-compatible raw-offset overload of the ORC conversion.
@@ -263,7 +262,7 @@ struct orc_to_spark_options {
   int64_t writer_2015_year_base_offset_us,
   cudf::table_view const* reader_tz_info_table,
   int32_t reader_raw_offset,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

@@ -21,7 +21,7 @@
 
 extern "C" {
 
-using variant_t = spark_rapids_jni::convert_number_t;
+using variant_t = cudf_spark_jni::convert_number_t;
 
 JNIEXPORT jlong JNICALL
 Java_com_nvidia_spark_rapids_jni_NumberConverter_convert(JNIEnv* env,
@@ -48,7 +48,7 @@ Java_com_nvidia_spark_rapids_jni_NumberConverter_convert(JNIEnv* env,
     auto const to_base_variant   = is_to_cv ? variant_t{*std::bit_cast<cudf::column_view*>(to_base)}
                                             : variant_t{static_cast<int>(to_base)};
     return cudf::jni::release_as_jlong(
-      spark_rapids_jni::convert(input_variant, from_base_variant, to_base_variant));
+      cudf_spark_jni::convert(input_variant, from_base_variant, to_base_variant));
   }
   JNI_CATCH(env, 0);
 }
@@ -77,7 +77,7 @@ Java_com_nvidia_spark_rapids_jni_NumberConverter_isConvertOverflow(JNIEnv* env,
                                      : variant_t{static_cast<int>(from_base)};
     auto const to_base_variant   = is_to_cv ? variant_t{*std::bit_cast<cudf::column_view*>(to_base)}
                                             : variant_t{static_cast<int>(to_base)};
-    return spark_rapids_jni::is_convert_overflow(input_variant, from_base_variant, to_base_variant);
+    return cudf_spark_jni::is_convert_overflow(input_variant, from_base_variant, to_base_variant);
   }
   JNI_CATCH(env, 0);
 }

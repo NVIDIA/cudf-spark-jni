@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2019-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2019-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -28,6 +28,7 @@
 #include <cudf/utilities/default_stream.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/stream>
 #include <thrust/for_each.h>
 #include <thrust/iterator/constant_iterator.h>
@@ -36,7 +37,7 @@
 
 using namespace cudf;
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace detail {
 
@@ -55,7 +56,7 @@ void compute_substring_indices(column_device_view const& d_column,
                                size_type* start_char_pos,
                                size_type* end_char_pos,
                                cuda::stream_ref stream,
-                               rmm::device_async_resource_ref)
+                               cuda::mr::device_resource_ref)
 {
   auto strings_count = d_column.size();
 
@@ -112,7 +113,7 @@ std::unique_ptr<column> substring_index(strings_column_view const& strings,
                                         DelimiterItrT const delimiter_itr,
                                         size_type count,
                                         cuda::stream_ref stream,
-                                        rmm::device_async_resource_ref mr)
+                                        cuda::mr::device_resource_ref mr)
 {
   auto strings_count = strings.size();
   // If there aren't any rows, return an empty strings column
@@ -122,11 +123,11 @@ std::unique_ptr<column> substring_index(strings_column_view const& strings,
   auto start_chars_pos_vec = make_column_from_scalar(numeric_scalar<size_type>(0, true, stream),
                                                      strings_count,
                                                      stream,
-                                                     rmm::mr::get_current_device_resource_ref());
+                                                     cudf::get_current_device_resource_ref());
   auto stop_chars_pos_vec  = make_column_from_scalar(numeric_scalar<size_type>(0, true, stream),
                                                     strings_count,
                                                     stream,
-                                                    rmm::mr::get_current_device_resource_ref());
+                                                    cudf::get_current_device_resource_ref());
 
   auto start_char_pos = start_chars_pos_vec->mutable_view().data<size_type>();
   auto end_char_pos   = stop_chars_pos_vec->mutable_view().data<size_type>();
@@ -152,7 +153,7 @@ std::unique_ptr<column> substring_index(strings_column_view const& strings,
 std::unique_ptr<column> substring_index(strings_column_view const& strings,
                                         string_scalar const& delimiter,
                                         size_type count,
-                                        rmm::device_async_resource_ref mr)
+                                        cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return detail::substring_index(strings,
@@ -161,4 +162,4 @@ std::unique_ptr<column> substring_index(strings_column_view const& strings,
                                  cudf::get_default_stream(),
                                  mr);
 }
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

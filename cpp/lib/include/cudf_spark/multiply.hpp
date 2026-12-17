@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,9 +20,10 @@
 #include <cudf/utilities/default_stream.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/stream>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 /**
  * @brief Multiply two columns with overflow check if ANSI mode is enabled.
@@ -37,7 +38,7 @@ namespace spark_rapids_jni {
  * The left and right inputs MUST have the same data type, and have the same size.
  * MUST not enable both ANSI mode and TRY mode at the same time.
  *
- * @throws spark_rapids_jni::exception_with_row_index exception if it's ansi mode and overflow
+ * @throws cudf_spark_jni::exception_with_row_index exception if it's ansi mode and overflow
  * occurs.
  *
  * @param left_input The left input.
@@ -53,8 +54,8 @@ std::unique_ptr<cudf::column> multiply(
   cudf::column_view const& right_input,
   bool is_ansi_mode,
   bool is_try_mode,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Multiply a column and a scalar with overflow check if ANSI mode is enabled.
@@ -70,7 +71,7 @@ std::unique_ptr<cudf::column> multiply(
  * MUST not enable both ANSI mode and TRY mode at the same time.
  * Input types MUST be: int8, int16, int32, int64, float32, or float64.
  *
- * @throws spark_rapids_jni::exception_with_row_index exception if it's ansi mode and overflow
+ * @throws cudf_spark_jni::exception_with_row_index exception if it's ansi mode and overflow
  * occurs.
  *
  * @param left_input The left input.
@@ -86,8 +87,8 @@ std::unique_ptr<cudf::column> multiply(
   cudf::scalar const& right_input,
   bool is_ansi_mode,
   bool is_try_mode,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Multiply a scalar and a column with overflow check if ANSI mode is enabled.
@@ -103,7 +104,7 @@ std::unique_ptr<cudf::column> multiply(
  * MUST not enable both ANSI mode and TRY mode at the same time.
  * Input types MUST be: int8, int16, int32, int64, float32, or float64.
  *
- * @throws spark_rapids_jni::exception_with_row_index exception if it's ansi mode and overflow
+ * @throws cudf_spark_jni::exception_with_row_index exception if it's ansi mode and overflow
  * occurs.
  *
  * @param left_input The left input.
@@ -119,7 +120,7 @@ std::unique_ptr<cudf::column> multiply(
   cudf::column_view const& right_input,
   bool is_ansi_mode,
   bool is_try_mode,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni
