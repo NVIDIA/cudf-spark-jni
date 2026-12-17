@@ -265,7 +265,7 @@ cudf::size_type find_first_overflow_for_integral_type(cudf::column_view const& i
                                                       cudf::rounding_method method,
                                                       cuda::stream_ref stream)
 {
-  static_assert(std::is_integral_v<T>, "T must be an integral type");
+  static_assert(cuda::std::is_integral_v<T>, "T must be an integral type");
 
   // decimal_places >= 0: no overflow possible (returns identity)
   if (decimal_places >= 0) { return -1; }
@@ -302,7 +302,7 @@ struct find_overflow_dispatcher {
                              cudf::rounding_method method,
                              cuda::stream_ref stream) const
   {
-    if constexpr (std::is_integral_v<T>) {
+    if constexpr (cuda::std::is_integral_v<T>) {
       return find_first_overflow_for_integral_type<T>(input, decimal_places, method, stream);
     } else {
       JNI_FAIL("Unsupported type for overflow checking");

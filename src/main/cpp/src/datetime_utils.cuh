@@ -310,7 +310,7 @@ struct overflow_checker {
   }
 };
 
-namespace {
+namespace detail {
 
 /**
  * Daylight Saving Time (DST) rule, it's decoded from the Java TZDB file.
@@ -497,7 +497,7 @@ struct daylight_saving_time_utils {
   }
 };
 
-}  // namespace
+}  // namespace detail
 
 /**
  * @brief Convert the timestamp from/to UTC for the specified timezone.
@@ -574,21 +574,21 @@ __device__ static timestamp_type convert_timestamp(
   if (dst_integers_size > 0) {
     // it's DST timezone
     int64_t last_transition_value = transition_times[list_size - 1];
-    auto const [rule1, rule2]     = daylight_saving_time_utils::create_dst_rules(dst_integers);
+    auto const [rule1, rule2] = detail::daylight_saving_time_utils::create_dst_rules(dst_integers);
     if (epoch_seconds > last_transition_value) {
       int32_t offset_seconds;
       if (to_utc) {
         // search in local time
-        int year = date_time_utils::get_year(epoch_seconds);
-        offset_seconds =
-          daylight_saving_time_utils::get_offset_for_local_time(epoch_seconds, rule1, rule2);
+        int year       = date_time_utils::get_year(epoch_seconds);
+        offset_seconds = detail::daylight_saving_time_utils::get_offset_for_local_time(
+          epoch_seconds, rule1, rule2);
       } else {
         // search in UTC time
         auto const transition_offset = tz_transitions.element_offset(list_size - 1);
         int32_t last_offset          = utc_offsets.element<int32_t>(transition_offset);
         int year                     = date_time_utils::get_year(epoch_seconds + last_offset);
         offset_seconds =
-          daylight_saving_time_utils::get_offset_for_utc_time(epoch_seconds, rule1, rule2);
+          detail::daylight_saving_time_utils::get_offset_for_utc_time(epoch_seconds, rule1, rule2);
       }
       auto const offset = cuda::std::chrono::duration_cast<duration_type>(
         cudf::duration_s{static_cast<int64_t>(offset_seconds)});

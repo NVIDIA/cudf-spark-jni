@@ -1456,7 +1456,7 @@ TYPED_TEST(StringToIntegerTests, Ansi)
     {0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1});
   strings_column_view scv{strings};
 
-  constexpr bool is_signed_type = std::is_signed_v<TypeParam>;
+  constexpr bool is_signed_type = cuda::std::is_signed_v<TypeParam>;
 
   try {
     cudf_spark_jni::string_to_integer(

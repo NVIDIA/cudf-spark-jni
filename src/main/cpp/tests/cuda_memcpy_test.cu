@@ -245,7 +245,7 @@ TEST_F(CudaMemcpyTests, MixedCopyBatchSizeBoundary)
 TEST_F(CudaMemcpyTests, BatchFallbackLoopCopiesOnLegacyStream)
 {
   // The CUDA 13 batch path is skipped on the legacy default stream, exercising
-  // the per-copy cudaMemcpyAsync fallback loop for data integrity.
+  // the per-copy fallback copy loop for data integrity.
   auto const stream = cuda::stream_ref{cudaStreamLegacy};
 
   std::vector<std::size_t> const sizes = {kBlock, 3 * kBlock, 2 * kBlock};
@@ -429,8 +429,7 @@ TEST_F(CudaMemcpyTests, FallbackErrorDrainsEarlierPendingCopy)
   stream_drain_cleanup const drain_cleanup{stream};
   // Fill the device source asynchronously on the same stream so the bytes are resident
   // before the copies below are ordered after it.
-  ASSERT_EQ(cudaMemcpyAsync(src.data(), src_host.data(), kLarge, cudaMemcpyDefault, stream.get()),
-            cudaSuccess);
+  ASSERT_EQ(cudf_spark_jni::memcpy_async(src.data(), src_host.data(), kLarge, stream), cudaSuccess);
 
   ASSERT_EQ(cudaMemcpy(dst_host.data(), dst.data(), dst_host.size(), cudaMemcpyDefault),
             cudaSuccess);
