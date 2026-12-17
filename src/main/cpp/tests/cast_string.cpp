@@ -2267,10 +2267,10 @@ TYPED_TEST(StringToFloatTests, InfAndNoDigitAcrossWindows)
      pos_inf},
     {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}};
   for (bool ansi : {false, true}) {
-    auto const result = spark_rapids_jni::string_to_float(data_type{type_to_id<TypeParam>()},
-                                                          strings_column_view{valid_in},
-                                                          ansi,
-                                                          cudf::get_default_stream());
+    auto const result = cudf_spark_jni::string_to_float(data_type{type_to_id<TypeParam>()},
+                                                        strings_column_view{valid_in},
+                                                        ansi,
+                                                        cudf::get_default_stream());
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected_valid);
   }
 
@@ -2289,10 +2289,10 @@ TYPED_TEST(StringToFloatTests, InfAndNoDigitAcrossWindows)
                                                 "naninf"};
   auto const invalid_in =
     cudf::test::strings_column_wrapper{invalid_inputs.begin(), invalid_inputs.end()};
-  auto const result = spark_rapids_jni::string_to_float(data_type{type_to_id<TypeParam>()},
-                                                        strings_column_view{invalid_in},
-                                                        false,
-                                                        cudf::get_default_stream());
+  auto const result = cudf_spark_jni::string_to_float(data_type{type_to_id<TypeParam>()},
+                                                      strings_column_view{invalid_in},
+                                                      false,
+                                                      cudf::get_default_stream());
   EXPECT_EQ(result->null_count(), static_cast<size_type>(invalid_inputs.size()));
 }
 
