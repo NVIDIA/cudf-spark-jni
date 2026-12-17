@@ -450,7 +450,8 @@ public class CastStrings {
    * @param timeParserPolicy one of {@link #TIME_PARSER_POLICY_CORRECTED},
    *                         {@link #TIME_PARSER_POLICY_LEGACY}, or
    *                         {@link #TIME_PARSER_POLICY_EXCEPTION}.
-   * @throws CastException if CORRECTED rejects a row that LEGACY accepts under EXCEPTION policy.
+   * @throws CastException if CORRECTED rejects an ASCII row that LEGACY accepts under EXCEPTION
+   *                       policy.
    * @throws IllegalArgumentException if {@code timeParserPolicy} is invalid.
    * @throws ai.rapids.cudf.CudfException if the format is unsupported for the selected policy.
    * @return a timestamp_us column where invalid rows have nulls.
@@ -471,6 +472,9 @@ public class CastStrings {
    * @param failOnError whether a non-null input that cannot be parsed should throw.
    * @throws CastException for invalid non-null input when {@code failOnError} is true, or when
    *                       CORRECTED rejects a row that LEGACY accepts under EXCEPTION policy.
+   *                       Rows containing non-ASCII characters are never reported as
+   *                       disagreements, because {@code SimpleDateFormat} reads any Unicode
+   *                       decimal digit; callers must check those rows on the JVM.
    * @throws IllegalArgumentException if {@code timeParserPolicy} is invalid.
    * @return a timestamp_us column where invalid rows have nulls when {@code failOnError} is false.
    */

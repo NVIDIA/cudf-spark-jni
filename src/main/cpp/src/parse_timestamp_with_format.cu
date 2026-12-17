@@ -102,6 +102,16 @@ __device__ bool has_leading_newline(unsigned char const* p, int end)
   return probe < end && p[probe] == '\n';
 }
 
+// SimpleDateFormat reads any Unicode decimal digit. The device LEGACY parser reads only ASCII
+// digits, so it cannot decide a row with non-ASCII bytes in either direction.
+__device__ bool is_ascii(unsigned char const* p, int end)
+{
+  for (int i = 0; i < end; ++i) {
+    if (p[i] >= 0x80) { return false; }
+  }
+  return true;
+}
+
 // Year/month/day/hour/minute/second; defaults match cuDF strftime missing-field semantics.
 struct parsed_dt {
   int year           = 1970;
@@ -707,7 +717,8 @@ struct parse_with_format_fn {
       cuda::atomic_ref<uint32_t, cuda::thread_scope_device>{*first_error_row}.fetch_min(
         static_cast<uint32_t>(idx), cuda::memory_order_relaxed);
     }
-    if (first_disagreement_row != nullptr &&
+    // Rows with non-ASCII bytes are left to the caller's SimpleDateFormat check.
+    if (first_disagreement_row != nullptr && is_ascii(p, sv.size_bytes()) &&
         parse(p, sv.size_bytes(), legacy_tokens, true, parsed)) {
       cuda::atomic_ref<uint32_t, cuda::thread_scope_device>{*first_disagreement_row}.fetch_min(
         static_cast<uint32_t>(idx), cuda::memory_order_relaxed);

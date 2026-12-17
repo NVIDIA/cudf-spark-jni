@@ -340,7 +340,9 @@ struct timestamp_parse_timezone {
  * @param format Spark format pattern (e.g. `"yyyy-MM-dd HH:mm:ss"`).
  * @param legacy True for `LegacyTimeParserPolicy`, false for CORRECTED/EXCEPTION.
  * @param exception_policy If true, throw `cast_error` when CORRECTED rejects a row that LEGACY
- *                         accepts.
+ *                         accepts. Rows containing non-ASCII bytes are never reported as
+ *                         disagreements: Spark's LEGACY parser reads any Unicode decimal digit,
+ *                         so callers must check those rows with SimpleDateFormat.
  * @param fail_on_error If true, throw `cast_error` for any invalid non-null input.
  * @param options Compatibility options resolved from the caller's JDK formatter behavior.
  * @param stream Stream on which to operate.

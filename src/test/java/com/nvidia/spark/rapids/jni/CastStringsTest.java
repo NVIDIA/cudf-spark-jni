@@ -3031,6 +3031,35 @@ public class CastStringsTest {
   }
 
   @Test
+  void parseTimestampWithFormat_exceptionPolicyLeavesNonAsciiRowsToCaller() {
+    // SimpleDateFormat reads any Unicode decimal digit, so callers check these rows on the JVM.
+    // Spark returns null for the first row: LEGACY reads the day as 39.
+    try (ColumnVector in = ColumnVector.fromStrings(
+            "2024-05-3９", "2024-05-06é", "２０２４-05-06");
+        ColumnVector actual = CastStrings.parseTimestampWithFormat(
+            in, "yyyy-MM-dd", CastStrings.TIME_PARSER_POLICY_EXCEPTION);
+        ColumnVector expected = ColumnVector.timestampMicroSecondsFromBoxedLongs(
+            null, null, null)) {
+      AssertUtils.assertColumnsAreEqual(expected, actual);
+    }
+    try (ColumnVector in = ColumnVector.fromStrings(
+        "2024-05-3９", "2024-05-06é", "2024-05-06xxx")) {
+      CastException error = Assertions.assertThrows(CastException.class,
+          () -> CastStrings.parseTimestampWithFormat(
+              in, "yyyy-MM-dd", CastStrings.TIME_PARSER_POLICY_EXCEPTION));
+      Assertions.assertEquals(2, error.getRowWithError());
+      Assertions.assertTrue(error.isTimeParserPolicyDisagreement());
+    }
+    try (ColumnVector in = ColumnVector.fromStrings("2024053９", "20240506xxx")) {
+      CastException error = Assertions.assertThrows(CastException.class,
+          () -> CastStrings.parseTimestampWithFormat(
+              in, "yyyyMMdd", CastStrings.TIME_PARSER_POLICY_EXCEPTION, true));
+      Assertions.assertEquals(0, error.getRowWithError());
+      Assertions.assertFalse(error.isTimeParserPolicyDisagreement());
+    }
+  }
+
+  @Test
   void parseTimestampWithFormat_failOnErrorDistinguishesFirstInvalidFromDisagreement() {
     String[][] cases = {
         {"2024-05-06", "invalid", "2024-05-06xxx"},
