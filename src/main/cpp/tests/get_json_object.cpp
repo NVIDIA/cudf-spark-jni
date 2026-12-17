@@ -682,6 +682,70 @@ TEST_F(GetJsonObjectTest, PathEval_IndexPastInnerArrayEndKeepsOtherElements)
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from({"7"}), *into_object);
 }
 
+TEST_F(GetJsonObjectTest, PathEval_SingleWildcardSurrogateRawValueParity)
+{
+  // Spark's single-wildcard leaf goes through StringWriter and writeRawValue: a
+  // lone surrogate throws there and nulls the row, a valid pair stays raw
+  // 4-byte UTF-8, and a nested two-wildcard leaf is re-serialized through the
+  // escaping writer with the surrogate kept escaped.
+  auto const lone = run({"['\\uD800','ok']", "['\\uD83D\\uDE00','ok']"}, {wildcard_path()});
+  auto const expected_lone =
+    expected_column({std::string(), "[\"\xF0\x9F\x98\x80\",\"ok\"]"}, {false, true});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected_lone, *lone);
+
+  auto const nested = run({"[['\\uD800','ok']]"}, {wildcard_path(), wildcard_path()});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from({R"(["\uD800","ok"])"}), *nested);
+
+  // Quotes, backslashes, and control bytes re-escape inside the StringWriter
+  // buffer.
+  auto const escapes = run({"['a\"b','c\\\\d','e\\nf','g\\u0010h']"}, {wildcard_path()});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from({R"(["a\"b","c\\d","e\nf","g\u0010h"])"}), *escapes);
+
+  // Separators resume after a buffered leaf; a single match stays unwrapped but
+  // keeps quotes (writeRawValue writes the buffered text as-is).
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from({R"(["a","b"])", R"("hello")"}),
+                                 *run({"['a','b']", "['hello']"}, {wildcard_path()}));
+
+  // $[0][*] routes through the quoted branch with the outer generator: no
+  // StringWriter, so a lone surrogate re-escapes instead of nulling the row and
+  // a pair re-escapes too.
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(
+    col_from({R"(["\uD800","ok"])", R"(["\uD83D\uDE00","ok"])"}),
+    *run({"[['\\uD800','ok']]", "[['\\uD83D\\uDE00','ok']]"}, {index_path(0), wildcard_path()}));
+
+  // Case 6's StringWriter scope covers container descendants: a lone surrogate
+  // in a value or a field name nulls the row, a valid pair stays raw.
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(
+    expected_column({std::string(), "[{\"a\":\"\xF0\x9F\x98\x80\"},{\"a\":\"ok\"}]"},
+                    {false, true}),
+    *run({"[{\"a\":\"\\uD800\"},{\"a\":\"ok\"}]", "[{\"a\":\"\\uD83D\\uDE00\"},{\"a\":\"ok\"}]"},
+         {wildcard_path()}));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(
+    expected_column({std::string(), "[{\"\xF0\x9F\x98\x80\":1},{\"b\":2}]"}, {false, true}),
+    *run({"[{\"\\uD800\":1},{\"b\":2}]", "[{\"\\uD83D\\uDE00\":1},{\"b\":2}]"}, {wildcard_path()}));
+
+  // Wildcard and index paths nested under Case 6 inherit the StringWriter scope: a lone
+  // surrogate in a nested string nulls the row, a valid pair stays raw ($[*].a[*]).
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(
+    expected_column({std::string(), R"([["😀"],["ok"]])"}, {false, true}),
+    *run({"[{\"a\":[\"\\uD800\"]},{\"a\":[\"ok\"]}]",
+          "[{\"a\":[\"\\uD83D\\uDE00\"]},{\"a\":[\"ok\"]}]"},
+         {wildcard_path(), named_path("a"), wildcard_path()}));
+
+  // An index path under Case 6 ($[*][0] on a 2D array) keeps the scope too: the lone surrogate
+  // nulls, a valid pair stays raw.
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(
+    expected_column({std::string(), R"(["😀","ok"])"}, {false, true}),
+    *run({"[[\"\\uD800\"],[\"ok\"]]", "[[\"\\uD83D\\uDE00\"],[\"ok\"]]"},
+         {wildcard_path(), index_path(0)}));
+
+  // FLATTEN entered inside Case 6 keeps the raw-value scope for its own descendants.
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(
+    expected_column({std::string(), R"([["😀","ok"]])"}, {false, true}),
+    *run({"[[{\"a\":[\"\\uD800\",\"ok\"]}]]", "[[{\"a\":[\"\\uD83D\\uDE00\",\"ok\"]}]]"},
+         {wildcard_path(), wildcard_path(), wildcard_path(), named_path("a"), wildcard_path()}));
+}
+
 TEST_F(GetJsonObjectTest, PathEval_IndexAndWildcardPastInnerArrayEnd)
 {
   // $[*][1][*]: the quoted branch after an index. Element [1] has no index 1 and must fail

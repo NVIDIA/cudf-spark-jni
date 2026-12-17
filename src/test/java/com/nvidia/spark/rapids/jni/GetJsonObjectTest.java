@@ -1230,25 +1230,183 @@ public class GetJsonObjectTest {
     }
   }
 
-  // ---- getJsonObjectTest_LoneSurrogateUnderWildcardIsQuotedNotNulled ----
+  // ---- getJsonObjectTest_LoneSurrogateUnderWildcardMatchesSparkRawValue ----
   /**
-   * The nulling rule is limited to the raw scalar-leaf path: under a wildcard the leaf goes
-   * through the escaped writer instead, so a lone surrogate is re-emitted and the row survives.
+   * Under a single wildcard the leaf goes through Spark's StringWriter buffer and then
+   * writeRawValue: a lone surrogate makes that raw write throw and Spark nulls the whole row,
+   * while a valid surrogate pair stays raw 4-byte UTF-8. The nested two-wildcard route
+   * re-serializes through the escaping writer and keeps the lone surrogate escaped.
    */
   @Test
-  void getJsonObjectTest_LoneSurrogateUnderWildcardIsQuotedNotNulled() {
-    JSONUtils.PathInstructionJni[] query = new JSONUtils.PathInstructionJni[] {
+  void getJsonObjectTest_LoneSurrogateUnderWildcardMatchesSparkRawValue() {
+    JSONUtils.PathInstructionJni[] wildcardQuery = new JSONUtils.PathInstructionJni[] {
         wildcardPath()
     };
 
     // Two elements keep the outer array, so the surrogate sits beside a clean value.
     String JSON1 = "['\\uD800','ok']";
-    String expectedStr1 = "[\"\\uD800\",\"ok\"]";
-
     try (
         ColumnVector jsonCv = ColumnVector.fromStrings(JSON1);
-        ColumnVector expected = ColumnVector.fromStrings(expectedStr1);
-        ColumnVector actual = JSONUtils.getJsonObject(jsonCv, query)) {
+        ColumnVector expected = ColumnVector.fromStrings((String) null);
+        ColumnVector actual = JSONUtils.getJsonObject(jsonCv, wildcardQuery)) {
+      assertColumnsAreEqual(expected, actual);
+    }
+
+    // A valid surrogate pair survives writeRawValue as raw UTF-8, not re-escaped.
+    String JSON2 = "['\\uD83D\\uDE00','ok']";
+    String expectedStr2 = "[\"😀\",\"ok\"]";
+    try (
+        ColumnVector jsonCv = ColumnVector.fromStrings(JSON2);
+        ColumnVector expected = ColumnVector.fromStrings(expectedStr2);
+        ColumnVector actual = JSONUtils.getJsonObject(jsonCv, wildcardQuery)) {
+      assertColumnsAreEqual(expected, actual);
+    }
+
+    // A nested wildcard is not a single wildcard: the leaf is re-serialized with escapes.
+    JSONUtils.PathInstructionJni[] nestedQuery = new JSONUtils.PathInstructionJni[] {
+        wildcardPath(), wildcardPath()
+    };
+    String JSON3 = "[['\\uD800','ok']]";
+    String expectedStr3 = "[\"\\uD800\",\"ok\"]";
+    try (
+        ColumnVector jsonCv = ColumnVector.fromStrings(JSON3);
+        ColumnVector expected = ColumnVector.fromStrings(expectedStr3);
+        ColumnVector actual = JSONUtils.getJsonObject(jsonCv, nestedQuery)) {
+      assertColumnsAreEqual(expected, actual);
+    }
+
+    // A single wildcard match stays unwrapped but keeps its quotes.
+    String JSON4 = "['hello']";
+    try (
+        ColumnVector jsonCv = ColumnVector.fromStrings(JSON4);
+        ColumnVector expected = ColumnVector.fromStrings("\"hello\"");
+        ColumnVector actual = JSONUtils.getJsonObject(jsonCv, wildcardQuery)) {
+      assertColumnsAreEqual(expected, actual);
+    }
+
+    // Quotes, backslashes, and control bytes re-escape inside the StringWriter buffer.
+    String JSON5 = "['a\"b','c\\\\d','e\\nf','g\\u0010h']";
+    String expectedStr5 = "[\"a\\\"b\",\"c\\\\d\",\"e\\nf\",\"g\\u0010h\"]";
+    try (
+        ColumnVector jsonCv = ColumnVector.fromStrings(JSON5);
+        ColumnVector expected = ColumnVector.fromStrings(expectedStr5);
+        ColumnVector actual = JSONUtils.getJsonObject(jsonCv, wildcardQuery)) {
+      assertColumnsAreEqual(expected, actual);
+    }
+
+    // Separators resume after a buffered leaf, matching Jackson's array item handling.
+    String JSON6 = "['a','b']";
+    try (
+        ColumnVector jsonCv = ColumnVector.fromStrings(JSON6);
+        ColumnVector expected = ColumnVector.fromStrings("[\"a\",\"b\"]");
+        ColumnVector actual = JSONUtils.getJsonObject(jsonCv, wildcardQuery)) {
+      assertColumnsAreEqual(expected, actual);
+    }
+
+    // $[0][*] routes through Case 7 with the outer generator: no StringWriter, so a lone
+    // surrogate re-escapes instead of nulling the row.
+    JSONUtils.PathInstructionJni[] indexWildcardQuery = new JSONUtils.PathInstructionJni[] {
+        indexPath(0), wildcardPath()
+    };
+    String JSON7 = "[['\\uD800','ok']]";
+    String expectedStr7 = "[\"\\uD800\",\"ok\"]";
+    try (
+        ColumnVector jsonCv = ColumnVector.fromStrings(JSON7);
+        ColumnVector expected = ColumnVector.fromStrings(expectedStr7);
+        ColumnVector actual = JSONUtils.getJsonObject(jsonCv, indexWildcardQuery)) {
+      assertColumnsAreEqual(expected, actual);
+    }
+
+    // Case 6's StringWriter scope covers container descendants: a lone surrogate anywhere in
+    // the subtree nulls the row, a valid pair stays raw, and field names are checked too.
+    String JSON8 = "[{\"a\":\"\\uD800\"},{\"a\":\"ok\"}]";
+    try (
+        ColumnVector jsonCv = ColumnVector.fromStrings(JSON8);
+        ColumnVector expected = ColumnVector.fromStrings((String) null);
+        ColumnVector actual = JSONUtils.getJsonObject(jsonCv, wildcardQuery)) {
+      assertColumnsAreEqual(expected, actual);
+    }
+    String JSON9 = "[{\"a\":\"\\uD83D\\uDE00\"},{\"a\":\"ok\"}]";
+    String expectedStr9 = "[{\"a\":\"😀\"},{\"a\":\"ok\"}]";
+    try (
+        ColumnVector jsonCv = ColumnVector.fromStrings(JSON9);
+        ColumnVector expected = ColumnVector.fromStrings(expectedStr9);
+        ColumnVector actual = JSONUtils.getJsonObject(jsonCv, wildcardQuery)) {
+      assertColumnsAreEqual(expected, actual);
+    }
+    String JSON10 = "[{\"\\uD800\":1},{\"b\":2}]";
+    try (
+        ColumnVector jsonCv = ColumnVector.fromStrings(JSON10);
+        ColumnVector expected = ColumnVector.fromStrings((String) null);
+        ColumnVector actual = JSONUtils.getJsonObject(jsonCv, wildcardQuery)) {
+      assertColumnsAreEqual(expected, actual);
+    }
+    String JSON11 = "[{\"\\uD83D\\uDE00\":1},{\"b\":2}]";
+    String expectedStr11 = "[{\"😀\":1},{\"b\":2}]";
+    try (
+        ColumnVector jsonCv = ColumnVector.fromStrings(JSON11);
+        ColumnVector expected = ColumnVector.fromStrings(expectedStr11);
+        ColumnVector actual = JSONUtils.getJsonObject(jsonCv, wildcardQuery)) {
+      assertColumnsAreEqual(expected, actual);
+    }
+
+    // Wildcard and index paths nested under Case 6 inherit the StringWriter scope: a lone
+    // surrogate in a nested string nulls the row, a valid pair stays raw.
+    JSONUtils.PathInstructionJni[] nestedWildcardQuery = new JSONUtils.PathInstructionJni[] {
+        wildcardPath(), namedPath("a"), wildcardPath()
+    };
+    String JSON14 = "[{\"a\":[\"\\uD800\"]},{\"a\":[\"ok\"]}]";
+    try (
+        ColumnVector jsonCv = ColumnVector.fromStrings(JSON14);
+        ColumnVector expected = ColumnVector.fromStrings((String) null);
+        ColumnVector actual = JSONUtils.getJsonObject(jsonCv, nestedWildcardQuery)) {
+      assertColumnsAreEqual(expected, actual);
+    }
+    String JSON15 = "[{\"a\":[\"\\uD83D\\uDE00\"]},{\"a\":[\"ok\"]}]";
+    String expectedStr15 = "[[\"😀\"],[\"ok\"]]";
+    try (
+        ColumnVector jsonCv = ColumnVector.fromStrings(JSON15);
+        ColumnVector expected = ColumnVector.fromStrings(expectedStr15);
+        ColumnVector actual = JSONUtils.getJsonObject(jsonCv, nestedWildcardQuery)) {
+      assertColumnsAreEqual(expected, actual);
+    }
+
+    JSONUtils.PathInstructionJni[] indexUnderWildcardQuery = new JSONUtils.PathInstructionJni[] {
+        wildcardPath(), indexPath(0)
+    };
+    String JSON16 = "[[\"\\uD800\"],[\"ok\"]]";
+    try (
+        ColumnVector jsonCv = ColumnVector.fromStrings(JSON16);
+        ColumnVector expected = ColumnVector.fromStrings((String) null);
+        ColumnVector actual = JSONUtils.getJsonObject(jsonCv, indexUnderWildcardQuery)) {
+      assertColumnsAreEqual(expected, actual);
+    }
+    String JSON17 = "[[\"\\uD83D\\uDE00\"],[\"ok\"]]";
+    String expectedStr17 = "[\"😀\",\"ok\"]";
+    try (
+        ColumnVector jsonCv = ColumnVector.fromStrings(JSON17);
+        ColumnVector expected = ColumnVector.fromStrings(expectedStr17);
+        ColumnVector actual = JSONUtils.getJsonObject(jsonCv, indexUnderWildcardQuery)) {
+      assertColumnsAreEqual(expected, actual);
+    }
+
+    // FLATTEN entered inside Case 6 keeps the raw-value scope for its own descendants.
+    JSONUtils.PathInstructionJni[] flattenInWildcardQuery = new JSONUtils.PathInstructionJni[] {
+        wildcardPath(), wildcardPath(), wildcardPath(), namedPath("a"), wildcardPath()
+    };
+    String JSON12 = "[[{\"a\":[\"\\uD800\",\"ok\"]}]]";
+    try (
+        ColumnVector jsonCv = ColumnVector.fromStrings(JSON12);
+        ColumnVector expected = ColumnVector.fromStrings((String) null);
+        ColumnVector actual = JSONUtils.getJsonObject(jsonCv, flattenInWildcardQuery)) {
+      assertColumnsAreEqual(expected, actual);
+    }
+    String JSON13 = "[[{\"a\":[\"\\uD83D\\uDE00\",\"ok\"]}]]";
+    String expectedStr13 = "[[\"😀\",\"ok\"]]";
+    try (
+        ColumnVector jsonCv = ColumnVector.fromStrings(JSON13);
+        ColumnVector expected = ColumnVector.fromStrings(expectedStr13);
+        ColumnVector actual = JSONUtils.getJsonObject(jsonCv, flattenInWildcardQuery)) {
       assertColumnsAreEqual(expected, actual);
     }
   }

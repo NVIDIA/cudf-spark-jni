@@ -37,7 +37,13 @@ enum class escape_style {
   // Adds quotes and re-escapes: a lone double quote becomes four bytes, a control char takes its
   // short or \u00XX form, and a surrogate code unit re-emits as an uppercase \uXXXX escape, while
   // other Unicode stays decoded.
-  ESCAPED
+  ESCAPED,
+  // Jackson's StringWriter buffer: identical escaping to ESCAPED (quotes plus `"`/`\`/control
+  // re-escapes) except surrogates and astral UTF-8, where a lone surrogate reports itself through
+  // has_lone_surrogate instead of emitting an escape, because the buffered content later goes
+  // through writeRawValue, where UTF8JsonGenerator throws "Split surrogate on writeRaw() input"
+  // on one and Spark nulls the row; a valid surrogate pair encodes as raw 4-byte UTF-8.
+  RAW
 };
 
 // Increasing this limit requires widening context_stack.
@@ -1230,14 +1236,14 @@ class json_parser_impl {
       return matched;
     } else {
       auto const [success, matched, end] =
-        IsValueString ? try_parse_string<false>(str_reader,
-                                                char_range_reader{char_range::null()},
-                                                nullptr,
-                                                -1,
-                                                0,
-                                                0u,
-                                                &token_has_lone_surrogate)
-                      : try_parse_string<true>(str_reader, char_range_reader{to_match});
+        try_parse_string<!IsValueString>(
+          str_reader,
+          char_range_reader{IsValueString ? char_range::null() : to_match},
+          nullptr,
+          -1,
+          0,
+          0u,
+          &token_has_lone_surrogate);
       if (!success) {
         set_current_error();
         return false;
@@ -1391,14 +1397,20 @@ class json_parser_impl {
 
   /**
    * Decodes a previously validated quoted token and consumes its closing quote in the local reader.
-   * A null destination only counts bytes. UNESCAPED omits quotes; ESCAPED emits double quotes and
-   * re-escapes controls, simple escapes, and decoded quotes and backslashes. Unicode escapes
-   * decode in either style, except that under ESCAPED every surrogate code unit re-emits as its
-   * own uppercase escape and a decoded quote, backslash, or control re-escapes.
+   * A null destination only counts bytes. UNESCAPED omits quotes; ESCAPED and RAW emit double
+   * quotes and re-escape controls, simple escapes, and decoded quotes and backslashes. Unicode
+   * escapes decode in either style, except that under ESCAPED every surrogate code unit re-emits
+   * as its own uppercase escape and a decoded quote, backslash, or control re-escapes. RAW matches
+   * ESCAPED except for surrogates: a valid pair or raw 4-byte astral sequence writes raw UTF-8,
+   * and a lone surrogate reports through has_lone_surrogate instead of emitting an escape. The
+   * token-level flag carries the report from try_parse_string to the RAW gates; write_string
+   * passes nullptr, so a RAW write through it cannot distinguish a lone surrogate.
    * Every sequence the JDK UTF-8 decoder accepts copies through unchanged; a malformed run
    * rewrites to the three U+FFFD bytes in both styles, so the output can outgrow the token.
    * Invalid input can return a partial byte count; callers must validate before using this writer.
    */
+  // Lone-surrogate reporting goes through the parser's token-level flag
+  // (current_token_has_lone_surrogate), which every RAW caller gates on.
   static __device__ inline int write_string(char_range_reader& str,
                                             char* copy_destination,
                                             escape_style w_style)
@@ -1407,7 +1419,7 @@ class json_parser_impl {
     char const quote_char = str.current_char();
     int output_size_bytes = 0;
 
-    if (escape_style::ESCAPED == w_style) {
+    if (escape_style::UNESCAPED != w_style) {
       output_size_bytes++;
       if (nullptr != copy_destination) { *copy_destination++ = '"'; }
     }
@@ -1416,7 +1428,7 @@ class json_parser_impl {
 
     // A double quote inside single quotes must stop the copy so quoted output can escape it.
     {
-      bool const stop_on_plain_quote = (escape_style::ESCAPED == w_style);
+      bool const stop_on_plain_quote = (escape_style::UNESCAPED != w_style);
       int const copied =
         swar_safe_run<true, true>(str, copy_destination, quote_char, stop_on_plain_quote);
       output_size_bytes += copied;
@@ -1429,7 +1441,7 @@ class json_parser_impl {
       if (c == quote_char) {
         str.next();
 
-        if (escape_style::ESCAPED == w_style) {
+        if (escape_style::UNESCAPED != w_style) {
           output_size_bytes++;
           if (nullptr != copy_destination) { *copy_destination++ = '"'; }
         }
@@ -1437,6 +1449,7 @@ class json_parser_impl {
         return output_size_bytes;
       } else if (v >= 0 && v < 32) {
         if (escape_style::UNESCAPED == w_style) {
+          // UNESCAPED copies the raw control byte; the re-serialized forms escape it.
           output_size_bytes++;
           if (copy_destination != nullptr) { *copy_destination++ = str.current_char(); }
         } else {
@@ -1469,7 +1482,7 @@ class json_parser_impl {
         output_size_bytes += written;
       } else {
         // Quoted output escapes a double quote inside single quotes: 'A"' becomes "A\"".
-        if ('\"' == c && escape_style::ESCAPED == w_style) {
+        if ('\"' == c && escape_style::UNESCAPED != w_style) {
           if (copy_destination != nullptr) { *copy_destination++ = '\\'; }
           output_size_bytes++;
         }
@@ -1600,6 +1613,9 @@ class json_parser_impl {
   }
 
   // Starts after a backslash; accepts escaped apostrophes/slashes and advances past the escape.
+  // Initialize non-null has_lone_surrogate to false; it reports a `\uXXXX` escape that decoded
+  // to an unpaired surrogate. write_string passes nullptr (the writer cannot distinguish a lone
+  // surrogate); only try_parse_string forwards the parser's token-level flag through it.
   static __device__ inline bool try_skip_escape_part(char_range_reader& str,
                                                      char_range_reader& to_match,
                                                      char*& copy_dest,
@@ -1608,15 +1624,15 @@ class json_parser_impl {
                                                      bool& matched_field_name,
                                                      bool* has_lone_surrogate)
   {
-    // try_skip_unicode writes through its own flag reference, so the optional caller pointer
-    // unwraps to it; without one a local receives the flag, and readers keep it token-local.
+    // try_skip_unicode writes through its own flag reference; without a caller pointer a local
+    // receives the report, and a discarded local must not silently drop it.
     bool local_lone_surrogate = false;
     if (!str.is_empty()) {
       char const c = str.current_char();
       switch (c) {
         case '\"':
           if (nullptr != copy_dest && escape_style::UNESCAPED == w_style) { *copy_dest++ = c; }
-          if (escape_style::ESCAPED == w_style) {
+          if (escape_style::UNESCAPED != w_style) {
             if (copy_dest != nullptr) {
               *copy_dest++ = '\\';
               *copy_dest++ = '"';
@@ -1636,7 +1652,7 @@ class json_parser_impl {
           return true;
         case '\\':
           if (nullptr != copy_dest && escape_style::UNESCAPED == w_style) { *copy_dest++ = c; }
-          if (escape_style::ESCAPED == w_style) {
+          if (escape_style::UNESCAPED != w_style) {
             if (copy_dest != nullptr) {
               *copy_dest++ = '\\';
               *copy_dest++ = '\\';
@@ -1655,7 +1671,7 @@ class json_parser_impl {
           return true;
         case 'b':
           if (nullptr != copy_dest && escape_style::UNESCAPED == w_style) { *copy_dest++ = '\b'; }
-          if (escape_style::ESCAPED == w_style) {
+          if (escape_style::UNESCAPED != w_style) {
             if (copy_dest != nullptr) {
               *copy_dest++ = '\\';
               *copy_dest++ = 'b';
@@ -1668,7 +1684,7 @@ class json_parser_impl {
           return true;
         case 'f':
           if (nullptr != copy_dest && escape_style::UNESCAPED == w_style) { *copy_dest++ = '\f'; }
-          if (escape_style::ESCAPED == w_style) {
+          if (escape_style::UNESCAPED != w_style) {
             if (copy_dest != nullptr) {
               *copy_dest++ = '\\';
               *copy_dest++ = 'f';
@@ -1681,7 +1697,7 @@ class json_parser_impl {
           return true;
         case 'n':
           if (nullptr != copy_dest && escape_style::UNESCAPED == w_style) { *copy_dest++ = '\n'; }
-          if (escape_style::ESCAPED == w_style) {
+          if (escape_style::UNESCAPED != w_style) {
             if (copy_dest != nullptr) {
               *copy_dest++ = '\\';
               *copy_dest++ = 'n';
@@ -1694,7 +1710,7 @@ class json_parser_impl {
           return true;
         case 'r':
           if (nullptr != copy_dest && escape_style::UNESCAPED == w_style) { *copy_dest++ = '\r'; }
-          if (escape_style::ESCAPED == w_style) {
+          if (escape_style::UNESCAPED != w_style) {
             if (copy_dest != nullptr) {
               *copy_dest++ = '\\';
               *copy_dest++ = 'r';
@@ -1707,7 +1723,7 @@ class json_parser_impl {
           return true;
         case 't':
           if (nullptr != copy_dest && escape_style::UNESCAPED == w_style) { *copy_dest++ = '\t'; }
-          if (escape_style::ESCAPED == w_style) {
+          if (escape_style::UNESCAPED != w_style) {
             if (copy_dest != nullptr) {
               *copy_dest++ = '\\';
               *copy_dest++ = 't';
@@ -1857,12 +1873,15 @@ class json_parser_impl {
   /**
    * Starts after \u; reads four hex digits.
    * Pairs a high surrogate only with an immediately following \u low surrogate.
-   * E.g. \uD83E\uDD66 becomes U+1F966. Under UNESCAPED an unpaired surrogate is encoded directly,
-   * which leaves structurally invalid UTF-8; the unescaped raw-leaf caller gates on
-   * current_token_has_lone_surrogate and Spark nulls that row instead of writing it. Under
+   * E.g. \uD83E\uDD66 becomes U+1F966. Under UNESCAPED and RAW an unpaired surrogate is encoded
+   * directly, which leaves structurally invalid UTF-8; those callers gate on the reported
+   * lone-surrogate flag (token state or has_lone_surrogate) and Spark nulls the row instead of
+   * writing it. Under
    * ESCAPED every surrogate code unit, valid pair or not, re-emits as its own uppercase \uXXXX
    * escape, and a decoded quote, backslash, or control re-escapes, so the re-serialized output is
-   * valid JSON. A lone surrogate also matches no field name: Spark compares names as UTF-16 code
+   * valid JSON. Under RAW a valid pair writes the same four UTF-8 bytes as UNESCAPED, and a lone
+   * surrogate sets the flag without changing those best-effort bytes. A lone surrogate also
+   * matches no field name: Spark compares names as UTF-16 code
    * unit sequences, and the decoded character this writer would emit cannot round-trip through
    * UTF-8, so no query key can contain it.
    */
@@ -1925,17 +1944,18 @@ class json_parser_impl {
       }
       return true;
     }
-    // An unpaired surrogate has no UTF-8 encoding: flag it so the raw leaf caller can null the
-    // row, and let the caller below still write the best-effort bytes. A consumed pair has both
-    // units — ESCAPED re-emitted it above, UNESCAPED writes the combined code point below — and
-    // must never flag, or a valid astral value would null its row (testUCS2Surrogates).
+    // An unpaired surrogate has no UTF-8 encoding: flag it so the raw leaf and StringWriter
+    // callers can null the row, and let the caller below still write the best-effort bytes. A
+    // consumed pair has both units — ESCAPED re-emitted it above, UNESCAPED and RAW write the
+    // combined code point below — and must never flag, or a valid astral value would null its
+    // row (testUCS2Surrogates).
     if (!has_surrogate_pair && first_code_unit >= 0xD800 && first_code_unit <= 0xDFFF) {
       has_lone_surrogate = true;
     }
 
     // Only the last branch needs the decoded UTF-8 bytes; the ESCAPED surrogate forms above write
     // pure ASCII. Field-name matching sits there because it compares those same bytes.
-    if (w_style == escape_style::ESCAPED && (code_point == '"' || code_point == '\\')) {
+    if (w_style != escape_style::UNESCAPED && (code_point == '"' || code_point == '\\')) {
       output_size_bytes += 2;
       if (copy_dest != nullptr) {
         *copy_dest++ = '\\';
@@ -1943,7 +1963,7 @@ class json_parser_impl {
       }
       return true;
     }
-    if (w_style == escape_style::ESCAPED && code_point < 32) {
+    if (w_style != escape_style::UNESCAPED && code_point < 32) {
       auto const escaped_size = escape_char(static_cast<unsigned char>(code_point), copy_dest);
       output_size_bytes += escaped_size;
       if (copy_dest != nullptr) { copy_dest += escaped_size; }
@@ -2321,9 +2341,9 @@ class json_parser_impl {
   /**
    * Returns bytes written or counted for the current token without advancing parser state.
    * A null destination only counts bytes; strings follow style, numbers normalize in either style.
-   * UNESCAPED omits quotes; ESCAPED emits double quotes and re-escapes controls, simple escapes,
-   * decoded quotes and backslashes, and every surrogate code unit; a raw astral character becomes
-   * its surrogate-pair escape.
+   * UNESCAPED omits quotes; ESCAPED and RAW emit double quotes and re-escape controls, simple
+   * escapes, and decoded quotes and backslashes; under ESCAPED every surrogate code unit re-emits
+   * as its own escape while RAW writes a valid pair or raw astral sequence as raw UTF-8.
    * Unicode escapes decode in either style.
    * E.g. \u4E2D\u56FD becomes six bytes: E4 B8 AD E5 9B BD; quoted output adds two bytes.
    * ESCAPED: a lone double quote becomes four bytes (quote, backslash, quote, quote).
@@ -2384,11 +2404,14 @@ class json_parser_impl {
   /**
    * Serializes one value with normalized tokens and separators, not a verbatim source copy.
    * A null destination counts bytes; containers advance to their matching close token.
+   * Under escape_style::RAW a lone surrogate in any string leaf or field name fails the copy the
+   * way Spark's StringWriter-backed raw write does.
    * Returns {false, sum_copy_len} when the copy itself fails midway through a container — the
    * count covers the bytes written before the error and must reach the out-of-bound check —
    * and {false, 0} for invalid tokens or malformed children; partial writes are invalid.
    */
-  __device__ cuda::std::pair<bool, size_t> copy_current_structure(char* copy_to)
+  __device__ cuda::std::pair<bool, size_t> copy_current_structure(
+    char* copy_to, escape_style style = escape_style::ESCAPED)
   {
     switch (current_token) {
       case json_token::INIT:
@@ -2403,7 +2426,11 @@ class json_parser_impl {
       case json_token::VALUE_TRUE:
       case json_token::VALUE_FALSE:
       case json_token::VALUE_NULL: {
-        size_t copy_len = write_token_text(copy_to, escape_style::ESCAPED);
+        if (style == escape_style::RAW && current_token == json_token::VALUE_STRING &&
+            current_token_has_lone_surrogate()) {
+          return {false, 0};
+        }
+        size_t copy_len = write_token_text(copy_to, style);
         return {true, copy_len};
       }
       case json_token::START_ARRAY:
@@ -2431,7 +2458,14 @@ class json_parser_impl {
             sum_copy_len++;
             if (nullptr != copy_to) { *copy_to++ = separator; }
           }
-          len = write_token_text(copy_to, escape_style::ESCAPED);
+          // The flag survives non-string tokens, so gate on the token kinds that set it.
+          if (style == escape_style::RAW &&
+              (current_token == json_token::VALUE_STRING ||
+               current_token == json_token::FIELD_NAME) &&
+              current_token_has_lone_surrogate()) {
+            return {false, sum_copy_len};
+          }
+          len = write_token_text(copy_to, style);
           sum_copy_len += len;
           if (nullptr != copy_to) { copy_to += len; }
 

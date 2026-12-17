@@ -119,9 +119,14 @@ __device__ inline void set_device_flag(int8_t* flag)
   ref.store(1, cuda::memory_order_relaxed);
 }
 
-// Mirrors Spark's WriteStyle: RAW writes the bare decoded leaf (the writeRaw branch), QUOTED
-// buffers it through the escaping writer, FLATTEN unwraps one array level. A raw string leaf
-// that cannot survive writeRaw (a lone surrogate) nulls the row instead of emitting it.
+// Mirrors Spark's WriteStyle: RAW writes the bare decoded leaf (the writeRaw
+// branch), QUOTED buffers it through the escaping writer, FLATTEN unwraps one
+// array level. A raw string leaf that cannot survive writeRaw (a lone
+// surrogate) nulls the row instead of emitting it. Case 6 buffers each match
+// through a StringWriter-like child block and re-emits it with writeRawValue:
+// escape_style::RAW keeps valid surrogate pairs as raw UTF-8 but reports a lone
+// one so the row nulls, matching what Spark's writeRawValue then does to the
+// buffered text.
 enum class write_style : int8_t { RAW, QUOTED, FLATTEN };
 
 struct path_instruction {
@@ -195,13 +200,15 @@ class json_generator {
   }
 
   // Both parser variants validate children through the matching close.
-  __device__ bool copy_current_structure(json_parser& parser, char* out_begin)
+  __device__ bool copy_current_structure(json_parser& parser,
+                                         char* out_begin,
+                                         escape_style style = escape_style::ESCAPED)
   {
     try_write_separator(out_begin);
 
     if (array_depth > 0) { is_curr_array_empty = false; }
 
-    auto [b, copy_len] = parser.copy_current_structure(out_begin + offset + output_len);
+    auto [b, copy_len] = parser.copy_current_structure(out_begin + offset + output_len, style);
     output_len += copy_len;
     return b;
   }
@@ -213,10 +220,25 @@ class json_generator {
   __device__ bool write_raw(json_parser& parser, char* out_begin)
   {
     if (parser.current_token_has_lone_surrogate()) { return false; }
-
+    // A raw leaf closes out an array element like any other write, even though its own write
+    // adds no separator at a root leaf.
     if (array_depth > 0) { is_curr_array_empty = false; }
-
     auto copied = parser.write_token_text(out_begin + offset + output_len, escape_style::UNESCAPED);
+    output_len += copied;
+    return true;
+  }
+
+  // StringWriter-buffered leaf write under a single wildcard: Spark routes the
+  // decoded string through StringWriter and writeRawValue, so it escapes like
+  // ESCAPED except surrogates/astral UTF-8 (kept raw), and a lone surrogate
+  // throws there and nulls the row. It also resumes array accounting like every
+  // other element write, or `['a','b']` under $[*] loses its comma.
+  __device__ bool write_string_value(json_parser& parser, char* out_begin)
+  {
+    if (parser.current_token_has_lone_surrogate()) { return false; }
+    try_write_separator(out_begin);
+    if (array_depth > 0) { is_curr_array_empty = false; }
+    auto copied = parser.write_token_text(out_begin + offset + output_len, escape_style::RAW);
     output_len += copied;
     return true;
   }
@@ -276,9 +298,6 @@ class json_generator {
 
   __device__ inline int get_offset() const { return offset; }
   __device__ inline int get_output_len() const { return output_len; }
-
-  // Discard failed output logically; stale bytes in the shared buffer are not erased.
-  __device__ inline void set_output_len_zero() { output_len = 0; }
 
   __device__ inline void set_output_len(size_t len) { output_len = len; }
 
@@ -352,6 +371,10 @@ struct context {
   evaluation_case_path case_path;
   json_token token;
   write_style style;
+  // Case 6 re-emits every descendant through writeRawValue, so a leaf or
+  // container copied under it escapes like a raw leaf; inherited by all
+  // children pushed inside Case 6's scope.
+  bool buffered_raw_value;
   // One-time setup must not repeat when a child returns to this context.
   bool is_first_enter;
   bool task_is_done;
@@ -402,36 +425,49 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
   auto const push_context = [&](evaluation_case_path _case_path,
                                 json_generator _g,
                                 write_style _style,
-                                cudf::device_span<path_instruction const> _path) {
+                                cudf::device_span<path_instruction const> _path,
+                                bool _buffered_raw_value) {
     if (stack_size > MAX_JSON_PATH_DEPTH) {
       set_device_flag(max_path_depth_exceeded);
       // The host rejects this batch, so partial output need not be repaired.
       return;
     }
-    auto& ctx          = stack[stack_size++];
-    ctx.g              = cuda::std::move(_g);
-    ctx.path           = cuda::std::move(_path);
-    ctx.dirty          = 0;
-    ctx.case_path      = _case_path;
-    ctx.token          = p.get_current_token();
-    ctx.style          = _style;
-    ctx.is_first_enter = true;
-    ctx.task_is_done   = false;
+    auto& ctx              = stack[stack_size++];
+    ctx.g                  = cuda::std::move(_g);
+    ctx.path               = cuda::std::move(_path);
+    ctx.dirty              = 0;
+    ctx.case_path          = _case_path;
+    ctx.token              = p.get_current_token();
+    ctx.style              = _style;
+    ctx.buffered_raw_value = _buffered_raw_value;
+    ctx.is_first_enter     = true;
+    ctx.task_is_done       = false;
   };
 
-  push_context(evaluation_case_path::INVALID, json_generator{0}, write_style::RAW, path_commands);
+  push_context(evaluation_case_path::INVALID,
+               json_generator{0},
+               write_style::RAW,
+               path_commands,
+               /* buffered_raw_value */ false);
 
   while (stack_size > 0) {
     auto& ctx = stack[stack_size - 1];
     if (!ctx.task_is_done) {
-      // Case 1: terminal string with raw output. A lone surrogate makes Spark's writeRaw throw,
-      // which the evaluator catches per row: the whole row nulls and never aborts the batch.
+      // Case 1: terminal string. A lone surrogate makes Spark's writeRaw (RAW)
+      // or the StringWriter-backed writeRawValue under Case 6's buffered bit
+      // throw, which the evaluator catches per row: the whole row nulls and
+      // never aborts the batch. The write extent stays untouched so retry
+      // sizing still covers earlier writes in this buffer.
       if (json_token::VALUE_STRING == ctx.token && path_is_empty(ctx.path.size()) &&
-          ctx.style == write_style::RAW) {
-        if (!ctx.g.write_raw(p, out_buf)) {
-          ctx.g.set_output_len_zero();
-          return parse_failure(ctx.g);
-        }
+          ctx.style == write_style::RAW && !ctx.buffered_raw_value) {
+        if (!ctx.g.write_raw(p, out_buf)) { return parse_failure(ctx.g); }
+        ctx.dirty        = 1;
+        ctx.task_is_done = true;
+      }
+      // Case 1b: terminal string buffered under Case 6's StringWriter.
+      else if (json_token::VALUE_STRING == ctx.token && path_is_empty(ctx.path.size()) &&
+               ctx.buffered_raw_value) {
+        if (!ctx.g.write_string_value(p, out_buf)) { return parse_failure(ctx.g); }
         ctx.dirty        = 1;
         ctx.task_is_done = true;
       }
@@ -443,14 +479,18 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
           push_context(evaluation_case_path::START_ARRAY___EMPTY_PATH___FLATTEN_STYLE,
                        ctx.g,
                        ctx.style,
-                       cudf::device_span<path_instruction const>{});
+                       cudf::device_span<path_instruction const>{},
+                       ctx.buffered_raw_value);
         } else {
           ctx.task_is_done = true;
         }
       }
       // Case 3: terminal value.
       else if (path_is_empty(ctx.path.size())) {
-        if (!(ctx.g.copy_current_structure(p, out_buf))) { return parse_failure(ctx.g); }
+        if (!(ctx.g.copy_current_structure(
+              p, out_buf, ctx.buffered_raw_value ? escape_style::RAW : escape_style::ESCAPED))) {
+          return parse_failure(ctx.g);
+        }
         ctx.dirty        = 1;
         ctx.task_is_done = true;
       }
@@ -491,7 +531,8 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
               push_context(evaluation_case_path::START_OBJECT___MATCHED_NAME_PATH,
                            ctx.g,
                            ctx.style,
-                           {ctx.path.data() + 1, ctx.path.size() - 1});
+                           {ctx.path.data() + 1, ctx.path.size() - 1},
+                           ctx.buffered_raw_value);
               found_expected_child = true;
               break;
             }
@@ -523,7 +564,8 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
           push_context(evaluation_case_path::START_ARRAY___MATCHED_DOUBLE_WILDCARD,
                        ctx.g,
                        write_style::FLATTEN,
-                       {ctx.path.data() + 2, ctx.path.size() - 2});
+                       {ctx.path.data() + 2, ctx.path.size() - 2},
+                       ctx.buffered_raw_value);
         } else {
           ctx.g.write_end_array(out_buf);
           ctx.task_is_done = true;
@@ -559,16 +601,19 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
           push_context(evaluation_case_path::START_ARRAY___MATCHED_WILDCARD___STYLE_NOT_QUOTED,
                        child_g,
                        next_style,
-                       {ctx.path.data() + 1, ctx.path.size() - 1});
+                       {ctx.path.data() + 1, ctx.path.size() - 1},
+                       /* buffered_raw_value */ true);
         } else {
           char* child_g_start = out_buf + child_g.get_offset();
           int child_g_len     = child_g.get_output_len();
           if (ctx.dirty > 1) {
-            ctx.g.write_child_raw_value(
-              child_g_start, child_g_len, /* write_outer_array_tokens */ true);
+            ctx.g.write_child_raw_value(child_g_start,
+                                        child_g_len,
+                                        /* write_outer_array_tokens */ true);
           } else if (ctx.dirty == 1) {
-            ctx.g.write_child_raw_value(
-              child_g_start, child_g_len, /* write_outer_array_tokens */ false);
+            ctx.g.write_child_raw_value(child_g_start,
+                                        child_g_len,
+                                        /* write_outer_array_tokens */ false);
           }
 
           ctx.task_is_done = true;
@@ -587,7 +632,8 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
           push_context(evaluation_case_path::START_ARRAY___MATCHED_WILDCARD,
                        ctx.g,
                        write_style::QUOTED,
-                       {ctx.path.data() + 1, ctx.path.size() - 1});
+                       {ctx.path.data() + 1, ctx.path.size() - 1},
+                       ctx.buffered_raw_value);
         } else {
           ctx.g.write_end_array(out_buf);
           ctx.task_is_done = true;
@@ -619,7 +665,8 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
           push_context(evaluation_case_path::START_ARRAY___MATCHED_INDEX_AND_WILDCARD,
                        ctx.g,
                        write_style::QUOTED,
-                       {ctx.path.data() + 1, ctx.path.size() - 1});
+                       {ctx.path.data() + 1, ctx.path.size() - 1},
+                       ctx.buffered_raw_value);
         }
       }
       // Case 9: array index.
@@ -647,7 +694,8 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
           push_context(evaluation_case_path::START_ARRAY___MATCHED_INDEX,
                        ctx.g,
                        ctx.style,
-                       {ctx.path.data() + 1, ctx.path.size() - 1});
+                       {ctx.path.data() + 1, ctx.path.size() - 1},
+                       ctx.buffered_raw_value);
         }
       }
       // Case 12: no match.
@@ -1923,7 +1971,7 @@ __launch_bounds__(k_merged_block_size, k_merged_min_blocks_per_sm) JNI_KERNEL
                 certify_raw_subtree(value.data(), value.size()))) {
       chars = value.data();
       size  = value.size();
-    } else if (rec.kind == k_merged_kind_string || rec.kind == k_merged_kind_string_raw) {
+    } else if (rec.kind == k_merged_kind_string) {
       char_range_reader reader{value};
       size = json_parser::write_string(reader, dest, escape_style::UNESCAPED);
     } else if (rec.kind == k_merged_kind_lone_string) {
