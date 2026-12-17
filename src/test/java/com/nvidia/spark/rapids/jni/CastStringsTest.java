@@ -3210,6 +3210,23 @@ public class CastStringsTest {
           () -> CastStrings.parseTimestampWithFormat(in, "a HH", false));
       Assertions.assertThrows(CudfException.class,
           () -> CastStrings.parseTimestampWithFormat(in, "a a", false));
+      for (String format : new String[]{"mm:mm a", "a mm:mm", "yyyy/yyyy a"}) {
+        for (int policy : new int[]{CastStrings.TIME_PARSER_POLICY_CORRECTED,
+            CastStrings.TIME_PARSER_POLICY_LEGACY, CastStrings.TIME_PARSER_POLICY_EXCEPTION}) {
+          Assertions.assertThrows(CudfException.class, () -> {
+            try (ColumnVector ignored =
+                CastStrings.parseTimestampWithFormat(in, format, policy)) {
+              // Close an unexpected successful result before reporting the failure.
+            }
+          });
+        }
+        Assertions.assertThrows(CudfException.class, () -> {
+          try (ColumnVector ignored =
+              CastStrings.parseTimestampWithFormatChecked(in, format, ZoneOffset.UTC)) {
+            // Close an unexpected successful result before reporting the failure.
+          }
+        });
+      }
       Assertions.assertThrows(CudfException.class,
           () -> CastStrings.parseCsvDate(in, "a", false, true));
       Assertions.assertThrows(CudfException.class,

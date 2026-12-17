@@ -292,10 +292,11 @@ struct timestamp_parse_timezone {
  * lengths (e.g. `MMM` for month name) are rejected because this kernel does not
  * implement text forms. `a` has width one, matches AM/PM case-insensitively, and is
  * supported at most once and only without an explicit hour field; it resolves Spark's
- * missing hour to 0 for AM or 12 for PM. A space in the pattern matches exactly one
- * ' ' in the input; 'T' is rejected as the date/time separator under both policies
- * (unlike the format-less cast). CORRECTED additionally supports the quoted literal
- * `'T'`, fractional seconds (`S` through nine `S`s), and offsets `X`, `XX`, `XXX`.
+ * missing hour to 0 for AM or 12 for PM. Formats combining `a` with repeated numeric
+ * fields are rejected. A space in the pattern matches exactly one ' ' in the input;
+ * 'T' is rejected as the date/time separator under both policies (unlike the format-less
+ * cast). CORRECTED additionally supports the quoted literal `'T'`, fractional seconds
+ * (`S` through nine `S`s), and offsets `X`, `XX`, `XXX`.
  * By default, fractions accept 1 to the specified number of digits,
  * truncated to microseconds. Compatibility options may relax the minimum width
  * and permit offset seconds. X permits optional minutes, XX requires minutes
@@ -364,8 +365,8 @@ struct timestamp_parse_timezone {
  * DateTimeFormatter's EXCEEDS_PAD rules, including patterns without fractions or offsets.
  * Month/day/hour/minute/second fields require exactly two digits. A width-one `a` without
  * an hour field may appear at most once and resolves case-insensitive AM to hour 0 and PM
- * to hour 12. Every repeated field must agree; fractions are compared before microsecond
- * truncation.
+ * to hour 12. Formats combining `a` with repeated numeric fields are rejected. Otherwise,
+ * every repeated field must agree; fractions are compared before microsecond truncation.
  *
  * @param input The input string column.
  * @param format Spark format pattern.

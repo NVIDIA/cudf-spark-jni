@@ -404,13 +404,13 @@ public class CastStrings {
    * numeric letter runs must have length 2; other lengths (e.g. {@code MMM} for month name) are
    * rejected because this kernel does not implement text forms. {@code a} is case-insensitive,
    * must have width one, may appear at most once, and is supported only when an explicit hour
-   * field is absent; it resolves Spark's missing hour to 0 for AM or 12 for PM. Unsupported
-   * letters, including lowercase {@code h} for 12-hour clock, are rejected. CORRECTED
-   * additionally supports fractional seconds ({@code S} through nine {@code S}s), the quoted
-   * literal {@code 'T'}, and offsets {@code X}, {@code XX}, {@code XXX}. Fractions accept one
-   * to the specified number of digits and truncate beyond microseconds. X accepts optional
-   * minutes, XX requires minutes without a colon, and XXX requires a colon; all three accept Z
-   * for UTC.
+   * field is absent; it resolves Spark's missing hour to 0 for AM or 12 for PM. Formats combining
+   * {@code a} with repeated numeric fields are rejected. Unsupported letters, including lowercase
+   * {@code h} for 12-hour clock, are rejected. CORRECTED additionally supports fractional seconds
+   * ({@code S} through nine {@code S}s), the quoted literal {@code 'T'}, and offsets {@code X},
+   * {@code XX}, {@code XXX}. Fractions accept one to the specified number of digits and truncate
+   * beyond microseconds. X accepts optional minutes, XX requires minutes without a colon, and XXX
+   * requires a colon; all three accept Z for UTC.
    * Parsing T and Z is case-insensitive, as in Spark. XX/XXX also accept optional offset
    * seconds when the running JDK's formatter does (including JDK 8).
    * An empty fraction before an offset is likewise accepted on JDK 8 and 11.
@@ -481,8 +481,9 @@ public class CastStrings {
    * with {@code DateTimeFormatter}'s {@code EXCEEDS_PAD} rules, including patterns without
    * fractions or offsets. Month/day/hour/minute/second fields require exactly two digits.
    * A width-one {@code a} without an hour field resolves case-insensitive AM to hour 0 and PM
-   * to hour 12 and may appear at most once. Repeated fields must agree, with fractions compared
-   * before truncation to microseconds.
+   * to hour 12 and may appear at most once. Formats combining {@code a} with repeated numeric
+   * fields are rejected. Otherwise, repeated fields must agree, with fractions compared before
+   * truncation to microseconds.
    *
    * @param input the input string column
    * @param format Spark format pattern

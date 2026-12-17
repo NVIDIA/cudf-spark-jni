@@ -196,10 +196,12 @@ std::vector<format_token> parse_format_parts(std::string const& fmt,
                                              timestamp_format_parse_options options)
 {
   std::vector<format_token> out;
-  size_t const n          = fmt.size();
-  bool saw_datetime_field = false;
-  bool saw_hour_field     = false;
-  bool saw_am_pm          = false;
+  size_t const n                  = fmt.size();
+  bool saw_datetime_field         = false;
+  bool saw_hour_field             = false;
+  bool saw_am_pm                  = false;
+  bool saw_repeated_numeric_field = false;
+  uint8_t seen_numeric_fields     = 0;
   for (size_t i = 0; i < n;) {
     char const c = fmt[i];
     if (c == '\'') {
@@ -246,6 +248,9 @@ std::vector<format_token> parse_format_parts(std::string const& fmt,
       JNI_EXPECTS(field != FLD_HOUR || !saw_am_pm,
                   "AM/PM with an explicit hour field is unsupported",
                   std::invalid_argument);
+      auto const field_mask = static_cast<uint8_t>(1 << field);
+      saw_repeated_numeric_field |= (seen_numeric_fields & field_mask) != 0;
+      seen_numeric_fields |= field_mask;
       out.push_back({TOK_DIGITS, field, run, run});
       saw_datetime_field = true;
       saw_hour_field |= field == FLD_HOUR;
@@ -263,6 +268,9 @@ std::vector<format_token> parse_format_parts(std::string const& fmt,
   if (!saw_datetime_field) {
     throw std::invalid_argument("timestamp format has no datetime fields");
   }
+  JNI_EXPECTS(!saw_am_pm || !saw_repeated_numeric_field,
+              "AM/PM with repeated numeric fields is unsupported",
+              std::invalid_argument);
   return out;
 }
 

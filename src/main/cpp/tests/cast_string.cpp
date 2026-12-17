@@ -561,6 +561,18 @@ TEST_F(ParseTimestampWithFormatTests, AmPmWithoutHour)
   EXPECT_THROW(static_cast<void>(cudf_spark_jni::parse_csv_date_strings(
                  strings_column_view{am_pm}, "yyyy-MM-dd a", {})),
                std::invalid_argument);
+
+  for (auto const* format : {"mm:mm a", "a mm:mm", "yyyy/yyyy a"}) {
+    SCOPED_TRACE(format);
+    for (int policy = 0; policy < 3; ++policy) {
+      EXPECT_THROW(static_cast<void>(cudf_spark_jni::parse_timestamp_strings_with_format(
+                     strings_column_view{am_pm}, format, policy == 1, policy == 2)),
+                   std::invalid_argument);
+    }
+    EXPECT_THROW(static_cast<void>(cudf_spark_jni::parse_timestamp_strings_with_format_checked(
+                   strings_column_view{am_pm}, format, {}, {})),
+                 std::invalid_argument);
+  }
 }
 
 TEST_F(ParseTimestampWithFormatTests, AmPmWhitespaceAndDigitLiteralBoundaries)
