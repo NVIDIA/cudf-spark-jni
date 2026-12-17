@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, NVIDIA CORPORATION.
+ * Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,9 +20,10 @@
 #include <cudf/utilities/default_stream.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/stream>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 /**
  * @brief Returns true when every row of @p input is already a valid Spark map row that can be
@@ -58,8 +59,8 @@ namespace spark_rapids_jni {
 [[nodiscard]] bool is_valid_map(
   cudf::column_view const& input,
   bool throw_on_null_key,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Converts a LIST(STRUCT(KEY, VALUE)) column to a map column following Spark semantics.
@@ -97,7 +98,7 @@ namespace spark_rapids_jni {
 [[nodiscard]] std::unique_ptr<cudf::column> map_from_entries(
   cudf::column_view const& input,
   bool throw_on_null_key,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

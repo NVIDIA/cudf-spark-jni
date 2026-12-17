@@ -16,19 +16,21 @@
 
 #pragma once
 
-#include <cudf/column/column_device_view.cuh>
-#include <cudf/scalar/scalar_device_view.cuh>
 #include <cudf/types.hpp>
 #include <cudf/utilities/default_stream.hpp>
+#include <cudf/utilities/memory_resource.hpp>
 #include <cudf/utilities/span.hpp>
 
-#include <rmm/device_uvector.hpp>
-#include <rmm/resource_ref.hpp>
-
 #include <cuda/buffer>
+#include <cuda/memory_resource>
 #include <cuda/stream>
 
-namespace spark_rapids_jni {
+#include <cstdint>
+#include <memory>
+#include <type_traits>
+#include <vector>
+
+namespace cudf_spark_jni {
 
 template <typename T>
 constexpr inline bool is_basic_spark_numeric()
@@ -50,7 +52,7 @@ bool is_basic_spark_numeric(cudf::data_type type);
  */
 std::unique_ptr<cuda::device_buffer<cudf::bitmask_type>> bitmask_bitwise_or(
   std::vector<cudf::device_span<cudf::bitmask_type const>> const& input,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = rmm::mr::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

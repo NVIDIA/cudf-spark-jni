@@ -17,6 +17,7 @@
 #pragma once
 
 #include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 #include "protobuf/protobuf_types.cuh"
 #include "utilities/integer_utils.hpp"
 
@@ -32,9 +33,9 @@
 #include <rmm/device_buffer.hpp>
 #include <rmm/device_uvector.hpp>
 #include <rmm/exec_policy.hpp>
-#include <rmm/resource_ref.hpp>
 
 #include <cuda/buffer>
+#include <cuda/memory_resource>
 #include <cuda/stream>
 #include <cuda_runtime_api.h>
 #include <thrust/fill.h>
@@ -48,6 +49,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -59,7 +61,7 @@
 #include <utility>
 #include <vector>
 
-namespace spark_rapids_jni::protobuf::detail {
+namespace cudf_spark_jni::protobuf::detail {
 
 struct host_to_device_copy {
   void* dst;
@@ -71,7 +73,7 @@ template <typename T>
 inline host_to_device_copy make_host_to_device_copy(
   rmm::device_uvector<T>& dst, std::type_identity_t<cudf::host_span<T const>> src)
 {
-  CUDF_EXPECTS(dst.size() == src.size(), "Mismatched sizes in host-to-device copy");
+  JNI_EXPECTS(dst.size() == src.size(), "Mismatched sizes in host-to-device copy");
   return {dst.data(), src.data(), src.size_bytes()};
 }
 
@@ -93,7 +95,7 @@ inline void copy_host_to_device_sync(std::array<host_to_device_copy, N> const& c
   }
   if (count == 0) { return; }
   try {
-    CUDF_CUDA_TRY(memcpy_batch_async(dsts.data(), srcs.data(), sizes.data(), count, stream));
+    JNI_CUDA_TRY(memcpy_batch_async(dsts.data(), srcs.data(), sizes.data(), count, stream));
   } catch (...) {
     // Drain any copies already queued before unwinding frees their host sources.
     if (auto const status = cudaStreamSynchronize(stream.get()); status != cudaSuccess) {
@@ -172,7 +174,7 @@ struct field_descriptor_bundle {
 field_descriptor_bundle make_field_descriptors(std::vector<int> const& field_indices,
                                                protobuf_schema const& schema,
                                                cuda::stream_ref stream,
-                                               rmm::device_async_resource_ref mr,
+                                               cuda::mr::device_resource_ref mr,
                                                std::span<int const> output_indices = {},
                                                bool build_lookup                   = false);
 
@@ -182,14 +184,14 @@ field_descriptor_bundle make_field_descriptors(std::vector<int> const& field_ind
 
 inline rmm::device_buffer make_zeroed_atomic_flag_buffer(std::size_t num_rows,
                                                          cuda::stream_ref stream,
-                                                         rmm::device_async_resource_ref mr)
+                                                         cuda::mr::device_resource_ref mr)
 {
   static_assert(sizeof(bool) == 1);
   // Subword atomics access the containing 32-bit word, including the allocation tail.
-  auto const padded_size = spark_rapids_jni::util::round_up_safe(num_rows, sizeof(uint32_t));
+  auto const padded_size = cudf_spark_jni::util::round_up_safe(num_rows, sizeof(uint32_t));
   rmm::device_buffer flags(padded_size, alignof(uint32_t), stream, mr);
   if (padded_size != 0) {
-    CUDF_CUDA_TRY(cudaMemsetAsync(flags.data(), 0, padded_size, stream.get()));
+    JNI_CUDA_TRY(cudaMemsetAsync(flags.data(), 0, padded_size, stream.get()));
   }
   return flags;
 }
@@ -202,6 +204,7 @@ struct protobuf_decode_runtime_context {
 struct recursive_decode_context {
   protobuf_schema const& schema;
   protobuf_decode_runtime_context runtime;
+  std::exception_ptr* deferred_overflow;
 };
 
 struct protobuf_field_decode_request {
@@ -228,7 +231,7 @@ struct repeated_field_work {
                       list_offsets_from_counts_result offsets_result,
                       int nested_depth,
                       cuda::stream_ref stream,
-                      rmm::device_async_resource_ref mr)
+                      cuda::mr::device_resource_ref mr)
     : schema_idx(schema_index),
       depth(nested_depth),
       total_count(offsets_result.total_count),
@@ -257,8 +260,8 @@ struct extract_strided_count {
 inline std::unique_ptr<cudf::column> make_offsets_column(cudf::size_type num_rows,
                                                          cuda::device_buffer<int32_t>&& offsets)
 {
-  CUDF_EXPECTS(offsets.size() == static_cast<size_t>(num_rows) + 1,
-               std::string{__func__} + ": offsets size must match row count");
+  JNI_EXPECTS(offsets.size() == static_cast<size_t>(num_rows) + 1,
+              std::string{__func__} + ": offsets size must match row count");
   return std::make_unique<cudf::column>(cudf::data_type{cudf::type_id::INT32},
                                         num_rows + 1,
                                         std::move(offsets),
@@ -268,7 +271,7 @@ inline std::unique_ptr<cudf::column> make_offsets_column(cudf::size_type num_row
 
 inline std::unique_ptr<cudf::column> make_zero_offsets_column(cudf::size_type num_rows,
                                                               cuda::stream_ref stream,
-                                                              rmm::device_async_resource_ref mr)
+                                                              cuda::mr::device_resource_ref mr)
 {
   cuda::device_buffer<int32_t> offsets(
     stream, mr, static_cast<std::size_t>(num_rows) + 1, cuda::no_init);
@@ -280,7 +283,7 @@ inline rmm::device_uvector<int32_t> make_top_row_indices(
   rmm::device_uvector<field_occurrence> const& occurrences,
   int32_t const* parent_top_row_indices,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   rmm::device_uvector<int32_t> result(occurrences.size(), stream, mr);
   thrust::transform(rmm::exec_policy_nosync(stream, mr),
@@ -302,11 +305,11 @@ inline void validate_nonempty_repeated_field_work(
 {
   auto const caller  = location.function_name();
   auto const message = [caller](char const* detail) { return std::string{caller} + ": " + detail; };
-  CUDF_EXPECTS(work.total_count > 0, message("total count must be positive"));
-  CUDF_EXPECTS(work.offsets.size() == static_cast<size_t>(num_rows) + 1,
-               message("offsets size must match row count"));
-  CUDF_EXPECTS(work.occurrences.size() == static_cast<size_t>(work.total_count),
-               message("occurrence count mismatch"));
+  JNI_EXPECTS(work.total_count > 0, message("total count must be positive"));
+  JNI_EXPECTS(work.offsets.size() == static_cast<size_t>(num_rows) + 1,
+              message("offsets size must match row count"));
+  JNI_EXPECTS(work.occurrences.size() == static_cast<size_t>(work.total_count),
+              message("occurrence count mismatch"));
 }
 
 template <typename CountIterator>
@@ -315,19 +318,19 @@ inline list_offsets_from_counts_result make_list_offsets_from_counts(
   int num_rows,
   char const* count_context,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref output_mr,
-  rmm::device_async_resource_ref scratch_mr)
+  cuda::mr::device_resource_ref output_mr,
+  cuda::mr::device_resource_ref scratch_mr)
 {
-  CUDF_EXPECTS(num_rows >= 0, std::string{__func__} + ": row count must be non-negative");
+  JNI_EXPECTS(num_rows >= 0, std::string{__func__} + ": row count must be non-negative");
   auto const counts_end     = counts_begin + num_rows;
   auto const total_count_64 = thrust::reduce(
     rmm::exec_policy_nosync(stream, scratch_mr), counts_begin, counts_end, int64_t{0});
-  CUDF_EXPECTS(total_count_64 >= 0, std::string{__func__} + ": total count must be non-negative");
-  CUDF_EXPECTS(total_count_64 <= std::numeric_limits<int32_t>::max(),
-               std::string{count_context} + " total element count exceeds 2^31-1");
+  JNI_EXPECTS(total_count_64 >= 0, std::string{__func__} + ": total count must be non-negative");
+  JNI_EXPECTS(total_count_64 <= std::numeric_limits<int32_t>::max(),
+              std::string{count_context} + " total element count exceeds 2^31-1");
   auto const total_count = static_cast<int32_t>(total_count_64);
-  CUDF_EXPECTS(num_rows > 0 || total_count == 0,
-               std::string{__func__} + ": empty input cannot have repeated elements");
+  JNI_EXPECTS(num_rows > 0 || total_count == 0,
+              std::string{__func__} + ": empty input cannot have repeated elements");
 
   cuda::device_buffer<int32_t> offsets(stream, output_mr, num_rows + 1, cuda::no_init);
   if (num_rows > 0) {
@@ -351,8 +354,8 @@ inline repeated_field_work_bundle make_repeated_field_work_bundle(
   protobuf_schema const& schema,
   char const* count_context,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref output_mr,
-  rmm::device_async_resource_ref scratch_mr)
+  cuda::mr::device_resource_ref output_mr,
+  cuda::mr::device_resource_ref scratch_mr)
 {
   auto const num_fields = static_cast<int>(schema_indices.size());
   repeated_field_work_bundle result{std::vector<std::optional<repeated_field_work>>(num_fields),
@@ -362,13 +365,13 @@ inline repeated_field_work_bundle make_repeated_field_work_bundle(
   std::vector<int> positions;
   positions.reserve(std::ranges::size(field_positions));
   for (auto const field_position : field_positions) {
-    CUDF_EXPECTS(field_position >= 0 && field_position < num_fields,
-                 std::string{__func__} + ": field position is out of bounds");
+    JNI_EXPECTS(field_position >= 0 && field_position < num_fields,
+                std::string{__func__} + ": field position is out of bounds");
     positions.push_back(field_position);
   }
   if (positions.empty()) return result;
-  CUDF_EXPECTS(repeated_info != nullptr,
-               std::string{__func__} + ": repeated count buffer must be non-null");
+  JNI_EXPECTS(repeated_info != nullptr,
+              std::string{__func__} + ": repeated count buffer must be non-null");
 
   std::vector<std::optional<rmm::device_uvector<int64_t>>> wide_offsets(num_fields);
   auto totals = cudf::detail::make_pinned_vector_async<int64_t>(positions.size(), stream);
@@ -394,16 +397,16 @@ inline repeated_field_work_bundle make_repeated_field_work_bundle(
     total_dsts[i] = &totals[i];
     total_srcs[i] = offsets.data() + num_rows;
   }
-  CUDF_CUDA_TRY(memcpy_batch_async(
+  JNI_CUDA_TRY(memcpy_batch_async(
     total_dsts.data(), total_srcs.data(), total_sizes.data(), positions.size(), stream));
   stream.sync();
 
   for (size_t i = 0; i < positions.size(); ++i) {
     auto const field_position = positions[i];
     auto const total_count_64 = totals[i];
-    CUDF_EXPECTS(total_count_64 >= 0, std::string{__func__} + ": total count must be non-negative");
-    CUDF_EXPECTS(total_count_64 <= std::numeric_limits<int32_t>::max(),
-                 std::string{count_context} + " total element count exceeds 2^31-1");
+    JNI_EXPECTS(total_count_64 >= 0, std::string{__func__} + ": total count must be non-negative");
+    JNI_EXPECTS(total_count_64 <= std::numeric_limits<int32_t>::max(),
+                std::string{count_context} + " total element count exceeds 2^31-1");
     auto const total_count = static_cast<int32_t>(total_count_64);
     auto const schema_idx  = schema_indices[field_position];
     auto const field_mr    = schema.is_output(schema_idx) ? output_mr : scratch_mr;
@@ -477,7 +480,7 @@ struct field_occurrence_scan_bundle {
 inline field_occurrence_scan_bundle make_field_occurrence_scan_bundle(
   cudf::host_span<field_occurrence_scan_desc const> host_descriptors,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   auto const host_lookup =
     build_field_lookup_table(host_descriptors.data(), static_cast<int>(host_descriptors.size()));
@@ -493,7 +496,7 @@ template <typename LaunchFn>
 inline void launch_occurrence_scan_batches(
   cudf::host_span<field_occurrence_scan_desc const> descriptors,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref scratch_mr,
+  cuda::mr::device_resource_ref scratch_mr,
   LaunchFn launch)
 {
   for (size_t first = 0; first < descriptors.size(); first += MAX_REPEATED_FIELDS_PER_KERNEL) {
@@ -531,19 +534,16 @@ inline std::vector<int> const& find_child_field_indices(protobuf_schema const& s
 // Forward declarations needed by make_empty_struct_column_with_schema
 std::unique_ptr<cudf::column> make_empty_column_safe(cudf::data_type dtype,
                                                      cuda::stream_ref stream,
-                                                     rmm::device_async_resource_ref mr);
+                                                     cuda::mr::device_resource_ref mr);
 
 std::unique_ptr<cudf::column> make_empty_list_column(std::unique_ptr<cudf::column> element_col,
                                                      cuda::stream_ref stream,
-                                                     rmm::device_async_resource_ref mr);
+                                                     cuda::mr::device_resource_ref mr);
 
 // Forward declaration for the mutual recursion with make_empty_struct_column_from_children.
 template <typename SchemaT>
 std::unique_ptr<cudf::column> make_empty_struct_column_with_schema(
-  SchemaT const& schema,
-  int parent_idx,
-  cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr);
+  SchemaT const& schema, int parent_idx, cuda::stream_ref stream, cuda::mr::device_resource_ref mr);
 
 // Build an empty (0-row) STRUCT column from an explicit child-index list, recursing into
 // STRUCT children and wrapping repeated fields in an empty LIST. Shared by both the
@@ -553,7 +553,7 @@ std::unique_ptr<cudf::column> make_empty_struct_column_from_children(
   SchemaT const& schema,
   std::vector<int> const& child_indices,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   std::vector<std::unique_ptr<cudf::column>> children;
   for (int child_idx : child_indices) {
@@ -582,8 +582,10 @@ std::unique_ptr<cudf::column> make_empty_struct_column_from_children(
 }
 
 template <typename SchemaT>
-std::unique_ptr<cudf::column> make_empty_struct_column_with_schema(
-  SchemaT const& schema, int parent_idx, cuda::stream_ref stream, rmm::device_async_resource_ref mr)
+std::unique_ptr<cudf::column> make_empty_struct_column_with_schema(SchemaT const& schema,
+                                                                   int parent_idx,
+                                                                   cuda::stream_ref stream,
+                                                                   cuda::mr::device_resource_ref mr)
 {
   auto const& child_indices = find_child_field_indices(schema, parent_idx);
   return make_empty_struct_column_from_children(schema, child_indices, stream, mr);
@@ -616,7 +618,7 @@ std::unique_ptr<cudf::column> make_null_column_with_schema(protobuf_schema const
                                                            int schema_idx,
                                                            cudf::size_type num_rows,
                                                            cuda::stream_ref stream,
-                                                           rmm::device_async_resource_ref mr);
+                                                           cuda::mr::device_resource_ref mr);
 
 // Assemble a STRUCT from `children`, which follow `child_indices`. Hidden children were only
 // validated and become all-null columns, so the struct's nulls go only into the visible ones.
@@ -628,17 +630,17 @@ std::unique_ptr<cudf::column> make_struct_column_with_schema(
   cudf::size_type null_count,
   cuda::device_buffer<cudf::bitmask_type> null_mask,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr);
+  cuda::mr::device_resource_ref mr);
 
 std::unique_ptr<cudf::column> build_enum_string_column(rmm::device_uvector<int32_t>& enum_values,
                                                        rmm::device_uvector<bool>& valid,
                                                        protobuf_field_decode_request request,
                                                        cuda::stream_ref stream,
-                                                       rmm::device_async_resource_ref mr);
+                                                       cuda::mr::device_resource_ref mr);
 
 std::unique_ptr<cudf::column> drop_unknown_repeated_enum_values(std::unique_ptr<cudf::column> input,
                                                                 cuda::stream_ref stream,
-                                                                rmm::device_async_resource_ref mr);
+                                                                cuda::mr::device_resource_ref mr);
 
 // Wrap offsets + child into a LIST column, propagating the input's null mask. Note: when
 // `binary_input` has no nulls, `mr` is effectively unused — only the with-nulls path
@@ -649,7 +651,7 @@ std::unique_ptr<cudf::column> make_list_column_with_input_nulls(
   std::unique_ptr<cudf::column> child_col,
   cudf::column_view const& binary_input,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr);
+  cuda::mr::device_resource_ref mr);
 
 std::unique_ptr<cudf::column> build_repeated_enum_string_column(
   cudf::column_view const& binary_input,
@@ -657,7 +659,7 @@ std::unique_ptr<cudf::column> build_repeated_enum_string_column(
   recursive_decode_context context,
   repeated_field_work work,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr);
+  cuda::mr::device_resource_ref mr);
 
 std::unique_ptr<cudf::column> build_repeated_string_column(
   cudf::column_view const& binary_input,
@@ -666,7 +668,7 @@ std::unique_ptr<cudf::column> build_repeated_string_column(
   repeated_field_work work,
   rmm::device_uvector<protobuf_error>& d_error,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr);
+  cuda::mr::device_resource_ref mr);
 
 std::unique_ptr<cudf::column> build_nested_struct_column(
   protobuf_input_view input,
@@ -676,7 +678,7 @@ std::unique_ptr<cudf::column> build_nested_struct_column(
   int depth,
   bool materialize_output,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr);
+  cuda::mr::device_resource_ref mr);
 
 std::unique_ptr<cudf::column> build_merged_singular_struct_column(
   protobuf_input_view input,
@@ -687,7 +689,7 @@ std::unique_ptr<cudf::column> build_merged_singular_struct_column(
   int depth,
   bool materialize_output,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr);
+  cuda::mr::device_resource_ref mr);
 
 std::unique_ptr<cudf::column> build_repeated_child_list_column(protobuf_input_view input,
                                                                nested_parent_view parent,
@@ -695,7 +697,7 @@ std::unique_ptr<cudf::column> build_repeated_child_list_column(protobuf_input_vi
                                                                repeated_field_work work,
                                                                bool materialize_output,
                                                                cuda::stream_ref stream,
-                                                               rmm::device_async_resource_ref mr);
+                                                               cuda::mr::device_resource_ref mr);
 
 std::unique_ptr<cudf::column> build_repeated_struct_column(
   cudf::column_view const& binary_input,
@@ -705,6 +707,6 @@ std::unique_ptr<cudf::column> build_repeated_struct_column(
   repeated_field_work work,
   bool materialize_output,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr);
+  cuda::mr::device_resource_ref mr);
 
-}  // namespace spark_rapids_jni::protobuf::detail
+}  // namespace cudf_spark_jni::protobuf::detail

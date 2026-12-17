@@ -15,6 +15,7 @@
  */
 
 #include "cast_string.hpp"
+#include "definitions.hpp"
 #include "ftos_converter.cuh"
 #include "nvtx_ranges.hpp"
 
@@ -26,11 +27,12 @@
 
 #include <rmm/exec_policy.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/std/concepts>
 #include <cuda/std/type_traits>
 #include <cuda/stream>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace detail {
 namespace {
@@ -82,7 +84,7 @@ struct dispatch_format_float_fn {
   std::unique_ptr<cudf::column> operator()(cudf::column_view const& floats,
                                            int const digits,
                                            cuda::stream_ref stream,
-                                           rmm::device_async_resource_ref mr) const
+                                           cuda::mr::device_resource_ref mr) const
   {
     auto const strings_count = floats.size();
     if (strings_count == 0) { return cudf::make_empty_column(cudf::type_id::STRING); }
@@ -106,9 +108,9 @@ struct dispatch_format_float_fn {
   std::unique_ptr<cudf::column> operator()(cudf::column_view const&,
                                            int const,
                                            cuda::stream_ref,
-                                           rmm::device_async_resource_ref) const
+                                           cuda::mr::device_resource_ref) const
   {
-    CUDF_FAIL("Values for format_float function must be a float type.");
+    JNI_FAIL("Values for format_float function must be a float type.");
   }
 };
 
@@ -118,7 +120,7 @@ struct dispatch_format_float_fn {
 std::unique_ptr<cudf::column> format_float(cudf::column_view const& floats,
                                            int const digits,
                                            cuda::stream_ref stream,
-                                           rmm::device_async_resource_ref mr)
+                                           cuda::mr::device_resource_ref mr)
 {
   return type_dispatcher(floats.type(), dispatch_format_float_fn{}, floats, digits, stream, mr);
 }
@@ -129,10 +131,10 @@ std::unique_ptr<cudf::column> format_float(cudf::column_view const& floats,
 std::unique_ptr<cudf::column> format_float(cudf::column_view const& floats,
                                            int const digits,
                                            cuda::stream_ref stream,
-                                           rmm::device_async_resource_ref mr)
+                                           cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return detail::format_float(floats, digits, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

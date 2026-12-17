@@ -16,6 +16,7 @@
 
 #include "cast_string.hpp"
 #include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 
 #include <cudf/column/column.hpp>
 #include <cudf/column/column_factories.hpp>
@@ -24,11 +25,11 @@
 #include <cudf/strings/convert/convert_floats.hpp>
 #include <cudf/strings/detail/convert/string_to_float.cuh>
 #include <cudf/utilities/bit.hpp>
-
-#include <rmm/resource_ref.hpp>
+#include <cudf/utilities/memory_resource.hpp>
 
 #include <cub/warp/warp_reduce.cuh>
 #include <cuda/cmath>
+#include <cuda/memory_resource>
 #include <cuda/std/bit>
 #include <cuda/std/cassert>
 #include <cuda/std/cmath>
@@ -39,7 +40,7 @@
 
 using namespace cudf;
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace detail {
 
@@ -345,14 +346,18 @@ class string_to_float {
 
     // check for leading nan
     if (check_for_nan(sign)) {
-      _out[_row] = NAN;
+      if (_warp_lane == 0) { _out[_row] = NAN; }
+      compute_validity(_valid, _except);
+      return;
+    }
+    if (!_valid) {
       compute_validity(_valid, _except);
       return;
     }
 
     // check for inf / infinity
     if (check_for_inf()) {
-      if (_warp_lane == 0) {
+      if (_valid && _warp_lane == 0) {
         _out[_row] = sign >= 0 ? cuda::std::numeric_limits<T>::infinity()
                                : -cuda::std::numeric_limits<T>::infinity();
       }
@@ -446,12 +451,11 @@ class string_to_float {
 
       if (_bpos == _blen) {
         _bstart += _blen;
-        // nothing left to read?
-        if (_bstart == _len) { break; }
-        // read the next batch
         _bpos = 0;
         _blen = min(32, _len - _bstart);
         _c    = _warp_lane < _blen ? _chars[_row_start + _bstart + _warp_lane] : 0;
+        // nothing left to read?
+        if (_bstart == _len) { break; }
       } else {
         break;
       }
@@ -462,8 +466,11 @@ class string_to_float {
   // potentially changes:  valid/except
   __device__ bool check_for_nan(int const& sign)
   {
+    auto const remaining = _len - _bstart - _bpos;
+    if (remaining < 3) { return false; }
+
     auto nan_c = _c;
-    if (_blen - _bpos < 3 && _len - _bstart - _bpos >= 3) {
+    if (_blen - _bpos < 3) {
       // The sign or NaN token can straddle a parser window. Probe the three
       // token bytes without changing the state used by the numeric parser.
       nan_c = _warp_lane < 3 ? _chars[_row_start + _bstart + _bpos + _warp_lane] : 0;
@@ -487,15 +494,7 @@ class string_to_float {
       // later.
 
       // move forward the current position by 3
-      _bpos += 3;
-      if (_bpos > _blen) {
-        _bstart += _bpos;
-        _bpos = 0;
-        _blen = min(32, _len - _bstart);
-        _c    = _warp_lane < _blen ? _chars[_row_start + _bstart + _warp_lane] : 0;
-      } else {
-        _c = __shfl_down_sync(0xffffffff, _c, 3);
-      }
+      consume_chars(3);
 
       // remove the trailing whitespaces, if there exits
       remove_leading_whitespace();
@@ -516,6 +515,7 @@ class string_to_float {
   // returns 1, 0, -1 to indicate signs.
   __device__ int check_for_sign()
   {
+    if (_bstart == _len) { return 0; }
     auto const sign_mask = __ballot_sync(0xffffffff, _warp_lane == 0 && (_c == '+' || _c == '-'));
     int sign             = 0;
     if (sign_mask) {
@@ -524,51 +524,66 @@ class string_to_float {
       // valid to just check if(c == '-'), but that would leave other threads with an incorrect
       // value. if this code ever changes, that could lead to hard-to-find bugs.
       if (__ballot_sync(0xffffffff, _warp_lane == 0 && _c == '-')) { sign = -1; }
-      _bpos++;
-      _c = __shfl_down_sync(0xffffffff, _c, 1);
+      consume_chars(1);
     }
     return sign;
   }
 
   // returns true if we encountered an inf
-  // potentially changes:  valid
+  // potentially changes:  valid/except
   __device__ bool check_for_inf()
   {
+    auto const remaining = _len - _bstart - _bpos;
+    if (remaining < 3) { return false; }
+
+    auto inf_c = _c;
+    if (_blen - _bpos < 3) {
+      // The inf token can straddle a parser window. Probe the three token bytes
+      // without changing the state used by the numeric parser.
+      inf_c = _warp_lane < 3 ? _chars[_row_start + _bstart + _bpos + _warp_lane] : 0;
+    }
+
     // check for inf or infinity
     auto const inf_mask = __ballot_sync(0xffffffff,
-                                        (_warp_lane == 0 && (_c == 'I' || _c == 'i')) ||
-                                          (_warp_lane == 1 && (_c == 'N' || _c == 'n')) ||
-                                          (_warp_lane == 2 && (_c == 'F' || _c == 'f')));
+                                        (_warp_lane == 0 && (inf_c == 'I' || inf_c == 'i')) ||
+                                          (_warp_lane == 1 && (inf_c == 'N' || inf_c == 'n')) ||
+                                          (_warp_lane == 2 && (inf_c == 'F' || inf_c == 'f')));
     if (inf_mask == 0x7) {
-      _bpos += 3;
-      _c = __shfl_down_sync(0xffffffff, _c, 3);
+      consume_chars(3);
 
       // if we're at the end
-      if (_bpos == _len) { return true; }
+      if (_bstart == _len) { return true; }
 
       // see if we have the whole word
-      auto const infinity_mask = __ballot_sync(0xffffffff,
-                                               (_warp_lane == 0 && (_c == 'I' || _c == 'i')) ||
-                                                 (_warp_lane == 1 && (_c == 'N' || _c == 'n')) ||
-                                                 (_warp_lane == 2 && (_c == 'I' || _c == 'i')) ||
-                                                 (_warp_lane == 3 && (_c == 'T' || _c == 't')) ||
-                                                 (_warp_lane == 4 && (_c == 'Y' || _c == 'y')));
-      if (infinity_mask == 0x1f) {
-        _bpos += 5;
-        // if we're at the end
-        if (_bpos == _len) { return true; }
-        _c = __shfl_down_sync(0xffffffff, _c, 5);
+      if (_len - _bstart - _bpos >= 5) {
+        auto inity_c = _c;
+        if (_blen - _bpos < 5) {
+          inity_c = _warp_lane < 5 ? _chars[_row_start + _bstart + _bpos + _warp_lane] : 0;
+        }
+        auto const infinity_mask =
+          __ballot_sync(0xffffffff,
+                        (_warp_lane == 0 && (inity_c == 'I' || inity_c == 'i')) ||
+                          (_warp_lane == 1 && (inity_c == 'N' || inity_c == 'n')) ||
+                          (_warp_lane == 2 && (inity_c == 'I' || inity_c == 'i')) ||
+                          (_warp_lane == 3 && (inity_c == 'T' || inity_c == 't')) ||
+                          (_warp_lane == 4 && (inity_c == 'Y' || inity_c == 'y')));
+        if (infinity_mask == 0x1f) {
+          consume_chars(5);
+          // if we're at the end
+          if (_bstart == _len) { return true; }
+        }
       }
 
       // remove the remaining whitespace if exists
       remove_leading_whitespace();
 
       // if we're at the end
-      if (_bpos == _len) { return true; }
+      if (_bstart == _len) { return true; }
 
       // if we reach here for any reason, it means we have "inf" or "infinity" at the start of the
       // string but also have additional characters, making this whole thing bogus/null
-      _valid = false;
+      _valid  = false;
+      _except = true;
 
       return true;
     }
@@ -591,7 +606,7 @@ class string_to_float {
 
     // have we seen a valid digit yet?
     bool seen_valid_digit = false;
-    do {
+    while (_bstart < _len) {
       int num_chars = _blen - _bpos;
 
       // if our current sum is 0 and we don't have a decimal, strip leading
@@ -643,14 +658,6 @@ class string_to_float {
       if (decimal_pos > 0 && decimal_pos > num_chars + real_digits + truncated_digits) {
         _valid  = false;
         _except = true;
-        return {0, 0};
-      }
-
-      if (num_chars == 0 && _blen == _len) {
-        if (!seen_valid_digit) {
-          _valid  = false;
-          _except = true;
-        }
         return {0, 0};
       }
 
@@ -709,19 +716,24 @@ class string_to_float {
       // read the next batch of chars.
       if (_bpos == _blen) {
         _bstart += _blen;
-        // nothing left to read?
-        if (_bstart == _len) { break; }
-        // read the next batch
         _bpos = 0;
         _blen = min(32, _len - _bstart);
         _c    = _warp_lane < _blen ? _chars[_row_start + _bstart + _warp_lane] : 0;
+        // nothing left to read?
+        if (_bstart == _len) { break; }
       } else {
         _c = __shfl_down_sync(0xffffffff, _c, num_chars);
 
         // if we encountered a non-digit, we're done
         if (first_non_digit) { break; }
       }
-    } while (1);
+    }
+
+    if (!seen_valid_digit) {
+      _valid  = false;
+      _except = true;
+      return {0, 0};
+    }
 
     // 0 / -0.
     if (digits == 0) { return {0, 0}; }
@@ -847,14 +859,11 @@ class string_to_float {
   __device__ void consume_chars(int count)
   {
     _bpos += count;
-    if (_bpos == _blen) {
-      auto const next_batch_start = _bstart + _blen;
-      if (next_batch_start < _len) {
-        _bstart = next_batch_start;
-        _bpos   = 0;
-        _blen   = min(32, _len - _bstart);
-        _c      = _warp_lane < _blen ? _chars[_row_start + _bstart + _warp_lane] : 0;
-      }
+    if (_bpos >= _blen) {
+      _bstart += _bpos;
+      _bpos = 0;
+      _blen = min(32, _len - _bstart);
+      _c    = _warp_lane < _blen ? _chars[_row_start + _bstart + _warp_lane] : 0;
     } else {
       _c = __shfl_down_sync(0xffffffff, _c, count);
     }
@@ -922,14 +931,14 @@ class string_to_float {
 };
 
 template <typename T, size_type block_size>
-CUDF_KERNEL void string_to_float_kernel(T* out,
-                                        bitmask_type* validity,
-                                        int32_t* ansi_except,
-                                        size_type* valid_count,
-                                        char const* const chars,
-                                        size_type const* offsets,
-                                        bitmask_type const* incoming_null_mask,
-                                        size_type const num_rows)
+JNI_KERNEL void string_to_float_kernel(T* out,
+                                       bitmask_type* validity,
+                                       int32_t* ansi_except,
+                                       size_type* valid_count,
+                                       char const* const chars,
+                                       size_type const* offsets,
+                                       bitmask_type const* incoming_null_mask,
+                                       size_type const num_rows)
 {
   size_type const tid = threadIdx.x + (blockDim.x * blockIdx.x);
   size_type const row = tid / 32;
@@ -984,10 +993,10 @@ std::unique_ptr<column> string_to_float(data_type dtype,
                                         strings_column_view const& string_col,
                                         bool ansi_mode,
                                         cuda::stream_ref stream,
-                                        rmm::device_async_resource_ref mr)
+                                        cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(dtype == data_type{type_id::FLOAT32} || dtype == data_type{type_id::FLOAT64},
-               "invalid float data type");
+  JNI_EXPECTS(dtype == data_type{type_id::FLOAT32} || dtype == data_type{type_id::FLOAT64},
+              "invalid float data type");
   if (string_col.size() == 0) { return cudf::make_empty_column(dtype); }
 
   if (string_col.offset() != 0) {
@@ -1040,19 +1049,19 @@ std::unique_ptr<column> string_to_float(data_type dtype,
     if (val >= 0) {
       auto const error_row = num_rows - val;
       size_type string_bounds[2];
-      CUDF_CUDA_TRY(memcpy_async(&string_bounds,
-                                 &string_col.offsets().data<size_type>()[error_row],
-                                 sizeof(size_type) * 2,
-                                 stream));
+      JNI_CUDA_TRY(memcpy_async(&string_bounds,
+                                &string_col.offsets().data<size_type>()[error_row],
+                                sizeof(size_type) * 2,
+                                stream));
       stream.sync();
 
       std::string dest;
       dest.resize(string_bounds[1] - string_bounds[0]);
 
-      CUDF_CUDA_TRY(memcpy_async(dest.data(),
-                                 &string_col.chars_begin(stream)[string_bounds[0]],
-                                 string_bounds[1] - string_bounds[0],
-                                 stream));
+      JNI_CUDA_TRY(memcpy_async(dest.data(),
+                                &string_col.chars_begin(stream)[string_bounds[0]],
+                                string_bounds[1] - string_bounds[0],
+                                stream));
       stream.sync();
 
       throw cast_error(error_row, dest);
@@ -1062,4 +1071,4 @@ std::unique_ptr<column> string_to_float(data_type dtype,
   return out;
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

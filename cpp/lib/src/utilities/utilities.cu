@@ -14,6 +14,9 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
+#include "utilities.hpp"
+
 #include <cudf/detail/utilities/vector_factories.hpp>
 #include <cudf/null_mask.hpp>
 #include <cudf/types.hpp>
@@ -26,9 +29,10 @@
 #include <rmm/exec_policy.hpp>
 
 #include <cuda/functional>
+#include <cuda/memory_resource>
 #include <cuda/stream>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 bool is_basic_spark_numeric(cudf::data_type type)
 {
@@ -40,11 +44,11 @@ bool is_basic_spark_numeric(cudf::data_type type)
 std::unique_ptr<cuda::device_buffer<cudf::bitmask_type>> bitmask_bitwise_or(
   std::vector<cudf::device_span<cudf::bitmask_type const>> const& input,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(input.size() > 0, "Empty input");
+  JNI_EXPECTS(input.size() > 0, "Empty input");
   auto const mask_size = (*input.begin()).size();
-  CUDF_EXPECTS(
+  JNI_EXPECTS(
     std::all_of(
       input.begin(), input.end(), [mask_size](auto mask) { return mask.size() == mask_size; }),
     "Encountered size mismatch in inputs");
@@ -58,7 +62,7 @@ std::unique_ptr<cuda::device_buffer<cudf::bitmask_type>> bitmask_bitwise_or(
   std::transform(
     input.begin(), input.end(), h_input.begin(), [](auto mask) { return mask.data(); });
   auto d_input = cudf::detail::make_device_uvector_async(
-    h_input, stream, rmm::mr::get_current_device_resource_ref());
+    h_input, stream, cudf::get_current_device_resource_ref());
 
   std::unique_ptr<cuda::device_buffer<cudf::bitmask_type>> out =
     std::make_unique<cuda::device_buffer<cudf::bitmask_type>>(stream, mr, mask_size, cuda::no_init);
@@ -79,4 +83,4 @@ std::unique_ptr<cuda::device_buffer<cudf::bitmask_type>> bitmask_bitwise_or(
   return out;
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

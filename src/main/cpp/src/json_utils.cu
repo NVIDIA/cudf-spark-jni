@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "nvtx_ranges.hpp"
 
 #include <cudf/column/column_device_view.cuh>
@@ -29,6 +30,7 @@
 
 #include <cub/device/device_histogram.cuh>
 #include <cuda/buffer>
+#include <cuda/memory_resource>
 #include <cuda/std/functional>
 #include <cuda/std/iterator>
 #include <cuda/std/tuple>
@@ -43,7 +45,7 @@
 
 #include <cstdint>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace detail {
 
@@ -121,7 +123,7 @@ std::tuple<std::unique_ptr<cuda::device_buffer<std::byte>>, char, std::unique_pt
 concat_json(cudf::strings_column_view const& input,
             bool nullify_invalid_rows,
             cuda::stream_ref stream,
-            rmm::device_async_resource_ref mr)
+            cuda::mr::device_resource_ref mr)
 {
   if (input.is_empty()) {
     return {std::make_unique<cuda::device_buffer<std::byte>>(stream, mr),
@@ -131,7 +133,7 @@ concat_json(cudf::strings_column_view const& input,
                                            0)};
   }
 
-  auto const default_mr  = rmm::mr::get_current_device_resource_ref();
+  auto const default_mr  = cudf::get_current_device_resource_ref();
   auto const d_input_ptr = cudf::column_device_view::create(input.parent(), stream, default_mr);
 
   // Check if the input rows are null, empty (containing only whitespaces), and invalid JSON.
@@ -203,26 +205,26 @@ concat_json(cudf::strings_column_view const& input,
 
   auto const byte_samples   = reinterpret_cast<std::uint8_t const*>(input.chars_begin(stream));
   size_t temp_storage_bytes = 0;
-  CUDF_CUDA_TRY(cub::DeviceHistogram::HistogramEven(nullptr,
-                                                    temp_storage_bytes,
-                                                    byte_samples,
-                                                    histogram.begin(),
-                                                    num_levels,
-                                                    lower_level,
-                                                    upper_level,
-                                                    num_chars,
-                                                    stream.get()));
+  JNI_CUDA_TRY(cub::DeviceHistogram::HistogramEven(nullptr,
+                                                   temp_storage_bytes,
+                                                   byte_samples,
+                                                   histogram.begin(),
+                                                   num_levels,
+                                                   lower_level,
+                                                   upper_level,
+                                                   num_chars,
+                                                   stream.get()));
   {
     rmm::device_buffer d_temp(temp_storage_bytes, stream);
-    CUDF_CUDA_TRY(cub::DeviceHistogram::HistogramEven(d_temp.data(),
-                                                      temp_storage_bytes,
-                                                      byte_samples,
-                                                      histogram.begin(),
-                                                      num_levels,
-                                                      lower_level,
-                                                      upper_level,
-                                                      num_chars,
-                                                      stream.get()));
+    JNI_CUDA_TRY(cub::DeviceHistogram::HistogramEven(d_temp.data(),
+                                                     temp_storage_bytes,
+                                                     byte_samples,
+                                                     histogram.begin(),
+                                                     num_levels,
+                                                     lower_level,
+                                                     upper_level,
+                                                     num_chars,
+                                                     stream.get()));
   }
 
   auto const candidates_begin         = thrust::make_counting_iterator(0);
@@ -308,10 +310,10 @@ std::tuple<std::unique_ptr<cuda::device_buffer<std::byte>>, char, std::unique_pt
 concat_json(cudf::strings_column_view const& input,
             bool nullify_invalid_rows,
             cuda::stream_ref stream,
-            rmm::device_async_resource_ref mr)
+            cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return detail::concat_json(input, nullify_invalid_rows, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

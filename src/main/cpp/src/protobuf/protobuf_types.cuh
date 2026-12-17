@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include "definitions.hpp"
 #include "protobuf/protobuf.hpp"
 
 #include <concepts>
@@ -24,13 +25,13 @@
 #include <string>
 #include <type_traits>
 
-namespace spark_rapids_jni::protobuf::detail {
+namespace cudf_spark_jni::protobuf::detail {
 
 // Row-major flat index into a [num_rows x width] array. Takes any integral types and widens to
 // size_t internally so call sites don't need to cast (the multiply happens in size_t).
-CUDF_HOST_DEVICE inline size_t flat_index(std::integral auto row,
-                                          std::integral auto width,
-                                          std::integral auto col)
+JNI_HOST_DEVICE inline size_t flat_index(std::integral auto row,
+                                         std::integral auto width,
+                                         std::integral auto col)
 {
   return static_cast<size_t>(row) * static_cast<size_t>(width) + static_cast<size_t>(col);
 }
@@ -106,9 +107,9 @@ struct field_location {
   uint32_t offset;  // Byte offset relative to the owning coordinate base
   uint32_t length;  // Length of field data in bytes
 
-  CUDF_HOST_DEVICE static constexpr field_location missing() { return {INVALID_OFFSET, 0}; }
-  CUDF_HOST_DEVICE constexpr bool is_present() const { return offset != INVALID_OFFSET; }
-  CUDF_HOST_DEVICE constexpr bool operator==(field_location const&) const = default;
+  JNI_HOST_DEVICE static constexpr field_location missing() { return {INVALID_OFFSET, 0}; }
+  JNI_HOST_DEVICE constexpr bool is_present() const { return offset != INVALID_OFFSET; }
+  JNI_HOST_DEVICE constexpr bool operator==(field_location const&) const = default;
 };
 
 static_assert(sizeof(field_location) == 2 * sizeof(uint32_t));
@@ -297,4 +298,4 @@ static_assert(device_layout_compatible<enum_string_lookup_device_view>);
 static_assert(device_layout_compatible<field_scan_view>);
 static_assert(device_layout_compatible<message_validation_view>);
 
-}  // namespace spark_rapids_jni::protobuf::detail
+}  // namespace cudf_spark_jni::protobuf::detail

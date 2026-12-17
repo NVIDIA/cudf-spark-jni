@@ -30,8 +30,8 @@
 
 #include <rmm/device_uvector.hpp>
 #include <rmm/exec_policy.hpp>
-#include <rmm/resource_ref.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/std/bit>
 #include <cuda/std/limits>
 #include <cuda/stream>
@@ -42,7 +42,7 @@
 #include <memory>
 #include <utility>
 
-namespace spark_rapids_jni::date_parse {
+namespace cudf_spark_jni::date_parse {
 
 // Spark's older UTF8String.trimAll uses Character.isWhitespace; patched versions also
 // use Character.isISOControl. Both operate on signed bytes, so only ASCII bytes trim.
@@ -184,7 +184,7 @@ template <typename Parser>
 [[nodiscard]] std::unique_ptr<cudf::column> parse_dates(cudf::strings_column_view const& input,
                                                         Parser parser,
                                                         cuda::stream_ref stream,
-                                                        rmm::device_async_resource_ref mr)
+                                                        cuda::mr::device_resource_ref mr)
 {
   auto const dtype = cudf::data_type{cudf::type_id::TIMESTAMP_DAYS};
   auto const size  = input.size();
@@ -205,4 +205,4 @@ template <typename Parser>
   return result;
 }
 
-}  // namespace spark_rapids_jni::date_parse
+}  // namespace cudf_spark_jni::date_parse

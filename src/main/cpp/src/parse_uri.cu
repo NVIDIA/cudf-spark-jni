@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-#include "exception_with_row_index_utilities.hpp"
+#include "definitions.hpp"
 #include "nvtx_ranges.hpp"
 #include "parse_uri.hpp"
 
@@ -37,15 +37,18 @@
 #include <cuda/cmath>
 #include <cuda/functional>
 #include <cuda/hierarchy>
+#include <cuda/memory_resource>
 #include <cuda/std/optional>
 #include <cuda/std/utility>
 #include <cuda/stream>
 #include <thrust/tabulate.h>
 
+#include <cudf_spark/exception_with_row_index_utilities.hpp>
+
 #include <memory>
 #include <optional>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 using namespace cudf;
 
@@ -783,13 +786,13 @@ uri_parts __device__ validate_uri(char const* str,
  * @param out_offsets Offsets to the start of the chunks
  * @param out_validity Bitmask of validity data, updated in function
  */
-CUDF_KERNEL void parse_uri_char_counter(column_device_view const in_strings,
-                                        URI_chunks chunk,
-                                        char const* const base_ptr,
-                                        size_type* const out_lengths,
-                                        size_type* const out_offsets,
-                                        bitmask_type* out_validity,
-                                        cuda::std::optional<column_device_view const> query_match)
+JNI_KERNEL void parse_uri_char_counter(column_device_view const in_strings,
+                                       URI_chunks chunk,
+                                       char const* const base_ptr,
+                                       size_type* const out_lengths,
+                                       size_type* const out_offsets,
+                                       bitmask_type* out_validity,
+                                       cuda::std::optional<column_device_view const> query_match)
 {
   // thread per row
   auto const tid = cuda::gpu_thread.index_as<cudf::thread_index_type>(cuda::grid).x;
@@ -863,11 +866,11 @@ CUDF_KERNEL void parse_uri_char_counter(column_device_view const in_strings,
  * @param offsets Offset value of each string associated with `out_chars`
  * @param out_chars Character buffer for the output string column
  */
-CUDF_KERNEL void parse_uri(column_device_view const in_strings,
-                           char const* const base_ptr,
-                           size_type const* const src_offsets,
-                           size_type const* const offsets,
-                           char* const out_chars)
+JNI_KERNEL void parse_uri(column_device_view const in_strings,
+                          char const* const base_ptr,
+                          size_type const* const src_offsets,
+                          size_type const* const offsets,
+                          char* const out_chars)
 {
   auto const tid = cuda::gpu_thread.index_as<cudf::thread_index_type>(cuda::grid).x;
 
@@ -890,7 +893,7 @@ std::unique_ptr<column> parse_uri(strings_column_view const& input,
                                   URI_chunks chunk,
                                   std::optional<strings_column_view const> query_match,
                                   cuda::stream_ref stream,
-                                  rmm::device_async_resource_ref mr)
+                                  cuda::mr::device_resource_ref mr)
 {
   size_type strings_count = input.size();
   if (strings_count == 0) { return make_empty_column(type_id::STRING); }
@@ -991,10 +994,8 @@ void validate_input_uris(strings_column_view const& input, cuda::stream_ref stre
       return uri.valid != 0;
     }));
 
-  auto [validation_mask, null_count] =
-    cudf::bools_to_mask(cudf::device_span<bool const>(validity_flags),
-                        stream,
-                        rmm::mr::get_current_device_resource_ref());
+  auto [validation_mask, null_count] = cudf::bools_to_mask(
+    cudf::device_span<bool const>(validity_flags), stream, cudf::get_current_device_resource_ref());
 
   // Create validation column for throw_row_error_if_any
   auto validation_column = std::make_unique<column>(
@@ -1012,7 +1013,7 @@ void validate_input_uris(strings_column_view const& input, cuda::stream_ref stre
 std::unique_ptr<column> parse_uri_to_protocol(strings_column_view const& input,
                                               bool ansi_mode,
                                               cuda::stream_ref stream,
-                                              rmm::device_async_resource_ref mr)
+                                              cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   if (ansi_mode) { detail::validate_input_uris(input, stream); }
@@ -1022,7 +1023,7 @@ std::unique_ptr<column> parse_uri_to_protocol(strings_column_view const& input,
 std::unique_ptr<column> parse_uri_to_host(strings_column_view const& input,
                                           bool ansi_mode,
                                           cuda::stream_ref stream,
-                                          rmm::device_async_resource_ref mr)
+                                          cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   if (ansi_mode) { detail::validate_input_uris(input, stream); }
@@ -1032,7 +1033,7 @@ std::unique_ptr<column> parse_uri_to_host(strings_column_view const& input,
 std::unique_ptr<column> parse_uri_to_query(strings_column_view const& input,
                                            bool ansi_mode,
                                            cuda::stream_ref stream,
-                                           rmm::device_async_resource_ref mr)
+                                           cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   if (ansi_mode) { detail::validate_input_uris(input, stream); }
@@ -1043,7 +1044,7 @@ std::unique_ptr<cudf::column> parse_uri_to_query(cudf::strings_column_view const
                                                  std::string const& query_match,
                                                  bool ansi_mode,
                                                  cuda::stream_ref stream,
-                                                 rmm::device_async_resource_ref mr)
+                                                 cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   if (ansi_mode) { detail::validate_input_uris(input, stream); }
@@ -1059,10 +1060,10 @@ std::unique_ptr<cudf::column> parse_uri_to_query(cudf::strings_column_view const
                                                  cudf::strings_column_view const& query_match,
                                                  bool ansi_mode,
                                                  cuda::stream_ref stream,
-                                                 rmm::device_async_resource_ref mr)
+                                                 cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
-  CUDF_EXPECTS(input.size() == query_match.size(), "Query column must be the same size as input!");
+  JNI_EXPECTS(input.size() == query_match.size(), "Query column must be the same size as input!");
 
   if (ansi_mode) { detail::validate_input_uris(input, stream); }
   return detail::parse_uri(input, detail::URI_chunks::QUERY, query_match, stream, mr);
@@ -1071,10 +1072,10 @@ std::unique_ptr<cudf::column> parse_uri_to_query(cudf::strings_column_view const
 std::unique_ptr<column> parse_uri_to_path(strings_column_view const& input,
                                           bool ansi_mode,
                                           cuda::stream_ref stream,
-                                          rmm::device_async_resource_ref mr)
+                                          cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   if (ansi_mode) { detail::validate_input_uris(input, stream); }
   return detail::parse_uri(input, detail::URI_chunks::PATH, std::nullopt, stream, mr);
 }
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

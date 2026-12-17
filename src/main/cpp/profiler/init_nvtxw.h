@@ -26,7 +26,7 @@
 #include <optional>
 #include <string>
 
-namespace spark_rapids_jni::profiler {
+namespace cudf_spark_jni::profiler {
 
 bool create_nvtxw_stream(nvtxwInterfaceCore_t const* nvtxwInterface,
                          nvtxwSessionHandle_t const& session,
@@ -42,4 +42,4 @@ int initialize_nvtxw(std::ifstream& in,
                      nvtxwStreamHandle_t& stream,
                      std::optional<std::filesystem::path> const& nvtxw_backend_path = std::nullopt);
 
-}  // namespace spark_rapids_jni::profiler
+}  // namespace cudf_spark_jni::profiler

@@ -27,7 +27,7 @@
 
 #include <cstring>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 enum class escape_style {
   // Omits quotes and decodes escapes, e.g. \r becomes one carriage-return byte.
@@ -1331,7 +1331,7 @@ class json_parser_impl {
         // Even raw output quotes overflow: 1.0E309 becomes "Infinity", -1E309 becomes "-Infinity".
         double d_value =
           cudf::strings::detail::stod(chars.slice_sv(current_token_start_pos, number_len()));
-        return spark_rapids_jni::ftos_converter::double_normalization(d_value, destination);
+        return cudf_spark_jni::ftos_converter::double_normalization(d_value, destination);
       }
       case json_token::VALUE_STRING:
       case json_token::FIELD_NAME: {
@@ -1458,4 +1458,4 @@ class json_parser_impl {
 // General evaluation uses the serial specialization.
 using json_parser = json_parser_impl<>;
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

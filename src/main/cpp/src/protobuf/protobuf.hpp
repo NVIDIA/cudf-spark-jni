@@ -21,8 +21,7 @@
 #include <cudf/detail/utilities/host_vector.hpp>
 #include <cudf/types.hpp>
 
-#include <rmm/resource_ref.hpp>
-
+#include <cuda/memory_resource>
 #include <cuda/stream>
 
 #include <cstddef>
@@ -30,7 +29,7 @@
 #include <memory>
 #include <vector>
 
-namespace spark_rapids_jni::protobuf {
+namespace cudf_spark_jni::protobuf {
 
 enum class proto_encoding : int {
   DEFAULT     = 0,
@@ -129,6 +128,6 @@ void validate_decode_context(protobuf_decode_context const& context);
 std::unique_ptr<cudf::column> decode_protobuf_to_struct(cudf::column_view const& binary_input,
                                                         protobuf_decode_context const& context,
                                                         cuda::stream_ref stream,
-                                                        rmm::device_async_resource_ref mr);
+                                                        cuda::mr::device_resource_ref mr);
 
-}  // namespace spark_rapids_jni::protobuf
+}  // namespace cudf_spark_jni::protobuf

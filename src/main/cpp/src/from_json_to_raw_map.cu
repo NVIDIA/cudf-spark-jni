@@ -15,6 +15,7 @@
  */
 
 #include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 #include "dto_java.cuh"
 #include "from_json_to_raw_map_debug.cuh"
 #include "ftos_converter.cuh"
@@ -42,6 +43,7 @@
 #include <cuda/atomic>
 #include <cuda/buffer>
 #include <cuda/functional>
+#include <cuda/memory_resource>
 #include <cuda/std/functional>
 #include <cuda/std/limits>
 #include <cuda/std/utility>
@@ -59,7 +61,7 @@
 #include <thrust/transform.h>
 #include <thrust/uninitialized_fill.h>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 using namespace cudf::io::json;
 
@@ -82,28 +84,28 @@ OutputIterator copy_if(InputIterator begin,
     cudf::detail::device_scalar<cuda::std::size_t>(stream, cudf::get_current_device_resource_ref());
 
   auto temp_storage_bytes = std::size_t{0};
-  CUDF_CUDA_TRY(cub::DeviceSelect::FlaggedIf(nullptr,
-                                             temp_storage_bytes,
-                                             begin,
-                                             stencil,
-                                             result,
-                                             num_selected.data(),
-                                             num_items,
-                                             predicate,
-                                             stream.get()));
+  JNI_CUDA_TRY(cub::DeviceSelect::FlaggedIf(nullptr,
+                                            temp_storage_bytes,
+                                            begin,
+                                            stencil,
+                                            result,
+                                            num_selected.data(),
+                                            num_items,
+                                            predicate,
+                                            stream.get()));
 
   auto d_temp_storage =
     rmm::device_buffer(temp_storage_bytes, stream, cudf::get_current_device_resource_ref());
 
-  CUDF_CUDA_TRY(cub::DeviceSelect::FlaggedIf(d_temp_storage.data(),
-                                             temp_storage_bytes,
-                                             begin,
-                                             stencil,
-                                             result,
-                                             num_selected.data(),
-                                             num_items,
-                                             predicate,
-                                             stream.get()));
+  JNI_CUDA_TRY(cub::DeviceSelect::FlaggedIf(d_temp_storage.data(),
+                                            temp_storage_bytes,
+                                            begin,
+                                            stencil,
+                                            result,
+                                            num_selected.data(),
+                                            num_items,
+                                            predicate,
+                                            stream.get()));
 
   return result + num_selected.value(stream);
 }
@@ -123,28 +125,28 @@ OutputIterator copy_if(InputIterator begin,
 
   // First call to get temporary storage size
   size_t temp_storage_bytes = 0;
-  CUDF_CUDA_TRY(cub::DeviceSelect::If(nullptr,
-                                      temp_storage_bytes,
-                                      begin,
-                                      output,
-                                      num_selected.data(),
-                                      num_items,
-                                      predicate,
-                                      stream.get()));
+  JNI_CUDA_TRY(cub::DeviceSelect::If(nullptr,
+                                     temp_storage_bytes,
+                                     begin,
+                                     output,
+                                     num_selected.data(),
+                                     num_items,
+                                     predicate,
+                                     stream.get()));
 
   // Allocate temporary storage
   rmm::device_buffer d_temp_storage(
     temp_storage_bytes, stream, cudf::get_current_device_resource_ref());
 
   // Run copy_if
-  CUDF_CUDA_TRY(cub::DeviceSelect::If(d_temp_storage.data(),
-                                      temp_storage_bytes,
-                                      begin,
-                                      output,
-                                      num_selected.data(),
-                                      num_items,
-                                      predicate,
-                                      stream.get()));
+  JNI_CUDA_TRY(cub::DeviceSelect::If(d_temp_storage.data(),
+                                     temp_storage_bytes,
+                                     begin,
+                                     output,
+                                     num_selected.data(),
+                                     num_items,
+                                     predicate,
+                                     stream.get()));
 
   // Copy number of selected elements back to host via pinned memory
   return output + num_selected.value(stream);
@@ -155,9 +157,9 @@ OutputIterator copy_if(InputIterator begin,
 // empty `List<String>` gives `make_empty_map_array`'s.
 std::unique_ptr<cudf::column> make_empty_map_from_value(std::unique_ptr<cudf::column> value_child,
                                                         cuda::stream_ref stream,
-                                                        rmm::device_async_resource_ref mr)
+                                                        cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(value_child->size() == 0, "value_child must be an empty column.");
+  JNI_EXPECTS(value_child->size() == 0, "value_child must be an empty column.");
   auto keys = cudf::make_empty_column(cudf::data_type{cudf::type_id::STRING});
   std::vector<std::unique_ptr<cudf::column>> out_keys_vals;
   out_keys_vals.emplace_back(std::move(keys));
@@ -177,7 +179,7 @@ std::unique_ptr<cudf::column> make_empty_map_from_value(std::unique_ptr<cudf::co
 }
 
 std::unique_ptr<cudf::column> make_empty_map(cuda::stream_ref stream,
-                                             rmm::device_async_resource_ref mr)
+                                             cuda::mr::device_resource_ref mr)
 {
   return make_empty_map_from_value(
     cudf::make_empty_column(cudf::data_type{cudf::type_id::STRING}), stream, mr);
@@ -203,12 +205,12 @@ std::tuple<cuda::device_buffer<char>, char, std::unique_ptr<cudf::column>> unify
   // The bug was fixed in libcudf's JSON reader by the same way like this.
   auto unified_buff =
     cuda::device_buffer<char>(stream, default_mr, concatenated_buff->size() + 1, cuda::no_init);
-  CUDF_CUDA_TRY(memcpy_async(
+  JNI_CUDA_TRY(memcpy_async(
     unified_buff.data(), concatenated_buff->data(), concatenated_buff->size(), stream));
-  CUDF_CUDA_TRY(cudaMemsetAsync(unified_buff.data() + concatenated_buff->size(),
-                                static_cast<unsigned char>(delimiter),
-                                1,
-                                stream.get()));
+  JNI_CUDA_TRY(cudaMemsetAsync(unified_buff.data() + concatenated_buff->size(),
+                               static_cast<unsigned char>(delimiter),
+                               1,
+                               stream.get()));
 
   return {std::move(unified_buff), delimiter, std::move(should_be_nullified)};
 }
@@ -279,8 +281,8 @@ rmm::device_uvector<TreeDepthT> compute_node_levels(std::size_t num_nodes,
                                 node_levels.begin(),
                                 is_node{},
                                 stream);
-  CUDF_EXPECTS(cuda::std::distance(node_levels.begin(), copy_end) == num_nodes,
-               "Node level count mismatch.");
+  JNI_EXPECTS(cuda::std::distance(node_levels.begin(), copy_end) == static_cast<int64_t>(num_nodes),
+              "Node level count mismatch.");
 
   if (debug_from_json) { print_debug(node_levels, "Node levels", ", ", stream); }
   return node_levels;
@@ -298,8 +300,9 @@ rmm::device_uvector<NodeIndexT> compute_node_to_token_index_map(
                                 node_token_ids.begin(),
                                 is_node{},
                                 stream);
-  CUDF_EXPECTS(cuda::std::distance(node_token_ids.begin(), copy_end) == num_nodes,
-               "Invalid computation for node-to-token-index map.");
+  JNI_EXPECTS(
+    cuda::std::distance(node_token_ids.begin(), copy_end) == static_cast<int64_t>(num_nodes),
+    "Invalid computation for node-to-token-index map.");
 
   if (debug_from_json) { print_map_debug(node_token_ids, "Node-to-token-index map", stream); }
   return node_token_ids;
@@ -1467,7 +1470,7 @@ __device__ cudf::size_type render_nested(cudf::device_span<PdaTokenT const> toke
     }
     if (depth == 0) { break; }  // the matching close was just emitted
   }
-  return spark_rapids_jni::detail::clamp_render_size(size);
+  return cudf_spark_jni::detail::clamp_render_size(size);
 }
 
 // Convert token positions to node ranges and rendering categories for each valid node, fused in
@@ -1687,12 +1690,12 @@ conversion_gates compute_transform_gates(extraction_spec first,
                                          cuda::stream_ref stream)
 {
   auto const num_nodes = first.selector.size();
-  CUDF_EXPECTS(first.categories.size() == num_nodes && second.selector.size() == num_nodes &&
-                 second.categories.size() == num_nodes,
-               "Transform gates require equally sized node metadata.");
+  JNI_EXPECTS(first.categories.size() == num_nodes && second.selector.size() == num_nodes &&
+                second.categories.size() == num_nodes,
+              "Transform gates require equally sized node metadata.");
   static constexpr int num_gates = 4;
   auto gates                     = rmm::device_uvector<int32_t>(num_gates, stream);
-  CUDF_CUDA_TRY(cudaMemsetAsync(gates.data(), 0, num_gates * sizeof(int32_t), stream.get()));
+  JNI_CUDA_TRY(cudaMemsetAsync(gates.data(), 0, num_gates * sizeof(int32_t), stream.get()));
   auto const node_id_it = thrust::make_counting_iterator<cudf::size_type>(0);
   thrust::for_each(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
                    node_id_it,
@@ -1715,7 +1718,7 @@ conversion_gates compute_transform_gates(extraction_spec first,
                    });
 
   int32_t gates_host[num_gates];
-  CUDF_CUDA_TRY(
+  JNI_CUDA_TRY(
     cudaMemcpyAsync(gates_host, gates.data(), sizeof(gates_host), cudaMemcpyDefault, stream.get()));
   stream.sync();
   return {{first, gates_host[0] != 0},
@@ -1742,13 +1745,13 @@ std::unique_ptr<cudf::column> extract_keys_or_values(
   cudf::device_span<char const> input_json,
   bool attach_null_value_mask,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   auto const& spec = extraction.spec;
-  CUDF_EXPECTS(spec.selector.size() == node_ranges.size() &&
-                 spec.categories.size() == node_ranges.size() &&
-                 node_token_ids.size() == node_ranges.size(),
-               "Extraction requires equally sized node metadata.");
+  JNI_EXPECTS(spec.selector.size() == node_ranges.size() &&
+                spec.categories.size() == node_ranges.size() &&
+                node_token_ids.size() == node_ranges.size(),
+              "Extraction requires equally sized node metadata.");
   auto const is_key_or_value = cuda::proclaim_return_type<bool>(
     [selector = spec.selector, sentinel = spec.sentinel] __device__(auto const node_id) {
       return selector[node_id] == sentinel;
@@ -1840,7 +1843,7 @@ std::unique_ptr<cudf::column> compute_list_offsets(
   cudf::device_span<NodeIndexT const> parent_node_ids,
   cudf::device_span<node_kind const> key_or_value,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   // Count the number of children nodes for the json object nodes.
   // These object nodes are given as one row of the input json strings column.
@@ -1884,8 +1887,8 @@ std::unique_ptr<cudf::column> compute_list_offsets(
     list_offsets.begin(),
     cuda::proclaim_return_type<bool>([] __device__(auto const count) { return count >= 0; }),
     stream);
-  CUDF_EXPECTS(cuda::std::distance(list_offsets.begin(), copy_end) == static_cast<int64_t>(n_lists),
-               "Invalid list size computation.");
+  JNI_EXPECTS(cuda::std::distance(list_offsets.begin(), copy_end) == static_cast<int64_t>(n_lists),
+              "Invalid list size computation.");
   if (debug_from_json) {
     print_debug(list_offsets, "Output list sizes (except the last one)", ", ", stream);
   }
@@ -1962,7 +1965,7 @@ std::pair<cuda::device_buffer<cudf::bitmask_type>, cudf::size_type> create_null_
   cudf::device_span<NodeIndexT const> parent_node_ids,
   cudf::device_span<NodeIndexT const> precomputed_line_begin,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   auto const num_nodes = node_token_ids.size();
 
@@ -2004,7 +2007,7 @@ std::pair<cuda::device_buffer<cudf::bitmask_type>, cudf::size_type> create_null_
                 stream);
       auto const num_line_begin =
         cuda::std::distance(computed_line_begin.begin(), line_begin_copy_end);
-      CUDF_EXPECTS(num_line_begin == num_rows, "Incorrect count of JSON objects.");
+      JNI_EXPECTS(num_line_begin == num_rows, "Incorrect count of JSON objects.");
       line_begin_indices = computed_line_begin.data();
       if (debug_from_json) {
         print_debug(
@@ -2045,7 +2048,7 @@ std::pair<cuda::device_buffer<cudf::bitmask_type>, cudf::size_type> create_null_
 // Zero-row `List<Struct<String, List<String>>>` for empty input. Sibling of `make_empty_map`;
 // the struct's value child is an empty `List<String>` instead of an empty `STRING`.
 std::unique_ptr<cudf::column> make_empty_map_array(cuda::stream_ref stream,
-                                                   rmm::device_async_resource_ref mr)
+                                                   cuda::mr::device_resource_ref mr)
 {
   return make_empty_map_from_value(
     cudf::make_empty_lists_column(cudf::data_type{cudf::type_id::STRING}), stream, mr);
@@ -2119,7 +2122,7 @@ struct element_classify_fn {
 std::unique_ptr<cudf::column> from_json_to_raw_map(cudf::strings_column_view const& input,
                                                    json_parse_options options,
                                                    cuda::stream_ref stream,
-                                                   rmm::device_async_resource_ref mr)
+                                                   cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   if (input.is_empty()) { return make_empty_map(stream, mr); }
@@ -2177,8 +2180,8 @@ std::unique_ptr<cudf::column> from_json_to_raw_map(cudf::strings_column_view con
                                                  values_have_null_value,
                                                  stream,
                                                  mr);
-  CUDF_EXPECTS(extracted_keys->size() == extracted_values->size(),
-               "Invalid key-value pair extraction.");
+  JNI_EXPECTS(extracted_keys->size() == extracted_values->size(),
+              "Invalid key-value pair extraction.");
 
   // Compute the offsets of the final output lists column.
   auto list_offsets =
@@ -2230,7 +2233,7 @@ std::unique_ptr<cudf::column> from_json_to_raw_map(cudf::strings_column_view con
                                              stream);
     auto const num_line_begin =
       cuda::std::distance(line_begin_indices.begin(), line_begin_copy_end);
-    CUDF_EXPECTS(num_line_begin == input.size(), "Incorrect count of JSON objects.");
+    JNI_EXPECTS(num_line_begin == input.size(), "Incorrect count of JSON objects.");
     line_begin_span = cudf::device_span<NodeIndexT const>{line_begin_indices.data(),
                                                           static_cast<std::size_t>(input.size())};
 
@@ -2284,7 +2287,7 @@ std::unique_ptr<cudf::column> from_json_to_raw_map_array_values(
   cudf::strings_column_view const& input,
   json_parse_options options,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   if (input.is_empty()) { return make_empty_map_array(stream, mr); }
@@ -2350,7 +2353,7 @@ std::unique_ptr<cudf::column> from_json_to_raw_map_array_values(
   // `element_classify_fn` records a `null` element in `element_valid` and leaves its category
   // `verbatim`, so the element categories carry no `null_value` and mask #2 below is the only
   // element validity source.
-  CUDF_EXPECTS(!elements_have_null_value, "Unexpected null-value category on the element path.");
+  JNI_EXPECTS(!elements_have_null_value, "Unexpected null-value category on the element path.");
 
   auto extracted_keys = extract_keys_or_values(keys,
                                                node_ranges,
@@ -2387,8 +2390,7 @@ std::unique_ptr<cudf::column> from_json_to_raw_map_array_values(
                                    is_element,
                                    stream);
     auto const num_elements = cuda::std::distance(element_validity.begin(), valid_end);
-    CUDF_EXPECTS(num_elements == extracted_elements->size(),
-                 "Invalid element validity extraction.");
+    JNI_EXPECTS(num_elements == extracted_elements->size(), "Invalid element validity extraction.");
     if (num_elements > 0) {
       auto [el_mask, el_null_count] = cudf::bools_to_mask(
         cudf::device_span<bool const>(element_validity.data(), num_elements), stream, mr);
@@ -2414,8 +2416,8 @@ std::unique_ptr<cudf::column> from_json_to_raw_map_array_values(
                      is_key_or_value_node.end(),
                      cuda::proclaim_return_type<bool>(
                        [] __device__(node_kind const kv) { return is_value_node(kv); })));
-  CUDF_EXPECTS(num_value_nodes == num_values,
-               "Invalid key-value pair extraction for map of arrays.");
+  JNI_EXPECTS(num_value_nodes == num_values,
+              "Invalid key-value pair extraction for map of arrays.");
 #endif
 
   // Value-node ordinal map: exclusive scan of the value-tagged flag over nodes. A value node's
@@ -2534,7 +2536,7 @@ std::unique_ptr<cudf::column> from_json_to_raw_map_array_values(
                                              stream);
     auto const num_line_begin =
       cuda::std::distance(line_begin_indices.begin(), line_begin_copy_end);
-    CUDF_EXPECTS(num_line_begin == input.size(), "Incorrect count of JSON objects.");
+    JNI_EXPECTS(num_line_begin == input.size(), "Incorrect count of JSON objects.");
   }
 
   // Row-level bad-record semantics (Spark `from_json`): a row is nullified if any of its value
@@ -2617,4 +2619,4 @@ std::unique_ptr<cudf::column> from_json_to_raw_map_array_values(
   return result;
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

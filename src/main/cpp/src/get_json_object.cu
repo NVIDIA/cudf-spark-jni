@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "get_json_object.hpp"
 #include "get_json_object_detail.hpp"
 #include "json_parser.cuh"
@@ -46,6 +47,7 @@
 #include <cuda/functional>
 #include <cuda/hierarchy>
 #include <cuda/iterator>
+#include <cuda/memory_resource>
 #include <cuda/std/algorithm>
 #include <cuda/std/execution>
 #include <cuda/std/functional>
@@ -68,7 +70,7 @@
 #include <string_view>
 #include <type_traits>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 inline constexpr std::size_t warp_size = 32;
 
@@ -704,7 +706,7 @@ struct json_path_processing_data {
  * completion. Retry overwrites pairs using new scratch; the host checks depth before sizes.
  */
 template <int block_size, int min_block_per_sm, bool use_last_non_null>
-__launch_bounds__(block_size, min_block_per_sm) CUDF_KERNEL
+__launch_bounds__(block_size, min_block_per_sm) JNI_KERNEL
   void get_json_object_kernel(cudf::column_device_view input,
                               cudf::device_span<json_path_processing_data> path_data,
                               std::size_t num_threads_per_row,
@@ -839,13 +841,13 @@ path_staging stage_commands(path_batch const& paths,
         std::memcpy(h + name_pos, name.data(), name.size());
         name_pos += name.size();
       } else if (type != path_instruction_type::WILDCARD) {
-        CUDF_FAIL("Invalid path instruction type");
+        JNI_FAIL("Invalid path instruction type");
       }
       std::memcpy(h + command_pos, &cmd, sizeof(cmd));
       command_pos += sizeof(cmd);
     }
   }
-  CUDF_CUDA_TRY(cudaMemcpyAsync(d, h, bytes, cudaMemcpyDefault, stream.get()));
+  JNI_CUDA_TRY(cudaMemcpyAsync(d, h, bytes, cudaMemcpyDefault, stream.get()));
   return out;
 }
 // Launch overhead dominates small inputs; four warps times 16 B per path gives 768 in 48 KiB.
@@ -1614,7 +1616,7 @@ __device__ inline int32_t merged_scan_member(json_parser_impl<true>& p,
 // One trie walk per row group. All its lanes parse in lockstep; only its leader records
 // intervals. First matches own their subtree even for nulls or missing descendants.
 template <int max_trie_depth, int R>
-__launch_bounds__(k_merged_block_size, k_merged_min_blocks_per_sm) CUDF_KERNEL
+__launch_bounds__(k_merged_block_size, k_merged_min_blocks_per_sm) JNI_KERNEL
   void get_json_object_kernel_merged_named(cudf::column_device_view input,
                                            cudf::device_span<json_path_processing_data> paths,
                                            merged_trie_view trie,
@@ -1812,7 +1814,7 @@ merged_group_plan build_merged_named_plan(path_batch const& paths,
                                           std::vector<std::size_t> const& indices,
                                           int max_trie_depth)
 {
-  CUDF_EXPECTS(indices.size() <= k_merged_max_paths, "Too many paths in the merged trie");
+  JNI_EXPECTS(indices.size() <= k_merged_max_paths, "Too many paths in the merged trie");
   struct slot_rec {
     std::string_view name;
     int32_t child = -1;
@@ -1822,12 +1824,12 @@ merged_group_plan build_merged_named_plan(path_batch const& paths,
   std::vector<std::vector<int32_t>> nodes(1);
   for (std::size_t i = 0; i < indices.size(); ++i) {
     auto const path = paths[indices[i]];
-    CUDF_EXPECTS(!path.empty() && path.size() <= static_cast<std::size_t>(max_trie_depth),
-                 "Invalid depth in the merged trie");
+    JNI_EXPECTS(!path.empty() && path.size() <= static_cast<std::size_t>(max_trie_depth),
+                "Invalid depth in the merged trie");
     int32_t node = 0;
     for (std::size_t d = 0; d < path.size(); ++d) {
       auto const& [type, name, index] = path[d];
-      CUDF_EXPECTS(type == path_instruction_type::NAMED, "The merged trie requires named paths");
+      JNI_EXPECTS(type == path_instruction_type::NAMED, "The merged trie requires named paths");
       auto const& children = nodes[node];
       auto const it        = std::find_if(
         children.begin(), children.end(), [&](int32_t child) { return slots[child].name == name; });
@@ -1976,8 +1978,8 @@ void launch_merged_named(cudf::column_device_view const& input,
   auto const rows = static_cast<std::size_t>(input.size());
   auto const smem = warps * plan.num_paths * sizeof(merged_path_out);
   int device = 0, sms = 0;
-  CUDF_CUDA_TRY(cudaGetDevice(&device));
-  CUDF_CUDA_TRY(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
+  JNI_CUDA_TRY(cudaGetDevice(&device));
+  JNI_CUDA_TRY(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
   // Two rows per warp pay off after one estimated walk round, if row offsets fit 29 bits.
   bool const pair_rows =
     rows > sms * warps * k_merged_min_blocks_per_sm && max_row_size <= k_packed_end_max;
@@ -2112,8 +2114,7 @@ std::optional<grouped_upload> launch_grouped(
   };
   auto const merged  = pack_group(routes.merged);
   auto const general = pack_group(routes.general);
-  CUDF_CUDA_TRY(
-    cudaMemcpyAsync(device.data(), host.data(), bytes, cudaMemcpyDefault, stream.get()));
+  JNI_CUDA_TRY(cudaMemcpyAsync(device.data(), host.data(), bytes, cudaMemcpyDefault, stream.get()));
   bind_merged_plan_view(plan, reinterpret_cast<uint8_t const*>(device.data()));
   if (general.empty()) {
     launch_merged_named(input, merged, plan, max_row_size, depth_error, rows_per_warp_out, stream);
@@ -2144,7 +2145,7 @@ struct output_segment {
 constexpr int output_block_size = 256;
 
 // Each block owns whole mask words; the descriptors start with zeroed totals.
-CUDF_KERNEL void measure_output(output_segment* cols, int64_t tiles, int rows, int tiles_per_path)
+JNI_KERNEL void measure_output(output_segment* cols, int64_t tiles, int rows, int tiles_per_path)
 {
   using reduce = cub::BlockReduce<unsigned long long, output_block_size>;
   __shared__ reduce::TempStorage temp;
@@ -2225,7 +2226,7 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
   bool use_segmented_gather,
   batch_workspace& workspace,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr,
+  cuda::mr::device_resource_ref mr,
   std::vector<char>* routes_out,
   int* rows_per_warp_out)
 {
@@ -2233,8 +2234,8 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
   auto const rows   = input.size();
   auto const routes = plan_routes(paths, rows, use_last_non_null, scan.min_eligible);
   for (auto const& path : paths) {
-    CUDF_EXPECTS(path.size() <= MAX_JSON_PATH_DEPTH,
-                 "JSON Path has depth exceeds the maximum allowed value.");
+    JNI_EXPECTS(path.size() <= MAX_JSON_PATH_DEPTH,
+                "JSON Path has depth exceeds the maximum allowed value.");
   }
   while (workspace.scratch.size() > count) {
     workspace.scratch.pop_back();
@@ -2258,7 +2259,7 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
   // The flag readback orders both kernels and their uploads before any pair access.
   auto const run_pass = [&](path_batch const& pass, grouped_routes const& plan) {
     auto const n = pass.size();
-    CUDF_CUDA_TRY(cudaMemsetAsync(workspace.flags.data(), 0, n + 1, stream.get()));
+    JNI_CUDA_TRY(cudaMemsetAsync(workspace.flags.data(), 0, n + 1, stream.get()));
     auto* const depth                  = workspace.flags.data() + n;
     upload_guard.armed                 = true;
     [[maybe_unused]] auto const upload = launch_grouped(input,
@@ -2270,12 +2271,12 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
                                                         scan.max_row_bytes,
                                                         rows_per_warp_out,
                                                         stream);
-    CUDF_CUDA_TRY(cudaMemcpyAsync(
+    JNI_CUDA_TRY(cudaMemcpyAsync(
       workspace.host_flags.data(), workspace.flags.data(), n + 1, cudaMemcpyDefault, stream.get()));
     stream.sync();
     upload_guard.armed = false;
-    CUDF_EXPECTS(workspace.host_flags[n] == 0,
-                 "The processed input has nesting depth exceeds depth limit.");
+    JNI_EXPECTS(workspace.host_flags[n] == 0,
+                "The processed input has nesting depth exceeds depth limit.");
   };
   run_pass(paths, routes);
   if (routes_out != nullptr) { *routes_out = routes.codes; }
@@ -2284,7 +2285,7 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
   auto const gather = [&](std::vector<std::size_t> const& ids) {
     if (ids.empty()) { return; }
     if (!use_segmented_gather) {
-      CUDF_EXPECTS(
+      JNI_EXPECTS(
         rows < INT32_MAX, "Size of output exceeds the column size limit", std::overflow_error);
       auto const i    = ids.front();
       auto const view = cudf::device_span<row_pair const>{workspace.pairs.data() + i * rows,
@@ -2303,21 +2304,21 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
       masks.push_back(cudf::create_null_mask(rows, cudf::mask_state::UNINITIALIZED, stream, mr));
       host[p] = {workspace.pairs.data() + ids[p] * rows, masks.back().data()};
     }
-    CUDF_CUDA_TRY(cudaMemcpyAsync(d.data(), host.data(), bytes, cudaMemcpyDefault, stream.get()));
+    JNI_CUDA_TRY(cudaMemcpyAsync(d.data(), host.data(), bytes, cudaMemcpyDefault, stream.get()));
     auto const per_path = cuda::ceil_div(rows, output_block_size);
     auto const tiles    = n * per_path;
     measure_output<<<std::min<int64_t>(tiles, INT32_MAX), output_block_size, 0, stream.get()>>>(
       d.data(), tiles, rows, per_path);
-    CUDF_CUDA_TRY(cudaGetLastError());
-    CUDF_CUDA_TRY(cudaMemcpyAsync(host.data(), d.data(), bytes, cudaMemcpyDefault, stream.get()));
+    JNI_CUDA_TRY(cudaGetLastError());
+    JNI_CUDA_TRY(cudaMemcpyAsync(host.data(), d.data(), bytes, cudaMemcpyDefault, stream.get()));
     stream.sync();
 
     auto const limit = static_cast<unsigned long long>(cudf::strings::get_offset64_threshold());
     auto const wide  = [limit](output_segment const& col) { return col.bytes >= limit; };
-    CUDF_EXPECTS(rows < INT32_MAX && (cudf::strings::is_large_strings_enabled() ||
-                                      std::none_of(host.begin(), host.begin() + n, wide)),
-                 "Size of output exceeds the column size limit",
-                 std::overflow_error);
+    JNI_EXPECTS(rows < INT32_MAX && (cudf::strings::is_large_strings_enabled() ||
+                                     std::none_of(host.begin(), host.begin() + n, wide)),
+                "Size of output exceeds the column size limit",
+                std::overflow_error);
     for (int64_t p = 0; p < n; ++p) {
       auto& col       = host[p];
       col.offset_type = cudf::data_type{wide(col) ? cudf::type_id::INT64 : cudf::type_id::INT32};
@@ -2335,7 +2336,7 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
     // Zero-byte columns still need offsets, but have no destination buffer for CUB.
     auto const end =
       std::partition(host.begin(), host.begin() + n, [](auto const& c) { return c.bytes; });
-    CUDF_CUDA_TRY(cudaMemcpyAsync(d.data(), host.data(), bytes, cudaMemcpyDefault, stream.get()));
+    JNI_CUDA_TRY(cudaMemcpyAsync(d.data(), host.data(), bytes, cudaMemcpyDefault, stream.get()));
     auto const* cols  = d.data();
     auto const idx    = cuda::counting_iterator<int64_t>{0};
     auto const stride = cuda::fast_mod_div<int64_t>{rows};
@@ -2358,7 +2359,7 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
     auto const mr_prop     = cuda::std::execution::prop{cuda::mr::get_memory_resource_t{}, temp_mr};
     auto const env         = cuda::std::execution::env{stream_prop, mr_prop};
     auto const target      = cuda::tabulate_output_iterator(store);
-    CUDF_CUDA_TRY(cub::DeviceScan::InclusiveScanByKey(
+    JNI_CUDA_TRY(cub::DeviceScan::InclusiveScanByKey(
       keys, sizes, target, cuda::std::plus<int64_t>{}, n * rows, cuda::std::equal_to<>{}, env));
     if (end == host.begin()) { return; }
     auto const dst = [cols, stride] __device__(int64_t i) -> char* {
@@ -2367,7 +2368,7 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
     };
     auto const src  = cuda::transform_iterator(pairs_it, &row_pair::first);
     auto const dest = cuda::transform_iterator(idx, dst);
-    CUDF_CUDA_TRY(cub::DeviceMemcpy::Batched(src, dest, sizes, (end - host.begin()) * rows, env));
+    JNI_CUDA_TRY(cub::DeviceMemcpy::Batched(src, dest, sizes, (end - host.begin()) * rows, env));
   };
   std::vector<std::size_t> accepted, flagged;
   for (std::size_t i = 0; i < count; ++i) {
@@ -2390,7 +2391,7 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
     retry_routes.deep |= code == 2;
     auto* const view = workspace.pairs.data() + i * rows;
     // Rows that did not overflow may have discarded writes up to their original slot size.
-    auto const sizes = spark_rapids_jni::util::make_counting_transform_iterator(
+    auto const sizes = cudf_spark_jni::util::make_counting_transform_iterator(
       cudf::size_type{0},
       cuda::proclaim_return_type<cudf::size_type>([view, offsets] __device__(cudf::size_type row) {
         return cuda::std::max(view[row].second,
@@ -2411,8 +2412,8 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
   }
   run_pass(retry_paths, retry_routes);
   auto const end = workspace.host_flags.begin() + flagged.size();
-  CUDF_EXPECTS(std::none_of(workspace.host_flags.begin(), end, [](auto v) { return v != 0; }),
-               "Unexpected out-of-bound write in get_json_object kernel.");
+  JNI_EXPECTS(std::none_of(workspace.host_flags.begin(), end, [](auto v) { return v != 0; }),
+              "Unexpected out-of-bound write in get_json_object kernel.");
   // Retry offsets are capacities, not committed lengths; gather from the rewritten pairs.
   gather(flagged);
   return out;
@@ -2425,7 +2426,7 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
   int32_t parallel_override,
   bool use_last_non_null,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr,
+  cuda::mr::device_resource_ref mr,
   std::vector<char>* routes_out,
   int* rows_per_warp_out,
   gjo_scan_mode* scan_mode)
@@ -2543,8 +2544,8 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
     scan_request_kernel<false><<<1, 256, 0, stream.get()>>>(
       offsets, nullptr, rows, memory_budget_bytes, parallel_override, 0, 0, false, d_scan.data());
   }
-  CUDF_CUDA_TRY(cudaPeekAtLastError());
-  CUDF_CUDA_TRY(cudaMemcpyAsync(
+  JNI_CUDA_TRY(cudaPeekAtLastError());
+  JNI_CUDA_TRY(cudaMemcpyAsync(
     h_scan.data(), d_scan.data(), sizeof(request_scan), cudaMemcpyDefault, stream.get()));
   std::vector<std::size_t> order(count);
   std::iota(order.begin(), order.end(), std::size_t{0});
@@ -2568,23 +2569,23 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
     if (scan.min_eligible != 0) {
       // scan_exact_admission accumulates via atomic fetch_max; a saturated scan leaves
       // min_eligible at the cap, which would clamp every re-priced threshold to the cap.
-      CUDF_CUDA_TRY(
+      JNI_CUDA_TRY(
         cudaMemsetAsync(&d_scan.data()->min_eligible, 0, sizeof(scan.min_eligible), stream.get()));
     }
     int device = 0, sms = 0;
-    CUDF_CUDA_TRY(cudaGetDevice(&device));
-    CUDF_CUDA_TRY(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
+    JNI_CUDA_TRY(cudaGetDevice(&device));
+    JNI_CUDA_TRY(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
     auto const blocks = std::min(1 + (rows - 1) / k_exact_scan_threads, 8 * sms);
     auto const limit  = make_request_limit(
       scan.selected_chars / rows, std::min<std::size_t>(width, eligible), max_bucket);
     scan_exact_admission<<<blocks, k_exact_scan_threads, 0, stream.get()>>>(
       offsets, chars, rows, limit, d_scan.data());
-    CUDF_CUDA_TRY(cudaPeekAtLastError());
-    CUDF_CUDA_TRY(cudaMemcpyAsync(&h_scan[0].min_eligible,
-                                  &d_scan.data()->min_eligible,
-                                  sizeof(scan.min_eligible),
-                                  cudaMemcpyDefault,
-                                  stream.get()));
+    JNI_CUDA_TRY(cudaPeekAtLastError());
+    JNI_CUDA_TRY(cudaMemcpyAsync(&h_scan[0].min_eligible,
+                                 &d_scan.data()->min_eligible,
+                                 sizeof(scan.min_eligible),
+                                 cudaMemcpyDefault,
+                                 stream.get()));
     stream.sync();
     scan.min_eligible = h_scan[0].min_eligible;
     if (scan_mode != nullptr) { *scan_mode = gjo_scan_mode::exact; }
@@ -2634,7 +2635,7 @@ std::unique_ptr<cudf::column> get_json_object(
   cudf::strings_column_view const& input,
   std::vector<std::tuple<path_instruction_type, std::string, int32_t>> const& instructions,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return std::move(
@@ -2648,7 +2649,7 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object_multiple_paths(
   int64_t memory_budget_bytes,
   int32_t parallel_override,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return detail::get_json_object(
@@ -2663,19 +2664,19 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object_multiple_paths(
   int32_t parallel_override,
   named_field_match_policy match_policy,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
-  CUDF_EXPECTS(match_policy == named_field_match_policy::LAST_NON_NULL,
-               "Invalid named-field match policy.");
-  CUDF_EXPECTS(std::all_of(json_paths.begin(),
-                           json_paths.end(),
-                           [](auto const& path) {
-                             return path.size() == 1 &&
-                                    std::get<0>(path.front()) == path_instruction_type::NAMED;
-                           }),
-               "LAST_NON_NULL requires paths containing exactly one named instruction.");
+  JNI_EXPECTS(match_policy == named_field_match_policy::LAST_NON_NULL,
+              "Invalid named-field match policy.");
+  JNI_EXPECTS(std::all_of(json_paths.begin(),
+                          json_paths.end(),
+                          [](auto const& path) {
+                            return path.size() == 1 &&
+                                   std::get<0>(path.front()) == path_instruction_type::NAMED;
+                          }),
+              "LAST_NON_NULL requires paths containing exactly one named instruction.");
   return detail::get_json_object(
     input, json_paths, memory_budget_bytes, parallel_override, true, stream, mr);
 }
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

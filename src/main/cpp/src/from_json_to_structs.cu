@@ -15,6 +15,7 @@
  */
 
 #include "cast_string.hpp"
+#include "definitions.hpp"
 #include "json_utils.hpp"
 #include "nvtx_ranges.hpp"
 #include "utilities/iterator.cuh"
@@ -45,6 +46,7 @@
 #include <cuda/atomic>
 #include <cuda/buffer>
 #include <cuda/functional>
+#include <cuda/memory_resource>
 #include <cuda/std/functional>
 #include <cuda/std/tuple>
 #include <cuda/std/utility>
@@ -68,7 +70,7 @@
 #include <utility>
 #include <vector>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace detail {
 
@@ -94,8 +96,8 @@ void initialize_decimal_digit_table(std::vector<int> const& types,
   });
   if (!has_decimal) { return; }
 
-  CUDF_EXPECTS(decimal_digit_values.size() == decimal_digit_value_count,
-               "Expected one decimal digit value for each UTF-16 code unit.");
+  JNI_EXPECTS(decimal_digit_values.size() == decimal_digit_value_count,
+              "Expected one decimal digit value for each UTF-16 code unit.");
 
   std::call_once(decimal_digit_table_init_flag, [decimal_digit_values, stream] {
     std::vector<uint8_t> packed_values(packed_decimal_digit_table_size);
@@ -106,14 +108,14 @@ void initialize_decimal_digit_table(std::vector<int> const& types,
       packed_values[index / 2] =
         encode(decimal_digit_values[index]) | (encode(decimal_digit_values[index + 1]) << 4);
     }
-    CUDF_CUDA_TRY(cudaMemcpyToSymbolAsync(packed_decimal_digit_values_device,
-                                          packed_values.data(),
-                                          packed_values.size(),
-                                          0,
-                                          cudaMemcpyDefault,
-                                          stream.get()));
+    JNI_CUDA_TRY(cudaMemcpyToSymbolAsync(packed_decimal_digit_values_device,
+                                         packed_values.data(),
+                                         packed_values.size(),
+                                         0,
+                                         cudaMemcpyDefault,
+                                         stream.get()));
     // Finish the one-time upload before a conversion on another stream can use the table.
-    CUDF_CUDA_TRY(cudaStreamSynchronize(stream.get()));
+    JNI_CUDA_TRY(cudaStreamSynchronize(stream.get()));
   });
 }
 
@@ -160,9 +162,9 @@ std::pair<cudf::io::schema_element, schema_element_with_precision> parse_schema_
       child_names[i] = name;
     }
   } else {
-    CUDF_EXPECTS(col_num_children == 0,
-                 "Found children for a non-nested type that should have none.",
-                 std::invalid_argument);
+    JNI_EXPECTS(col_num_children == 0,
+                "Found children for a non-nested type that should have none.",
+                std::invalid_argument);
   }
 
   // Note that if the first schema element does not has type STRUCT/LIST then it always has type
@@ -213,12 +215,12 @@ std::pair<cudf::io::schema_element, schema_element_with_precision> generate_stru
 std::unique_ptr<cudf::column> make_empty_column_from_schema(
   schema_element_with_precision const& schema,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   if (schema.type.id() == cudf::type_id::LIST) {
-    CUDF_EXPECTS(schema.child_types.size() == 1,
-                 "A list schema must have exactly one child.",
-                 std::invalid_argument);
+    JNI_EXPECTS(schema.child_types.size() == 1,
+                "A list schema must have exactly one child.",
+                std::invalid_argument);
     return cudf::make_lists_column(
       0,
       cudf::make_empty_column(cudf::data_type{cudf::type_id::INT32}),
@@ -249,7 +251,7 @@ std::unique_ptr<cudf::column> make_empty_column_from_schema(
 void nullify_rows(cudf::column& input,
                   std::span<cudf::size_type const> row_indices,
                   cuda::stream_ref stream,
-                  rmm::device_async_resource_ref mr)
+                  cuda::mr::device_resource_ref mr)
 {
   if (row_indices.empty()) { return; }
 
@@ -323,7 +325,7 @@ void nullify_rows(cudf::column& input,
   cuda::device_buffer<cudf::bitmask_type>&& null_mask,
   bool did_nullify_schema_mismatch_rows,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   std::vector<std::unique_ptr<cudf::column>> children;
   children.emplace_back(std::move(offsets_column));
@@ -349,7 +351,7 @@ void nullify_rows(cudf::column& input,
   cuda::device_buffer<cudf::bitmask_type>&& null_mask,
   bool did_nullify_schema_mismatch_rows,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   if (did_nullify_schema_mismatch_rows && null_count > 0) {
     // make_structs_column superimposes parent nulls onto children for a consistent nested column.
@@ -377,7 +379,7 @@ using string_index_pair = cuda::std::pair<char const*, cudf::size_type>;
  */
 __device__ char unicode_decimal_digit_to_ascii(cudf::char_utf8 character)
 {
-  auto const code_point = spark_rapids_jni::util::utf8_to_codepoint(character);
+  auto const code_point = cudf_spark_jni::util::utf8_to_codepoint(character);
   if (code_point > 0x00'FFFF) { return '\0'; }
   auto const packed_values = packed_decimal_digit_values_device[code_point / 2];
   auto const digit =
@@ -387,7 +389,7 @@ __device__ char unicode_decimal_digit_to_ascii(cudf::char_utf8 character)
 
 std::unique_ptr<cudf::column> cast_strings_to_booleans(cudf::column_view const& input,
                                                        cuda::stream_ref stream,
-                                                       rmm::device_async_resource_ref mr)
+                                                       cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -444,7 +446,7 @@ std::unique_ptr<cudf::column> cast_strings_to_booleans(cudf::column_view const& 
 std::unique_ptr<cudf::column> cast_strings_to_integers(cudf::column_view const& input,
                                                        cudf::data_type output_type,
                                                        cuda::stream_ref stream,
-                                                       rmm::device_async_resource_ref mr)
+                                                       cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -501,7 +503,7 @@ std::unique_ptr<cudf::column> cast_strings_to_integers(cudf::column_view const& 
                           input_sv.offset(),
                           std::vector<cudf::column_view>{input_sv.offsets()}};
 
-  return spark_rapids_jni::string_to_integer(
+  return cudf_spark_jni::string_to_integer(
     output_type,
     null_count == input.null_count() ? input_sv : cudf::strings_column_view{input_applied_null},
     /*ansi_mode*/ false,
@@ -511,7 +513,7 @@ std::unique_ptr<cudf::column> cast_strings_to_integers(cudf::column_view const& 
 }
 
 std::pair<std::unique_ptr<cudf::column>, bool> try_remove_quotes_for_floats(
-  cudf::column_view const& input, cuda::stream_ref stream, rmm::device_async_resource_ref mr)
+  cudf::column_view const& input, cuda::stream_ref stream, cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -571,7 +573,7 @@ std::pair<std::unique_ptr<cudf::column>, bool> try_remove_quotes_for_floats(
                      return {str, size};
                    });
 
-  auto const size_it = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto const size_it = cudf_spark_jni::util::make_counting_transform_iterator(
     0,
     cuda::proclaim_return_type<cudf::size_type>(
       [string_pairs = string_pairs.begin()] __device__(cudf::size_type idx) -> cudf::size_type {
@@ -598,7 +600,7 @@ std::unique_ptr<cudf::column> cast_strings_to_floats(cudf::column_view const& in
                                                      cudf::data_type output_type,
                                                      bool allow_nonnumeric_numbers,
                                                      cuda::stream_ref stream,
-                                                     rmm::device_async_resource_ref mr)
+                                                     cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -608,14 +610,14 @@ std::unique_ptr<cudf::column> cast_strings_to_floats(cudf::column_view const& in
   if (allow_nonnumeric_numbers) {
     // Non-numeric numbers are always quoted.
     auto const [removed_quotes, success] = try_remove_quotes_for_floats(input, stream, mr);
-    return spark_rapids_jni::string_to_float(
+    return cudf_spark_jni::string_to_float(
       output_type,
       cudf::strings_column_view{success ? removed_quotes->view() : input},
       /*ansi_mode*/ false,
       stream,
       mr);
   }
-  return spark_rapids_jni::string_to_float(
+  return cudf_spark_jni::string_to_float(
     output_type, cudf::strings_column_view{input}, /*ansi_mode*/ false, stream, mr);
 }
 
@@ -624,14 +626,14 @@ std::unique_ptr<cudf::column> cast_strings_to_decimals(cudf::column_view const& 
                                                        int precision,
                                                        bool is_us_locale,
                                                        cuda::stream_ref stream,
-                                                       rmm::device_async_resource_ref mr)
+                                                       cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
   auto const string_count = input.size();
   if (string_count == 0) { return cudf::make_empty_column(output_type); }
 
-  CUDF_EXPECTS(is_us_locale, "String to decimal conversion is only supported in US locale.");
+  JNI_EXPECTS(is_us_locale, "String to decimal conversion is only supported in US locale.");
 
   auto const input_sv = cudf::strings_column_view{input};
   auto const in_offsets =
@@ -646,7 +648,7 @@ std::unique_ptr<cudf::column> cast_strings_to_decimals(cudf::column_view const& 
 
   {
     using count_type    = cuda::std::tuple<int8_t, int8_t, cudf::size_type>;
-    auto const check_it = spark_rapids_jni::util::make_counting_transform_iterator(
+    auto const check_it = cudf_spark_jni::util::make_counting_transform_iterator(
       0,
       cuda::proclaim_return_type<count_type>([chars =
                                                 input_sv.chars_begin(stream)] __device__(auto idx) {
@@ -654,9 +656,9 @@ std::unique_ptr<cudf::column> cast_strings_to_decimals(cudf::column_view const& 
         auto const is_quote                  = byte == '"';
         auto const should_remove             = is_quote || byte == ',';
         cudf::size_type digit_byte_reduction = 0;
-        if (!spark_rapids_jni::util::is_utf8_continuation_char(static_cast<unsigned char>(byte))) {
+        if (!cudf_spark_jni::util::is_utf8_continuation_char(static_cast<unsigned char>(byte))) {
           cudf::char_utf8 character;
-          auto const character_width = spark_rapids_jni::util::to_char_utf8(chars + idx, character);
+          auto const character_width = cudf_spark_jni::util::to_char_utf8(chars + idx, character);
           if (character_width > 1 && unicode_decimal_digit_to_ascii(character) != '\0') {
             digit_byte_reduction = character_width - 1;
           }
@@ -698,7 +700,7 @@ std::unique_ptr<cudf::column> cast_strings_to_decimals(cudf::column_view const& 
                                        stream.get());
   }
 
-  auto const out_size_it = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto const out_size_it = cudf_spark_jni::util::make_counting_transform_iterator(
     0,
     cuda::proclaim_return_type<cudf::size_type>(
       [offsets               = in_offsets,
@@ -722,14 +724,14 @@ std::unique_ptr<cudf::column> cast_strings_to_decimals(cudf::column_view const& 
   // Direct conversion requires a zero-offset view; sliced inputs are copied below even if their
   // total byte count is unchanged.
   if (input_sv.offset() == 0 && bytes == input_sv.chars_size(stream)) {
-    return spark_rapids_jni::string_to_decimal(precision,
-                                               output_type.scale(),
-                                               input_sv,
-                                               /*ansi_mode*/ false,
-                                               /*strip*/ false,
-                                               cudf::device_span<int8_t const>{quote_counts},
-                                               stream,
-                                               mr);
+    return cudf_spark_jni::string_to_decimal(precision,
+                                             output_type.scale(),
+                                             input_sv,
+                                             /*ansi_mode*/ false,
+                                             /*strip*/ false,
+                                             cudf::device_span<int8_t const>{quote_counts},
+                                             stream,
+                                             mr);
   }
 
   auto const out_offsets =
@@ -763,7 +765,7 @@ std::unique_ptr<cudf::column> cast_strings_to_decimals(cudf::column_view const& 
                        while (in_ptr != in_end) {
                          cudf::char_utf8 character;
                          auto const character_width =
-                           spark_rapids_jni::util::to_char_utf8(in_ptr, character);
+                           cudf_spark_jni::util::to_char_utf8(in_ptr, character);
                          auto const ascii_digit =
                            character_width > 1 ? unicode_decimal_digit_to_ascii(character) : '\0';
                          if (ascii_digit != '\0') {
@@ -784,21 +786,21 @@ std::unique_ptr<cudf::column> cast_strings_to_decimals(cudf::column_view const& 
                                                           input.null_count(),
                                                           cudf::copy_bitmask(input, stream, mr));
 
-  return spark_rapids_jni::string_to_decimal(precision,
-                                             output_type.scale(),
-                                             cudf::strings_column_view{unquoted_strings->view()},
-                                             /*ansi_mode*/ false,
-                                             /*strip*/ false,
-                                             cudf::device_span<int8_t const>{quote_counts},
-                                             stream,
-                                             mr);
+  return cudf_spark_jni::string_to_decimal(precision,
+                                           output_type.scale(),
+                                           cudf::strings_column_view{unquoted_strings->view()},
+                                           /*ansi_mode*/ false,
+                                           /*strip*/ false,
+                                           cudf::device_span<int8_t const>{quote_counts},
+                                           stream,
+                                           mr);
 }
 
 std::pair<std::unique_ptr<cudf::column>, bool> try_remove_quotes(
   cudf::strings_column_view const& input,
   bool nullify_if_not_quoted,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -835,7 +837,7 @@ std::pair<std::unique_ptr<cudf::column>, bool> try_remove_quotes(
                      return {chars + start_offset, size};
                    });
 
-  auto const size_it = spark_rapids_jni::util::make_counting_transform_iterator(
+  auto const size_it = cudf_spark_jni::util::make_counting_transform_iterator(
     0,
     cuda::proclaim_return_type<cudf::size_type>(
       [string_pairs = string_pairs.begin()] __device__(cudf::size_type idx) -> cudf::size_type {
@@ -884,7 +886,7 @@ std::unique_ptr<cudf::column> convert_data_type(InputType&& input,
                                                 bool is_us_locale,
                                                 bool did_nullify_schema_mismatch_rows,
                                                 cuda::stream_ref stream,
-                                                rmm::device_async_resource_ref mr)
+                                                cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -909,7 +911,7 @@ std::unique_ptr<cudf::column> convert_data_type(InputType&& input,
       if constexpr (input_is_column_ptr) {
         return std::move(input);
       } else {
-        CUDF_FAIL("Cannot convert data type to a chrono (date/time) type.");
+        JNI_FAIL("Cannot convert data type to a chrono (date/time) type.");
         return nullptr;
       }
     }
@@ -962,13 +964,13 @@ std::unique_ptr<cudf::column> convert_data_type(InputType&& input,
       }
     }
 
-    CUDF_FAIL("Unexpected column type for conversion.");
+    JNI_FAIL("Unexpected column type for conversion.");
     return nullptr;
   }  // d_type == cudf::type_id::STRING
 
   // From here, the input column should have type either LIST or STRUCT.
 
-  CUDF_EXPECTS(schema.type.id() == d_type, "Mismatched data type for nested columns.");
+  JNI_EXPECTS(schema.type.id() == d_type, "Mismatched data type for nested columns.");
 
   if constexpr (input_is_column_ptr) {
     auto const null_count   = input->null_count();
@@ -980,8 +982,8 @@ std::unique_ptr<cudf::column> convert_data_type(InputType&& input,
       auto& child = input_content.children[cudf::lists_column_view::child_column_index];
 
       if (cudf::is_nested(child_schema.type)) {
-        CUDF_EXPECTS(child_schema.type.id() == child->type().id(),
-                     "Mismatched data type for nested child column of a lists column.");
+        JNI_EXPECTS(child_schema.type.id() == child->type().id(),
+                    "Mismatched data type for nested child column of a lists column.");
       }
 
       std::vector<std::unique_ptr<cudf::column>> new_children;
@@ -1036,8 +1038,8 @@ std::unique_ptr<cudf::column> convert_data_type(InputType&& input,
       auto const child         = input.child(cudf::lists_column_view::child_column_index);
 
       if (cudf::is_nested(child_schema.type)) {
-        CUDF_EXPECTS(child_schema.type.id() == child.type().id(),
-                     "Mismatched data type for nested child column of a lists column.");
+        JNI_EXPECTS(child_schema.type.id() == child.type().id(),
+                    "Mismatched data type for nested child column of a lists column.");
       }
 
       std::vector<std::unique_ptr<cudf::column>> new_children;
@@ -1085,7 +1087,7 @@ std::unique_ptr<cudf::column> convert_data_type(InputType&& input,
     }
   }
 
-  CUDF_FAIL("Unexpected column type for conversion.");
+  JNI_FAIL("Unexpected column type for conversion.");
   return nullptr;
 }
 
@@ -1102,7 +1104,7 @@ std::unique_ptr<cudf::column> from_json_to_structs(cudf::strings_column_view con
                                                    bool is_us_locale,
                                                    std::span<int8_t const> decimal_digit_values,
                                                    cuda::stream_ref stream,
-                                                   rmm::device_async_resource_ref mr)
+                                                   cuda::mr::device_resource_ref mr)
 {
   auto const [concat_input, delimiter, should_be_nullified] =
     concat_json(input, false, stream, cudf::get_current_device_resource_ref());
@@ -1138,8 +1140,8 @@ std::unique_ptr<cudf::column> from_json_to_structs(cudf::strings_column_view con
   auto const& parsed_meta = parsed_result.data.metadata;
   auto parsed_columns     = parsed_result.data.tbl->release();
 
-  CUDF_EXPECTS(parsed_columns.size() == schema.child_types.size(),
-               "Numbers of output columns is different from schema size.");
+  JNI_EXPECTS(parsed_columns.size() == schema.child_types.size(),
+              "Numbers of output columns is different from schema size.");
 
   auto const& mismatch_diagnostics =
     parsed_result.diagnostics.top_level_columns_with_schema_mismatch_rows;
@@ -1153,12 +1155,12 @@ std::unique_ptr<cudf::column> from_json_to_structs(cudf::strings_column_view con
   converted_cols.reserve(parsed_columns.size());
   for (std::size_t i = 0; i < parsed_columns.size(); ++i) {
     auto const d_type = parsed_columns[i]->type().id();
-    CUDF_EXPECTS(d_type == cudf::type_id::LIST || d_type == cudf::type_id::STRUCT ||
-                   d_type == cudf::type_id::STRING,
-                 "Parsed JSON columns should be STRING or nested.");
+    JNI_EXPECTS(d_type == cudf::type_id::LIST || d_type == cudf::type_id::STRUCT ||
+                  d_type == cudf::type_id::STRING,
+                "Parsed JSON columns should be STRING or nested.");
 
     auto const& [col_name, col_schema] = schema_with_precision.child_types[i];
-    CUDF_EXPECTS(parsed_meta.schema_info[i].name == col_name, "Mismatched column name.");
+    JNI_EXPECTS(parsed_meta.schema_info[i].name == col_name, "Mismatched column name.");
     auto const mismatch_rows = mismatch_rows_by_column.find(col_name);
     auto const did_nullify_schema_mismatch_rows =
       mismatch_rows != mismatch_rows_by_column.end() && !mismatch_rows->second.empty();
@@ -1206,7 +1208,7 @@ std::unique_ptr<cudf::column> from_json_to_structs(cudf::strings_column_view con
                                                    bool is_us_locale,
                                                    std::span<int8_t const> decimal_digit_values,
                                                    cuda::stream_ref stream,
-                                                   rmm::device_async_resource_ref mr)
+                                                   cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -1235,7 +1237,7 @@ std::unique_ptr<cudf::column> convert_from_strings(cudf::strings_column_view con
                                                    bool is_us_locale,
                                                    std::span<int8_t const> decimal_digit_values,
                                                    cuda::stream_ref stream,
-                                                   rmm::device_async_resource_ref mr)
+                                                   cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -1245,8 +1247,8 @@ std::unique_ptr<cudf::column> convert_from_strings(cudf::strings_column_view con
     types,
     scales,
     precisions);
-  CUDF_EXPECTS(schema_with_precision.child_types.size() == 1,
-               "The input schema to convert must have exactly one column.");
+  JNI_EXPECTS(schema_with_precision.child_types.size() == 1,
+              "The input schema to convert must have exactly one column.");
   auto const& output_schema = schema_with_precision.child_types.front().second;
 
   detail::initialize_decimal_digit_table(types, decimal_digit_values, stream);
@@ -1277,7 +1279,7 @@ std::unique_ptr<cudf::column> convert_from_strings(cudf::strings_column_view con
 std::unique_ptr<cudf::column> remove_quotes(cudf::strings_column_view const& input,
                                             bool nullify_if_not_quoted,
                                             cuda::stream_ref stream,
-                                            rmm::device_async_resource_ref mr)
+                                            cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -1287,4 +1289,4 @@ std::unique_ptr<cudf::column> remove_quotes(cudf::strings_column_view const& inp
   return success ? std::move(removed_quotes) : std::make_unique<cudf::column>(input_cv, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

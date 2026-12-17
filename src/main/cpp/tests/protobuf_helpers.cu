@@ -15,6 +15,7 @@
  */
 
 #include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 #include "protobuf/protobuf.hpp"
 #include "protobuf/protobuf_host_helpers.hpp"
 #include "protobuf/protobuf_kernels.cuh"
@@ -27,6 +28,7 @@
 #include <cudf/detail/utilities/buffer_factories.hpp>
 #include <cudf/detail/utilities/vector_factories.hpp>
 #include <cudf/null_mask.hpp>
+#include <cudf/strings/utilities.hpp>
 #include <cudf/utilities/bit.hpp>
 #include <cudf/utilities/default_stream.hpp>
 #include <cudf/utilities/error.hpp>
@@ -53,6 +55,7 @@
 #include <functional>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <ostream>
 #include <stdexcept>
 #include <string>
@@ -65,7 +68,7 @@ class ProtobufHelpersTest : public cudf::test::BaseFixture {};
 
 namespace {
 
-namespace protobuf = spark_rapids_jni::protobuf;
+namespace protobuf = cudf_spark_jni::protobuf;
 
 protobuf::protobuf_decode_context make_numeric_enum_context(int64_t default_value)
 {
@@ -101,6 +104,22 @@ TEST_F(ProtobufHelpersTest, NumericEnumDefaultMustFitInt32)
 {
   EXPECT_NO_THROW(make_numeric_enum_context(2));
   EXPECT_THROW(make_numeric_enum_context(int64_t{1} << 42), std::invalid_argument);
+}
+
+TEST_F(ProtobufHelpersTest, StructAndRepeatedBytesDefaultsAreRejected)
+{
+  auto make_context = [](cudf::type_id type, bool repeated) {
+    return protobuf::protobuf_decode_context{{{.field_number      = 1,
+                                               .parent_idx        = -1,
+                                               .wire_type         = protobuf::proto_wire_type::LEN,
+                                               .output_type       = type,
+                                               .is_repeated       = repeated,
+                                               .has_default_value = true}},
+                                             true,
+                                             cudf::get_default_stream()};
+  };
+  EXPECT_THROW(make_context(cudf::type_id::STRUCT, false), std::invalid_argument);
+  EXPECT_THROW(make_context(cudf::type_id::LIST, true), std::invalid_argument);
 }
 
 TEST_F(ProtobufHelpersTest, VisibleFieldUnderHiddenParentIsRejected)
@@ -143,7 +162,7 @@ TEST_F(ProtobufHelpersTest, AtomicFlagBufferIsPaddedAndZeroed)
     }
     EXPECT_EQ(0u, reinterpret_cast<std::uintptr_t>(flags.data()) % alignof(uint32_t));
     std::vector<uint8_t> bytes(flags.size());
-    CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(bytes.data(), flags.data(), bytes.size(), stream));
+    JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(bytes.data(), flags.data(), bytes.size(), stream));
     stream.sync();
     EXPECT_EQ(std::vector<uint8_t>(bytes.size(), 0), bytes);
   }
@@ -155,10 +174,10 @@ TEST_F(ProtobufHelpersTest, NullMaskFromPaddedValidUsesZeroLogicalRows)
 
   std::array<bool, 1> h_valid{false};
   rmm::device_uvector<bool> valid(h_valid.size(), stream);
-  CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
+  JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
     valid.data(), h_valid.data(), h_valid.size() * sizeof(bool), stream));
 
-  auto [mask, null_count] = spark_rapids_jni::protobuf::detail::make_null_mask_from_valid(
+  auto [mask, null_count] = cudf_spark_jni::protobuf::detail::make_null_mask_from_valid(
     valid, 0, stream, cudf::get_current_device_resource_ref());
 
   EXPECT_EQ(0u, mask.size());
@@ -175,17 +194,17 @@ TEST_F(ProtobufHelpersTest, NullMaskFromPaddedValidIgnoresTail)
 
   std::array<bool, 3> h_valid{true, false, false};
   rmm::device_uvector<bool> valid(h_valid.size(), stream);
-  CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
+  JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
     valid.data(), h_valid.data(), h_valid.size() * sizeof(bool), stream));
 
-  auto [mask, null_count] = spark_rapids_jni::protobuf::detail::make_null_mask_from_valid(
+  auto [mask, null_count] = cudf_spark_jni::protobuf::detail::make_null_mask_from_valid(
     valid, 2, stream, cudf::get_current_device_resource_ref());
 
   EXPECT_EQ(cudf::bitmask_allocation_size_words(2), mask.size());
   EXPECT_EQ(1, null_count);
 
   std::vector<cudf::bitmask_type> h_mask(mask.size());
-  CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
+  JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
     h_mask.data(), mask.data(), mask.size() * sizeof(cudf::bitmask_type), stream));
   // The batch API defers both operations: the H2D source read of `h_valid` above, and the D2H
   // destination write into `h_mask` here. The sync completes both before `h_valid` is destroyed
@@ -202,10 +221,10 @@ TEST_F(ProtobufHelpersTest, NullMaskFromAllValidRowsIsEmpty)
 
   std::array<bool, 2> h_valid{true, true};
   rmm::device_uvector<bool> valid(h_valid.size(), stream);
-  CUDF_CUDA_TRY(spark_rapids_jni::memcpy_async(
+  JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
     valid.data(), h_valid.data(), h_valid.size() * sizeof(bool), stream));
 
-  auto [mask, null_count] = spark_rapids_jni::protobuf::detail::make_null_mask_from_valid(
+  auto [mask, null_count] = cudf_spark_jni::protobuf::detail::make_null_mask_from_valid(
     valid, h_valid.size(), stream, cudf::get_current_device_resource_ref());
 
   EXPECT_EQ(0u, mask.size());
@@ -216,18 +235,18 @@ TEST_F(ProtobufHelpersTest, NullMaskFromAllValidRowsIsEmpty)
   stream.sync();
 }
 
-namespace spark_rapids_jni::protobuf::detail {
+namespace cudf_spark_jni::protobuf::detail {
 
 std::ostream& operator<<(std::ostream& out, field_location const& location)
 {
   return out << "{offset=" << location.offset << ", length=" << location.length << "}";
 }
 
-}  // namespace spark_rapids_jni::protobuf::detail
+}  // namespace cudf_spark_jni::protobuf::detail
 
 namespace {
 
-namespace protobuf_detail = spark_rapids_jni::protobuf::detail;
+namespace protobuf_detail = cudf_spark_jni::protobuf::detail;
 using protobuf_detail::field_location;
 
 // Named accessors avoid member-pointer template arguments in NVCC's generated host stubs.
@@ -249,10 +268,10 @@ struct row_location_accessor {
 };
 
 template <typename Accessor, typename Provider, typename Output, typename... Args>
-CUDF_KERNEL void invoke_provider_kernel(Provider const* providers,
-                                        int num_probes,
-                                        Output* output,
-                                        Args... args)
+JNI_KERNEL void invoke_provider_kernel(Provider const* providers,
+                                       int num_probes,
+                                       Output* output,
+                                       Args... args)
 {
   auto const idx = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
   if (idx < num_probes) { output[idx] = Accessor{}(providers[idx], args...); }
@@ -270,7 +289,7 @@ auto invoke_provider(std::vector<Provider> const& providers, Args... args)
   rmm::device_uvector<result_t> d_output(num_probes, stream, mr);
   invoke_provider_kernel<Accessor>
     <<<1, num_probes, 0, stream.get()>>>(d_providers.data(), num_probes, d_output.data(), args...);
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
   return cudf::detail::make_std_vector(d_output, stream);
 }
 
@@ -280,9 +299,9 @@ struct rebase_probe {
   protobuf_detail::protobuf_error* error;
 };
 
-CUDF_KERNEL void rebase_locations_kernel(rebase_probe const* probes,
-                                         int num_probes,
-                                         field_location* output)
+JNI_KERNEL void rebase_locations_kernel(rebase_probe const* probes,
+                                        int num_probes,
+                                        field_location* output)
 {
   auto const idx = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
   if (idx >= num_probes) return;
@@ -465,7 +484,7 @@ TEST_F(ProtobufHelpersTest, RebaseLocationChecksBoundsAndReportsOverflow)
   auto const num_probes = static_cast<int>(probes.size());
   rebase_locations_kernel<<<1, num_probes, 0, stream.get()>>>(
     d_probes.data(), num_probes, output.data());
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
   expect_locations(cudf::detail::make_std_vector(output, stream), expected);
   std::vector<protobuf_error> const expected_errors{protobuf_error::NONE,
                                                     protobuf_error::OVERFLOW,
@@ -489,11 +508,11 @@ TEST_F(ProtobufHelpersTest, ByteLengthsUseDefaultOnlyForMissingFields)
     offsets.data(), 0, locations.data(), 0, 1};
   rmm::device_uvector<int32_t> lengths(3, stream, mr);
   protobuf_detail::extract_lengths_kernel<<<1, 3, 0, stream.get()>>>(provider, 3, lengths.data());
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
   EXPECT_EQ(cudf::detail::make_std_vector(lengths, stream), (std::vector<int32_t>{3, 0, 0}));
   protobuf_detail::extract_lengths_kernel<<<1, 3, 0, stream.get()>>>(
-    provider, 3, lengths.data(), 7);
-  CUDF_CHECK_CUDA(stream.get());
+    provider, 3, lengths.data(), {.length = 7});
+  JNI_CHECK_CUDA(stream.get());
   EXPECT_EQ(cudf::detail::make_std_vector(lengths, stream), (std::vector<int32_t>{3, 7, 0}));
 }
 
@@ -591,7 +610,7 @@ namespace protobuf_test_detail {
 class tracking_pinned_resource {
  public:
   explicit tracking_pinned_resource(
-    rmm::host_device_async_resource_ref upstream,
+    cuda::mr::host_device_resource_ref upstream,
     std::atomic<int>& alloc_count,
     std::function<void(void*, std::size_t, cuda::stream_ref)> on_free = {})
     : upstream_(upstream), alloc_count_(&alloc_count), on_free_(std::move(on_free))
@@ -634,14 +653,14 @@ class tracking_pinned_resource {
   friend void get_property(tracking_pinned_resource const&, cuda::mr::device_accessible) noexcept {}
 
  private:
-  rmm::host_device_async_resource_ref upstream_;
+  cuda::mr::host_device_resource_ref upstream_;
   std::atomic<int>* alloc_count_;
   std::function<void(void*, std::size_t, cuda::stream_ref)> on_free_;
 };
 
 class scoped_pinned_memory_resource {
  public:
-  explicit scoped_pinned_memory_resource(rmm::host_device_async_resource_ref mr)
+  explicit scoped_pinned_memory_resource(cuda::mr::host_device_resource_ref mr)
     : previous_(cudf::set_pinned_memory_resource(mr))
   {
   }
@@ -652,12 +671,12 @@ class scoped_pinned_memory_resource {
   scoped_pinned_memory_resource& operator=(scoped_pinned_memory_resource const&) = delete;
 
  private:
-  rmm::host_device_async_resource_ref previous_;
+  cuda::mr::host_device_resource_ref previous_;
 };
 
 void enqueue_delay_marker(cuda::stream_ref stream, std::atomic<int>& completed)
 {
-  CUDF_CUDA_TRY(cudaLaunchHostFunc(
+  JNI_CUDA_TRY(cudaLaunchHostFunc(
     stream.get(),
     [](void* state) {
       std::this_thread::sleep_for(std::chrono::milliseconds{40});
@@ -676,7 +695,7 @@ cudf::detail::host_vector<uint8_t> make_pinned_bytes(std::string const& s, cuda:
 std::unique_ptr<cudf::column> make_repeated_binary_column(std::vector<uint8_t> const& row,
                                                           int num_rows,
                                                           cuda::stream_ref stream,
-                                                          rmm::device_async_resource_ref mr)
+                                                          cuda::mr::device_resource_ref mr)
 {
   std::vector<int32_t> h_offsets(static_cast<std::size_t>(num_rows) + 1);
   std::vector<uint8_t> h_bytes;
@@ -705,6 +724,75 @@ std::unique_ptr<cudf::column> make_repeated_binary_column(std::vector<uint8_t> c
 }  // namespace protobuf_test_detail
 
 using namespace protobuf_test_detail;
+
+TEST_F(ProtobufHelpersTest, StringAndBytesDefaultsRequirePresentParent)
+{
+  auto const stream = cudf::get_default_stream();
+  auto const mr     = cudf::get_current_device_resource_ref();
+  protobuf::protobuf_decode_context ctx{{{.field_number = 1,
+                                          .parent_idx   = -1,
+                                          .wire_type    = protobuf::proto_wire_type::LEN,
+                                          .output_type  = cudf::type_id::STRUCT},
+                                         {.field_number      = 1,
+                                          .parent_idx        = 0,
+                                          .depth             = 1,
+                                          .wire_type         = protobuf::proto_wire_type::LEN,
+                                          .output_type       = cudf::type_id::LIST,
+                                          .has_default_value = true},
+                                         {.field_number      = 2,
+                                          .parent_idx        = 0,
+                                          .depth             = 1,
+                                          .wire_type         = protobuf::proto_wire_type::LEN,
+                                          .output_type       = cudf::type_id::STRING,
+                                          .has_default_value = true}},
+                                        true,
+                                        stream};
+  // Expanding either default for all absent parents would overflow 32-bit offsets.
+  std::string const large_default(1 << 16, 'x');
+  ctx.default_strings[1] = make_pinned_bytes(large_default, stream);
+  ctx.default_strings[2] = make_pinned_bytes(large_default, stream);
+  constexpr int rows     = 1 << 15;
+  auto const absent      = make_repeated_binary_column({}, rows, stream, mr);
+  auto const result      = protobuf::decode_protobuf_to_struct(*absent, ctx, stream, mr);
+  EXPECT_EQ(result->view().child(0).null_count(), rows);
+
+  ctx.default_strings[1] = make_pinned_bytes("abc", stream);
+  ctx.default_strings[2] = make_pinned_bytes("text", stream);
+  cudf::test::lists_column_wrapper<uint8_t> const mixed{{}, {0x0a, 0x00}, {}};
+  auto const valid = std::to_array<bool>({false, true, false});
+  cudf::test::lists_column_wrapper<uint8_t> const expected_bytes{{{}, {'a', 'b', 'c'}, {}},
+                                                                 valid.begin()};
+  cudf::test::strings_column_wrapper const expected_strings({"", "text", ""}, valid.begin());
+  auto const decoded = protobuf::decode_protobuf_to_struct(mixed, ctx, stream, mr);
+  auto const parent  = decoded->view().child(0);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(parent.child(0), expected_bytes);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(parent.child(1), expected_strings);
+}
+
+TEST_F(ProtobufHelpersTest, BytesDefaultOverflowWithLargeStrings)
+{
+  auto const stream = cudf::get_default_stream();
+  auto const mr     = cudf::get_current_device_resource_ref();
+  protobuf::protobuf_decode_context ctx{{{.field_number      = 1,
+                                          .parent_idx        = -1,
+                                          .wire_type         = protobuf::proto_wire_type::LEN,
+                                          .output_type       = cudf::type_id::LIST,
+                                          .has_default_value = true}},
+                                        true,
+                                        stream};
+  ctx.default_strings[0] = make_pinned_bytes(std::string(1 << 16, 'x'), stream);
+  constexpr int rows     = 1 << 15;
+  auto const input       = make_repeated_binary_column({}, rows, stream, mr);
+
+  // Force 64-bit offsets without disabling large strings on exit if already enabled.
+  std::optional<cudf::test::large_strings_enabler> enable_large_strings;
+  if (!cudf::strings::is_large_strings_enabled()) { enable_large_strings.emplace(); }
+  EXPECT_THROW(protobuf::decode_protobuf_to_struct(*input, ctx, stream, mr), std::overflow_error);
+
+  input->set_null_mask(cudf::create_null_mask(rows, cudf::mask_state::ALL_NULL, stream, mr), rows);
+  auto const result = protobuf::decode_protobuf_to_struct(*input, ctx, stream, mr);
+  EXPECT_EQ(result->null_count(), rows);
+}
 
 TEST_F(ProtobufHelpersTest, MetadataUploadsCompleteOnReturnWithoutPinnedStaging)
 {

@@ -20,7 +20,6 @@
 
 #include <rmm/aligned.hpp>
 #include <rmm/detail/error.hpp>
-#include <rmm/resource_ref.hpp>
 
 #include <cuda/cmath>
 #include <cuda/memory_resource>
@@ -37,7 +36,7 @@
 #include <thread>
 #include <vector>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 inline bool is_power_of_two(std::size_t value) noexcept
 {
@@ -289,4 +288,4 @@ class pageable_pool_resource : public cuda::mr::memory_resource_base<pageable_po
 static_assert(
   cuda::mr::synchronous_resource_with<pageable_pool_resource, cuda::mr::host_accessible>);
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni
