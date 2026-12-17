@@ -23,10 +23,8 @@
 
 #include <cudf/column/column_factories.hpp>
 #include <cudf/column/column_view.hpp>
-#include <cudf/detail/utilities/cuda.hpp>
 #include <cudf/detail/utilities/host_vector.hpp>
 #include <cudf/detail/utilities/vector_factories.hpp>
-#include <cudf/logger.hpp>
 #include <cudf/utilities/error.hpp>
 #include <cudf/utilities/span.hpp>
 
@@ -94,18 +92,8 @@ inline void copy_host_to_device_sync(std::array<host_to_device_copy, N> const& c
     }
   }
   if (count == 0) { return; }
-  try {
-    JNI_CUDA_TRY(memcpy_batch_async(dsts.data(), srcs.data(), sizes.data(), count, stream));
-  } catch (...) {
-    // Drain any copies already queued before unwinding frees their host sources.
-    if (auto const status = cudaStreamSynchronize(stream.get()); status != cudaSuccess) {
-      cudaGetLastError();
-      CUDF_LOG_ERROR("Failed to wait for copies after a copy error: %s",
-                     cudaGetErrorString(status));
-    }
-    throw;
-  }
-  cudf::detail::sync_stream(stream);
+  JNI_CUDA_TRY(memcpy_batch_async(dsts.data(), srcs.data(), sizes.data(), count, stream));
+  stream.sync();
 }
 
 struct enum_string_lookup_tables {
