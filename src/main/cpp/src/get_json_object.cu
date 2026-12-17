@@ -199,16 +199,26 @@ class json_generator {
     }
   }
 
-  // Both parser variants validate children through the matching close.
+  // Both parser variants validate children through the matching close. When AllowRaw is true and
+  // raw_mode is set (Case 6's StringWriter scope), a lone-surrogate string leaf fails before
+  // writing a separator so earlier writes remain the exact failure footprint.
+  template <bool AllowRaw = false>
   __device__ bool copy_current_structure(json_parser& parser,
                                          char* out_begin,
-                                         escape_style style = escape_style::ESCAPED)
+                                         bool raw_mode = false)
   {
+    if constexpr (AllowRaw) {
+      if (parser.current_token_has_lone_surrogate() && raw_mode &&
+          parser.get_current_token() == json_token::VALUE_STRING) {
+        return false;
+      }
+    }
     try_write_separator(out_begin);
 
     if (array_depth > 0) { is_curr_array_empty = false; }
 
-    auto [b, copy_len] = parser.copy_current_structure(out_begin + offset + output_len, style);
+    auto [b, copy_len] =
+      parser.copy_current_structure<AllowRaw>(out_begin + offset + output_len, raw_mode);
     output_len += copy_len;
     return b;
   }
@@ -217,28 +227,17 @@ class json_generator {
   // whose escapes decode to an unpaired surrogate cannot be written raw: Jackson's writeRaw
   // throws "split surrogate" and Spark maps the whole row to null, so the caller must reject
   // the row BEFORE any byte lands in the shared buffer (a null row commits zero bytes).
+  // Callers guarantee current_token == VALUE_STRING, so invoke write_string directly instead of
+  // routing through write_token_text's full token switch and float formatter.
   __device__ bool write_raw(json_parser& parser, char* out_begin)
   {
     if (parser.current_token_has_lone_surrogate()) { return false; }
     // A raw leaf closes out an array element like any other write, even though its own write
     // adds no separator at a root leaf.
     if (array_depth > 0) { is_curr_array_empty = false; }
-    auto copied = parser.write_token_text(out_begin + offset + output_len, escape_style::UNESCAPED);
-    output_len += copied;
-    return true;
-  }
-
-  // StringWriter-buffered leaf write under a single wildcard: Spark routes the
-  // decoded string through StringWriter and writeRawValue, so it escapes like
-  // ESCAPED except surrogates/astral UTF-8 (kept raw), and a lone surrogate
-  // throws there and nulls the row. It also resumes array accounting like every
-  // other element write, or `['a','b']` under $[*] loses its comma.
-  __device__ bool write_string_value(json_parser& parser, char* out_begin)
-  {
-    if (parser.current_token_has_lone_surrogate()) { return false; }
-    try_write_separator(out_begin);
-    if (array_depth > 0) { is_curr_array_empty = false; }
-    auto copied = parser.write_token_text(out_begin + offset + output_len, escape_style::RAW);
+    char_range_reader reader(parser.current_range());
+    auto copied =
+      json_parser::write_string<escape_style::UNESCAPED>(reader, out_begin + offset + output_len);
     output_len += copied;
     return true;
   }
@@ -361,15 +360,10 @@ enum class evaluation_case_path : int8_t {
   START_ARRAY___MATCHED_INDEX                       = 9
 };
 
-struct context {
-  json_generator g;
+// Keep trivial default construction so unused stack frames avoid per-row local-memory stores.
+struct context_wildcard_state {
   // Saved across returns from children in case 6.
   json_generator child_g;
-  cudf::device_span<path_instruction const> path;
-  // Match count for case 6's wrap decision; every child contribution is clamped to one match.
-  int dirty;
-  evaluation_case_path case_path;
-  json_token token;
   write_style style;
   // Case 6 re-emits every descendant through writeRawValue, so a leaf or
   // container copied under it escapes like a raw leaf; inherited by all
@@ -377,7 +371,21 @@ struct context {
   bool buffered_raw_value;
   // One-time setup must not repeat when a child returns to this context.
   bool is_first_enter;
+};
+
+struct empty_wildcard_state {};
+
+template <bool AllowWildcard>
+struct context {
+  json_generator g;
+  cudf::device_span<path_instruction const> path;
+  // Match count for case 6's wrap decision; every child contribution is clamped to one match.
+  int dirty;
+  evaluation_case_path case_path;
+  json_token token;
   bool task_is_done;
+  [[no_unique_address]] cuda::std::
+    conditional_t<AllowWildcard, context_wildcard_state, empty_wildcard_state> wild;
 };
 
 /**
@@ -385,8 +393,10 @@ struct context {
  * @return {success, result bytes on success or write extent on failure, maximum write extent}
  *
  * The extent includes discarded child writes so retry slots cover every touched byte.
+ * When AllowWildcard is false (no WILDCARD instruction in any path of the batch), wildcard cases
+ * (2/5/6/7/8), child_g, buffered_raw_value, and the RAW copy gates compile out completely.
  */
-template <bool ValidateRootScalar>
+template <bool ValidateRootScalar, bool AllowWildcard = false>
 __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_path(
   json_parser& p,
   cudf::device_span<path_instruction const> path_commands,
@@ -394,7 +404,7 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
   int8_t* max_path_depth_exceeded)
 {
   // The root needs a frame in addition to the path frames.
-  context stack[MAX_JSON_PATH_DEPTH + 1];
+  context<AllowWildcard> stack[MAX_JSON_PATH_DEPTH + 1];
   int stack_size = 0;
 
   // Include abandoned wildcard writes.
@@ -404,12 +414,20 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
     auto const extent = g.get_offset() + g.get_output_len();
     return cuda::std::tuple{false, extent, cuda::std::max(extent, max_footprint)};
   };
-  // A failed wildcard may already have written beyond the parent.
-  auto const parse_failure_with_child = [&](json_generator const& g,
-                                            json_generator const& child_g) {
-    auto const extent = cuda::std::max(g.get_offset() + g.get_output_len(),
-                                       child_g.get_offset() + child_g.get_output_len());
-    return cuda::std::tuple{false, extent, cuda::std::max(extent, max_footprint)};
+
+  auto const ctx_style = [](context<AllowWildcard> const& c) {
+    if constexpr (AllowWildcard) {
+      return c.wild.style;
+    } else {
+      return write_style::RAW;
+    }
+  };
+  auto const ctx_buffered_raw = [](context<AllowWildcard> const& c) {
+    if constexpr (AllowWildcard) {
+      return c.wild.buffered_raw_value;
+    } else {
+      return false;
+    }
   };
 
   p.next_token();
@@ -424,24 +442,26 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
 
   auto const push_context = [&](evaluation_case_path _case_path,
                                 json_generator _g,
-                                write_style _style,
+                                [[maybe_unused]] write_style _style,
                                 cudf::device_span<path_instruction const> _path,
-                                bool _buffered_raw_value) {
+                                [[maybe_unused]] bool _buffered_raw_value) {
     if (stack_size > MAX_JSON_PATH_DEPTH) {
       set_device_flag(max_path_depth_exceeded);
       // The host rejects this batch, so partial output need not be repaired.
       return;
     }
-    auto& ctx              = stack[stack_size++];
-    ctx.g                  = cuda::std::move(_g);
-    ctx.path               = cuda::std::move(_path);
-    ctx.dirty              = 0;
-    ctx.case_path          = _case_path;
-    ctx.token              = p.get_current_token();
-    ctx.style              = _style;
-    ctx.buffered_raw_value = _buffered_raw_value;
-    ctx.is_first_enter     = true;
-    ctx.task_is_done       = false;
+    auto& ctx        = stack[stack_size++];
+    ctx.g            = cuda::std::move(_g);
+    ctx.path         = cuda::std::move(_path);
+    ctx.dirty        = 0;
+    ctx.case_path    = _case_path;
+    ctx.token        = p.get_current_token();
+    ctx.task_is_done = false;
+    if constexpr (AllowWildcard) {
+      ctx.wild.style              = _style;
+      ctx.wild.buffered_raw_value = _buffered_raw_value;
+      ctx.wild.is_first_enter     = true;
+    }
   };
 
   push_context(evaluation_case_path::INVALID,
@@ -453,42 +473,36 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
   while (stack_size > 0) {
     auto& ctx = stack[stack_size - 1];
     if (!ctx.task_is_done) {
-      // Case 1: terminal string. A lone surrogate makes Spark's writeRaw (RAW)
-      // or the StringWriter-backed writeRawValue under Case 6's buffered bit
-      // throw, which the evaluator catches per row: the whole row nulls and
-      // never aborts the batch. The write extent stays untouched so retry
-      // sizing still covers earlier writes in this buffer.
+      // Case 1: unbuffered raw string leaf. Case 6 always transitions style away from RAW, so
+      // style == RAW implies !buffered_raw_value. Case 6's StringWriter-buffered string leaves
+      // fall through to Case 3 with raw_mode=true, sharing its copy_current_structure site and
+      // separator/lone-surrogate handling.
       if (json_token::VALUE_STRING == ctx.token && path_is_empty(ctx.path.size()) &&
-          ctx.style == write_style::RAW && !ctx.buffered_raw_value) {
+          ctx_style(ctx) == write_style::RAW) {
         if (!ctx.g.write_raw(p, out_buf)) { return parse_failure(ctx.g); }
         ctx.dirty        = 1;
         ctx.task_is_done = true;
       }
-      // Case 1b: terminal string buffered under Case 6's StringWriter.
-      else if (json_token::VALUE_STRING == ctx.token && path_is_empty(ctx.path.size()) &&
-               ctx.buffered_raw_value) {
-        if (!ctx.g.write_string_value(p, out_buf)) { return parse_failure(ctx.g); }
-        ctx.dirty        = 1;
-        ctx.task_is_done = true;
-      }
       // Case 2: flatten a terminal array.
-      else if (json_token::START_ARRAY == ctx.token && path_is_empty(ctx.path.size()) &&
-               ctx.style == write_style::FLATTEN) {
-        if (json_token::END_ARRAY != p.next_token()) {
-          if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
-          push_context(evaluation_case_path::START_ARRAY___EMPTY_PATH___FLATTEN_STYLE,
-                       ctx.g,
-                       ctx.style,
-                       cudf::device_span<path_instruction const>{},
-                       ctx.buffered_raw_value);
-        } else {
-          ctx.task_is_done = true;
+      else if (AllowWildcard && json_token::START_ARRAY == ctx.token &&
+               path_is_empty(ctx.path.size()) && ctx_style(ctx) == write_style::FLATTEN) {
+        if constexpr (AllowWildcard) {
+          if (json_token::END_ARRAY != p.next_token()) {
+            if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
+            push_context(evaluation_case_path::START_ARRAY___EMPTY_PATH___FLATTEN_STYLE,
+                         ctx.g,
+                         ctx_style(ctx),
+                         cudf::device_span<path_instruction const>{},
+                         ctx_buffered_raw(ctx));
+          } else {
+            ctx.task_is_done = true;
+          }
         }
       }
-      // Case 3: terminal value.
+      // Case 3: terminal value (including Case 6's StringWriter-buffered string leaves).
       else if (path_is_empty(ctx.path.size())) {
-        if (!(ctx.g.copy_current_structure(
-              p, out_buf, ctx.buffered_raw_value ? escape_style::RAW : escape_style::ESCAPED))) {
+        if (!(ctx.g.template copy_current_structure<AllowWildcard>(
+              p, out_buf, ctx_buffered_raw(ctx)))) {
           return parse_failure(ctx.g);
         }
         ctx.dirty        = 1;
@@ -530,9 +544,9 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
               // push sub task; sub task will update the result of path 4
               push_context(evaluation_case_path::START_OBJECT___MATCHED_NAME_PATH,
                            ctx.g,
-                           ctx.style,
+                           ctx_style(ctx),
                            {ctx.path.data() + 1, ctx.path.size() - 1},
-                           ctx.buffered_raw_value);
+                           ctx_buffered_raw(ctx));
               found_expected_child = true;
               break;
             }
@@ -550,123 +564,134 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
         }
       }
       // Case 5: consecutive array wildcards.
-      else if (json_token::START_ARRAY == ctx.token &&
+      else if (AllowWildcard && json_token::START_ARRAY == ctx.token &&
                path_match_elements(
                  ctx.path, path_instruction_type::WILDCARD, path_instruction_type::WILDCARD)) {
-        // Consecutive wildcards flatten terminal arrays to match Hive rather than preserve nesting.
-        if (ctx.is_first_enter) {
-          ctx.is_first_enter = false;
-          ctx.g.write_start_array(out_buf);
-        }
+        if constexpr (AllowWildcard) {
+          // Consecutive wildcards flatten terminal arrays to match Hive rather than preserve
+          // nesting.
+          if (ctx.wild.is_first_enter) {
+            ctx.wild.is_first_enter = false;
+            ctx.g.write_start_array(out_buf);
+          }
 
-        if (p.next_token() != json_token::END_ARRAY) {
-          if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
-          push_context(evaluation_case_path::START_ARRAY___MATCHED_DOUBLE_WILDCARD,
-                       ctx.g,
-                       write_style::FLATTEN,
-                       {ctx.path.data() + 2, ctx.path.size() - 2},
-                       ctx.buffered_raw_value);
-        } else {
-          ctx.g.write_end_array(out_buf);
-          ctx.task_is_done = true;
+          if (p.next_token() != json_token::END_ARRAY) {
+            if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
+            push_context(evaluation_case_path::START_ARRAY___MATCHED_DOUBLE_WILDCARD,
+                         ctx.g,
+                         write_style::FLATTEN,
+                         {ctx.path.data() + 2, ctx.path.size() - 2},
+                         ctx_buffered_raw(ctx));
+          } else {
+            ctx.g.write_end_array(out_buf);
+            ctx.task_is_done = true;
+          }
         }
       }
       // Case 6: array wildcard outside quoted output.
-      else if (json_token::START_ARRAY == ctx.token &&
+      else if (AllowWildcard && json_token::START_ARRAY == ctx.token &&
                path_match_element(ctx.path, path_instruction_type::WILDCARD) &&
-               ctx.style != write_style::QUOTED) {
-        // Raw strings would make multiple matches invalid JSON array items.
-        write_style next_style = write_style::RAW;
-        switch (ctx.style) {
-          case write_style::RAW: next_style = write_style::QUOTED; break;
-          case write_style::FLATTEN: next_style = write_style::FLATTEN; break;
-          case write_style::QUOTED: next_style = write_style::QUOTED;  // unreachable
-        }
-
-        // Hive leaves one wildcard match unwrapped; multiple matches need outer brackets.
-        json_generator child_g;
-        if (ctx.is_first_enter) {
-          ctx.is_first_enter = false;
-          child_g            = ctx.g.new_child_generator();
-          child_g.write_first_start_array_without_output();
-        } else {
-          child_g = ctx.child_g;
-        }
-
-        if (p.next_token() != json_token::END_ARRAY) {
-          if (json_token::ERROR == p.get_current_token()) {
-            // Include child writes or retry can miss the true overrun.
-            return parse_failure_with_child(ctx.g, child_g);
-          }
-          push_context(evaluation_case_path::START_ARRAY___MATCHED_WILDCARD___STYLE_NOT_QUOTED,
-                       child_g,
-                       next_style,
-                       {ctx.path.data() + 1, ctx.path.size() - 1},
-                       /* buffered_raw_value */ true);
-        } else {
-          char* child_g_start = out_buf + child_g.get_offset();
-          int child_g_len     = child_g.get_output_len();
-          if (ctx.dirty > 1) {
-            ctx.g.write_child_raw_value(child_g_start,
-                                        child_g_len,
-                                        /* write_outer_array_tokens */ true);
-          } else if (ctx.dirty == 1) {
-            ctx.g.write_child_raw_value(child_g_start,
-                                        child_g_len,
-                                        /* write_outer_array_tokens */ false);
+               ctx_style(ctx) != write_style::QUOTED) {
+        if constexpr (AllowWildcard) {
+          // Raw strings would make multiple matches invalid JSON array items.
+          write_style next_style = write_style::RAW;
+          switch (ctx.wild.style) {
+            case write_style::RAW: next_style = write_style::QUOTED; break;
+            case write_style::FLATTEN: next_style = write_style::FLATTEN; break;
+            case write_style::QUOTED: next_style = write_style::QUOTED;  // unreachable
           }
 
-          ctx.task_is_done = true;
+          // Hive leaves one wildcard match unwrapped; multiple matches need outer brackets.
+          json_generator child_g;
+          if (ctx.wild.is_first_enter) {
+            ctx.wild.is_first_enter = false;
+            child_g                 = ctx.g.new_child_generator();
+            child_g.write_first_start_array_without_output();
+          } else {
+            child_g = ctx.wild.child_g;
+          }
+
+          if (p.next_token() != json_token::END_ARRAY) {
+            if (json_token::ERROR == p.get_current_token()) {
+              // Include child writes or retry can miss the true overrun.
+              auto const extent = cuda::std::max(ctx.g.get_offset() + ctx.g.get_output_len(),
+                                                 child_g.get_offset() + child_g.get_output_len());
+              return cuda::std::tuple{false, extent, cuda::std::max(extent, max_footprint)};
+            }
+            push_context(evaluation_case_path::START_ARRAY___MATCHED_WILDCARD___STYLE_NOT_QUOTED,
+                         child_g,
+                         next_style,
+                         {ctx.path.data() + 1, ctx.path.size() - 1},
+                         /* buffered_raw_value */ true);
+          } else {
+            char* child_g_start = out_buf + child_g.get_offset();
+            int child_g_len     = child_g.get_output_len();
+            if (ctx.dirty > 1) {
+              ctx.g.write_child_raw_value(child_g_start,
+                                          child_g_len,
+                                          /* write_outer_array_tokens */ true);
+            } else if (ctx.dirty == 1) {
+              ctx.g.write_child_raw_value(child_g_start,
+                                          child_g_len,
+                                          /* write_outer_array_tokens */ false);
+            }
+
+            ctx.task_is_done = true;
+          }
         }
       }
       // Case 7: array wildcard with quoted output.
-      else if (json_token::START_ARRAY == ctx.token &&
+      else if (AllowWildcard && json_token::START_ARRAY == ctx.token &&
                path_match_element(ctx.path, path_instruction_type::WILDCARD)) {
-        if (ctx.is_first_enter) {
-          ctx.is_first_enter = false;
-          ctx.g.write_start_array(out_buf);
-        }
-        if (p.next_token() != json_token::END_ARRAY) {
-          if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
+        if constexpr (AllowWildcard) {
+          if (ctx.wild.is_first_enter) {
+            ctx.wild.is_first_enter = false;
+            ctx.g.write_start_array(out_buf);
+          }
+          if (p.next_token() != json_token::END_ARRAY) {
+            if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
 
-          push_context(evaluation_case_path::START_ARRAY___MATCHED_WILDCARD,
-                       ctx.g,
-                       write_style::QUOTED,
-                       {ctx.path.data() + 1, ctx.path.size() - 1},
-                       ctx.buffered_raw_value);
-        } else {
-          ctx.g.write_end_array(out_buf);
-          ctx.task_is_done = true;
+            push_context(evaluation_case_path::START_ARRAY___MATCHED_WILDCARD,
+                         ctx.g,
+                         write_style::QUOTED,
+                         {ctx.path.data() + 1, ctx.path.size() - 1},
+                         ctx_buffered_raw(ctx));
+          } else {
+            ctx.g.write_end_array(out_buf);
+            ctx.task_is_done = true;
+          }
         }
       }
       // Case 8: array index followed by a wildcard.
-      else if (json_token::START_ARRAY == ctx.token &&
+      else if (AllowWildcard && json_token::START_ARRAY == ctx.token &&
                cuda::std::get<0>(path_match_index_wildcard(ctx.path))) {
-        int idx = cuda::std::get<1>(path_match_index_wildcard(ctx.path));
+        if constexpr (AllowWildcard) {
+          int idx = cuda::std::get<1>(path_match_index_wildcard(ctx.path));
 
-        ctx.is_first_enter = false;
-        p.next_token();
-        if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
-
-        for (int i = idx; i > 0 && json_token::END_ARRAY != p.get_current_token(); --i) {
-          if (!p.try_skip_children()) { return parse_failure(ctx.g); }
-
+          ctx.wild.is_first_enter = false;
           p.next_token();
           if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
-        }
 
-        if (json_token::END_ARRAY == p.get_current_token()) {
-          // Running past the last element fails only this subscript; the pop arm's own fold
-          // skips to this array's end, so an enclosing loop can still match a later element.
-          ctx.dirty        = 0;
-          ctx.task_is_done = true;
-        } else {
-          // Reached element idx.
-          push_context(evaluation_case_path::START_ARRAY___MATCHED_INDEX_AND_WILDCARD,
-                       ctx.g,
-                       write_style::QUOTED,
-                       {ctx.path.data() + 1, ctx.path.size() - 1},
-                       ctx.buffered_raw_value);
+          for (int i = idx; i > 0 && json_token::END_ARRAY != p.get_current_token(); --i) {
+            if (!p.try_skip_children()) { return parse_failure(ctx.g); }
+
+            p.next_token();
+            if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
+          }
+
+          if (json_token::END_ARRAY == p.get_current_token()) {
+            // Running past the last element fails only this subscript; the pop arm's own fold
+            // skips to this array's end, so an enclosing loop can still match a later element.
+            ctx.dirty        = 0;
+            ctx.task_is_done = true;
+          } else {
+            // Reached element idx.
+            push_context(evaluation_case_path::START_ARRAY___MATCHED_INDEX_AND_WILDCARD,
+                         ctx.g,
+                         write_style::QUOTED,
+                         {ctx.path.data() + 1, ctx.path.size() - 1},
+                         ctx_buffered_raw(ctx));
+          }
         }
       }
       // Case 9: array index.
@@ -693,9 +718,9 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
           // Reached element idx.
           push_context(evaluation_case_path::START_ARRAY___MATCHED_INDEX,
                        ctx.g,
-                       ctx.style,
+                       ctx_style(ctx),
                        {ctx.path.data() + 1, ctx.path.size() - 1},
-                       ctx.buffered_raw_value);
+                       ctx_buffered_raw(ctx));
         }
       }
       // Case 12: no match.
@@ -716,9 +741,11 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
         case evaluation_case_path::START_ARRAY___EMPTY_PATH___FLATTEN_STYLE:
         case evaluation_case_path::START_ARRAY___MATCHED_DOUBLE_WILDCARD:
         case evaluation_case_path::START_ARRAY___MATCHED_WILDCARD: {
-          p_ctx.dirty += ctx.dirty;
-          if (p_ctx.dirty > 0) { p_ctx.dirty = 1; }
-          p_ctx.g = ctx.g;
+          if constexpr (AllowWildcard) {
+            p_ctx.dirty += ctx.dirty;
+            if (p_ctx.dirty > 0) { p_ctx.dirty = 1; }
+            p_ctx.g = ctx.g;
+          }
           break;
         }
 
@@ -733,12 +760,14 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
         }
 
         case evaluation_case_path::START_ARRAY___MATCHED_WILDCARD___STYLE_NOT_QUOTED: {
-          // Count one per matching element, not the child's item count, or the wrap decision
-          // below would keep outer array tokens for a single matching element and over-nest.
-          p_ctx.dirty += (ctx.dirty > 0) ? 1 : 0;
-          p_ctx.child_g = ctx.g;
-          max_footprint =
-            cuda::std::max(max_footprint, ctx.g.get_offset() + ctx.g.get_output_len());
+          if constexpr (AllowWildcard) {
+            // Count one per matching element, not the child's item count, or the wrap decision
+            // below would keep outer array tokens for a single matching element and over-nest.
+            p_ctx.dirty += (ctx.dirty > 0) ? 1 : 0;
+            p_ctx.wild.child_g = ctx.g;
+            max_footprint =
+              cuda::std::max(max_footprint, ctx.g.get_offset() + ctx.g.get_output_len());
+          }
           break;
         }
 
@@ -833,7 +862,7 @@ struct json_path_processing_data {
  * registers and fewer instructions, but is not measured occupancy. Retain path data through
  * completion. Retry overwrites pairs using new scratch; the host checks depth before sizes.
  */
-template <int block_size, int min_block_per_sm, bool use_last_non_null>
+template <int block_size, int min_block_per_sm, bool use_last_non_null, bool allow_wildcard>
 __launch_bounds__(block_size, min_block_per_sm) JNI_KERNEL
   void get_json_object_kernel(cudf::column_device_view input,
                               cudf::device_span<json_path_processing_data> path_data,
@@ -876,7 +905,7 @@ __launch_bounds__(block_size, min_block_per_sm) JNI_KERNEL
       }
     } else {
       cuda::std::tie(is_valid, out_size, write_footprint) =
-        evaluate_path<true>(p, path.path_commands, dst, max_path_depth_exceeded);
+        evaluate_path<true, allow_wildcard>(p, path.path_commands, dst, max_path_depth_exceeded);
     }
 
     // The host throws on depth overflow before using any output.
@@ -902,6 +931,7 @@ struct kernel_launcher {
                    cudf::device_span<json_path_processing_data> path_data,
                    int8_t* max_path_depth_exceeded,
                    bool use_last_non_null,
+                   bool has_wildcard,
                    cuda::stream_ref stream)
   {
     // 128 threads / 8 blocks per SM beat 256 / 4.
@@ -913,13 +943,18 @@ struct kernel_launcher {
                                        : cuda::ceil_div(path_data.size(), warp_size) * warp_size;
     auto const num_blocks =
       cuda::ceil_div(num_threads_per_row * input.size(), static_cast<std::size_t>(block_size));
-    // Separate instantiations keep the json_tuple scan out of ordinary path-evaluation kernels.
+    // Separate instantiations keep json_tuple and wildcard/RAW state out of plain named/index
+    // batches under the 64-register launch-bounds cap.
     if (use_last_non_null) {
-      get_json_object_kernel<block_size, min_block_per_sm, true>
+      get_json_object_kernel<block_size, min_block_per_sm, true, false>
+        <<<num_blocks, block_size, 0, stream.get()>>>(
+          input, path_data, num_threads_per_row, max_path_depth_exceeded);
+    } else if (has_wildcard) {
+      get_json_object_kernel<block_size, min_block_per_sm, false, true>
         <<<num_blocks, block_size, 0, stream.get()>>>(
           input, path_data, num_threads_per_row, max_path_depth_exceeded);
     } else {
-      get_json_object_kernel<block_size, min_block_per_sm, false>
+      get_json_object_kernel<block_size, min_block_per_sm, false, false>
         <<<num_blocks, block_size, 0, stream.get()>>>(
           input, path_data, num_threads_per_row, max_path_depth_exceeded);
     }
@@ -1973,7 +2008,7 @@ __launch_bounds__(k_merged_block_size, k_merged_min_blocks_per_sm) JNI_KERNEL
       size  = value.size();
     } else if (rec.kind == k_merged_kind_string) {
       char_range_reader reader{value};
-      size = json_parser::write_string(reader, dest, escape_style::UNESCAPED);
+      size = json_parser::write_string<escape_style::UNESCAPED>(reader, dest);
     } else if (rec.kind == k_merged_kind_lone_string) {
       // A lone surrogate nulls the whole row here exactly as the general route does: the parser
       // still decodes the token's best-effort bytes, but Spark's raw write throws on it, so the
@@ -2271,10 +2306,20 @@ std::optional<grouped_upload> launch_grouped(
   int* rows_per_warp_out,
   cuda::stream_ref stream)
 {
-  auto const mr = cudf::get_current_device_resource_ref();
+  auto const has_wildcard = [&](std::vector<std::size_t> const& indices) {
+    for (auto const i : indices) {
+      for (auto const& op : paths[i]) {
+        if (std::get<0>(op) == path_instruction_type::WILDCARD) { return true; }
+      }
+    }
+    return false;
+  };
+  auto const general_has_wildcard = has_wildcard(routes.general);
+  auto const mr                   = cudf::get_current_device_resource_ref();
   if (routes.merged.empty()) {
     auto data = cudf::detail::make_device_uvector_async(host_paths, stream, mr);
-    kernel_launcher::exec(input, data, depth_error, use_last_non_null, stream);
+    kernel_launcher::exec(
+      input, data, depth_error, use_last_non_null, general_has_wildcard, stream);
     return std::nullopt;
   }
   auto const depth         = routes.deep ? k_merged_deep_max_depth : k_merged_max_depth;
@@ -2310,7 +2355,8 @@ std::optional<grouped_upload> launch_grouped(
       cudf_spark_jni::sync_on_throw(fork[0], [&] {
         launch_merged_named(
           input, merged, plan, max_row_size, depth_error, rows_per_warp_out, stream);
-        kernel_launcher::exec(input, general, depth_error, use_last_non_null, fork[0]);
+        kernel_launcher::exec(
+          input, general, depth_error, use_last_non_null, general_has_wildcard, fork[0]);
         cudf::detail::join_streams(fork, stream);
       });
     }
