@@ -52,6 +52,7 @@ function(ConfigureNativeTest CMAKE_TEST_NAME)
 endfunction()
 
 ConfigureNativeTest(CUDF_SPARK_LIB PUBLIC_HEADERS_ONLY cudf_spark_lib.cpp)
+ConfigureNativeTest(JSON_PATH PUBLIC_HEADERS_ONLY json_path.cpp)
 ConfigureNativeTest(MULTIPLY PUBLIC_HEADERS_ONLY multiply.cpp)
 ConfigureNativeTest(EXCEPTION_WITH_ROW_INDEX PUBLIC_HEADERS_ONLY exception_with_row_index.cpp)
 ConfigureNativeTest(DEFINITIONS definitions.cu)
