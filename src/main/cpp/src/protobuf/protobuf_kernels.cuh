@@ -153,7 +153,7 @@ __device__ inline scalar_value_input resolve_scalar_value(uint8_t const* message
 }
 
 template <typename OutputType, bool ZigZag = false>
-  requires std::is_integral_v<OutputType>
+  requires cuda::std::is_integral_v<OutputType>
 __device__ inline void decode_varint_value(scalar_value_input input,
                                            int index,
                                            scalar_decode_options<OutputType> options,
@@ -259,23 +259,23 @@ constexpr scalar_decode_kind get_scalar_decode_kind(cudf::type_id type, proto_en
 template <typename T>
 inline scalar_decode_kind get_scalar_decode_kind(proto_encoding encoding)
 {
-  if constexpr (std::is_floating_point_v<T>) {
+  if constexpr (cuda::std::is_floating_point_v<T>) {
     JNI_EXPECTS(encoding == proto_encoding::DEFAULT || encoding == proto_encoding::FIXED,
                 "Floating-point protobuf extraction requires default or fixed encoding");
   } else if (encoding == proto_encoding::FIXED) {
     JNI_EXPECTS(sizeof(T) == 4 || sizeof(T) == 8,
                 "Fixed-width protobuf extraction requires a 32-bit or 64-bit output type");
-  } else if constexpr (std::is_signed_v<T>) {
+  } else if constexpr (cuda::std::is_signed_v<T>) {
     JNI_EXPECTS(encoding == proto_encoding::DEFAULT || encoding == proto_encoding::ZIGZAG,
                 "Signed varint protobuf extraction requires default or zigzag encoding");
-  } else if constexpr (std::is_integral_v<T>) {
+  } else if constexpr (cuda::std::is_integral_v<T>) {
     JNI_EXPECTS(encoding == proto_encoding::DEFAULT,
                 "Unsigned varint protobuf extraction requires default encoding");
   } else {
     JNI_FAIL("Varint protobuf extraction requires an integral output type");
   }
   return get_scalar_decode_kind(
-    std::is_floating_point_v<T> ? cudf::type_id::FLOAT32 : cudf::type_id::INT32, encoding);
+    cuda::std::is_floating_point_v<T> ? cudf::type_id::FLOAT32 : cudf::type_id::INT32, encoding);
 }
 
 template <typename T, scalar_decode_kind Decode, typename F>
@@ -287,9 +287,9 @@ constexpr void dispatch_scalar_decoder(F&& f)
     std::forward<F>(f).template operator()<decode_fixed_value<T>>();
   } else {
     static_assert(Decode == VARINT || Decode == ZIGZAG);
-    static_assert(std::is_integral_v<T>);
+    static_assert(cuda::std::is_integral_v<T>);
     constexpr bool zigzag = Decode == ZIGZAG;
-    if constexpr (zigzag) { static_assert(std::is_signed_v<T>); }
+    if constexpr (zigzag) { static_assert(cuda::std::is_signed_v<T>); }
     std::forward<F>(f).template operator()<decode_varint_value<T, zigzag>>();
   }
 }
@@ -304,12 +304,12 @@ inline void dispatch_scalar_decoder(scalar_decode_kind decode, F&& f)
       }
       break;
     case scalar_decode_kind::VARINT:
-      if constexpr (std::is_integral_v<T>) {
+      if constexpr (cuda::std::is_integral_v<T>) {
         return dispatch_scalar_decoder<T, scalar_decode_kind::VARINT>(std::forward<F>(f));
       }
       break;
     case scalar_decode_kind::ZIGZAG:
-      if constexpr (std::is_integral_v<T> && std::is_signed_v<T>) {
+      if constexpr (cuda::std::is_integral_v<T> && cuda::std::is_signed_v<T>) {
         return dispatch_scalar_decoder<T, scalar_decode_kind::ZIGZAG>(std::forward<F>(f));
       }
       break;
@@ -553,12 +553,12 @@ inline scalar_decode_options<T> make_scalar_decode_options(protobuf_field_meta_v
 {
   if constexpr (std::is_same_v<T, uint8_t>) {
     return {field.schema.has_default_value, static_cast<uint8_t>(field.default_bool ? 1 : 0)};
-  } else if constexpr (std::is_integral_v<T>) {
+  } else if constexpr (cuda::std::is_integral_v<T>) {
     return {field.schema.has_default_value, static_cast<T>(field.default_int)};
-  } else if constexpr (std::is_floating_point_v<T>) {
+  } else if constexpr (cuda::std::is_floating_point_v<T>) {
     return {field.schema.has_default_value, static_cast<T>(field.default_float)};
   } else {
-    static_assert(std::is_arithmetic_v<T>, "Unsupported protobuf scalar output type");
+    static_assert(cuda::std::is_arithmetic_v<T>, "Unsupported protobuf scalar output type");
   }
 }
 
