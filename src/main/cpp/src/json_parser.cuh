@@ -790,10 +790,6 @@ struct root_tail {
   }
 };
 
-}  // namespace detail
-
-namespace detail {
-
 // Non-templated class with static members so `CoopSkip` instantiations share one copy, in-class
 // definitions retain implicit inline linkage across TUs (avoiding duplicate-symbol link errors),
 // and `ptxas` places these cold helpers after hot parser/evaluator code instead of shifting hot
@@ -1041,9 +1037,9 @@ struct utf8 {
  * Valid strings: "\"" , '\'' , '\"' , "\'" and bare ' or "; ASCII control chars [0, 32) are
  * accepted inside strings. Numbers accept -0 and 1e01, but reject 01, +1, 1., 1e and 1e+.
  * Success covers the first root value; trailing bytes after a root string or container are
- * ignored, while trailing junk after a root scalar errors as Spark/Jackson requires. Malformed
- * JSON reports ERROR, and nesting overflow also sets max_nesting_depth_exceeded for the
- * caller's error policy.
+ * ignored, while callers that can emit a root scalar enforce Spark/Jackson's root-scalar tail
+ * rules via `has_invalid_root_scalar_tail()`. Malformed input reports ERROR, and nesting overflow
+ * also sets max_nesting_depth_exceeded for the caller's error policy.
  * CoopSkip=true supports collective skip; only the identical-state merged walk arms it.
  */
 template <bool CoopSkip = false>
@@ -1091,62 +1087,6 @@ class json_parser_impl {
   static __device__ inline bool is_whitespace(char c)
   {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r';
-  }
-
-  // Whether the UTF-16 code unit `cu` continues a Java identifier, i.e. matches
-  // `Character.isJavaIdentifierPart(char)`. The table ships a link-time default and is
-  // overwritten by `initialize_identifier_part_table` from the active JVM, following the decimal
-  // digit table: Unicode versions differ across Java releases, and the predicate accepts
-  // identifier-ignorable controls that no single Unicode category covers.
-  static __device__ inline bool is_java_identifier_part(unsigned int cu)
-  {
-    if (cu >= identifier_part_table_size) { return false; }
-    return (identifier_part_bits_device[cu >> 3] >> (cu & 7)) & 1;
-  }
-
-  // The code point at `str`, or -1 when it is not a well-formed 2- or 3-byte sequence. A
-  // four-byte lead also reports -1: Jackson judges an astral character by its high surrogate,
-  // which never continues an identifier. Answering only "can this be looked up" is what keeps
-  // this independent of how many replacement characters a malformed run would produce.
-  static __device__ inline int decode_bmp_code_point(char_range const& str)
-  {
-    auto const lead = static_cast<unsigned int>(static_cast<unsigned char>(str[0]));
-    // 0xC0 and 0xC1 can only encode a value that fits in one byte, so the JDK decoder rejects them.
-    if (lead >= 0xC2 && lead <= 0xDF) {
-      if (str.size() < 2) { return -1; }
-      auto const trail_1 = static_cast<unsigned int>(static_cast<unsigned char>(str[1]));
-      if ((trail_1 & 0xC0) != 0x80) { return -1; }
-      return static_cast<int>(((lead & 0x1F) << 6) | (trail_1 & 0x3F));
-    }
-    if (lead >= 0xE0 && lead <= 0xEF) {
-      if (str.size() < 3) { return -1; }
-      auto const trail_1 = static_cast<unsigned int>(static_cast<unsigned char>(str[1]));
-      auto const trail_2 = static_cast<unsigned int>(static_cast<unsigned char>(str[2]));
-      if ((trail_1 & 0xC0) != 0x80 || (trail_2 & 0xC0) != 0x80) { return -1; }
-      // A low trail byte after 0xE0 is overlong and a high one after 0xED is a surrogate.
-      if ((lead == 0xE0 && trail_1 < 0xA0) || (lead == 0xED && trail_1 >= 0xA0)) { return -1; }
-      return static_cast<int>(((lead & 0x0F) << 12) | ((trail_1 & 0x3F) << 6) | (trail_2 & 0x3F));
-    }
-    return -1;
-  }
-
-  // Whether the character at `str` continues a root-level `true`/`false`/`null`; continuing one
-  // makes the document invalid. Jackson consults `Character.isJavaIdentifierPart` only for bytes
-  // at or above '0' other than ']' and '}', so every byte below that ends the keyword however
-  // Java would classify it. Jackson also classifies the single UTF-16 code unit it read, so an
-  // astral character is judged by its high surrogate and a malformed run by U+FFFD, neither of
-  // which is an identifier part.
-  static __device__ inline bool continues_root_keyword(char_range const& str)
-  {
-    auto const byte = static_cast<unsigned char>(str[0]);
-    if (byte < '0' || byte == ']' || byte == '}') { return false; }
-    if (byte < 0x80) {
-      return byte == 0x7F || byte == '_' || is_digit(static_cast<char>(byte)) ||
-             (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z');
-    }
-
-    auto const code_point = decode_bmp_code_point(str);
-    return code_point >= 0 && is_java_identifier_part(static_cast<unsigned int>(code_point));
   }
 
   __device__ inline void skip_whitespaces()
@@ -1202,26 +1142,6 @@ class json_parser_impl {
 
   __device__ inline void set_current_error() { current_token = json_token::ERROR; }
 
-  // Rejects trailing content after a root-level scalar, as Jackson does: a root number ends only
-  // at whitespace or end of input, and a root `true`/`false`/`null` only at a byte that cannot
-  // continue a Java identifier.
-  __device__ inline void check_root_scalar_end()
-  {
-    if (eof()) { return; }
-    char const c = chars[curr_pos];
-    if (current_token == json_token::VALUE_NUMBER_INT ||
-        current_token == json_token::VALUE_NUMBER_FLOAT) {
-      if (!is_whitespace(c)) { set_current_error(); }
-    } else if (current_token == json_token::VALUE_TRUE ||
-               current_token == json_token::VALUE_FALSE ||
-               current_token == json_token::VALUE_NULL) {
-      // The whole tail is passed because classifying a non-ASCII character needs its full sequence.
-      if (continues_root_keyword(chars.slice(curr_pos, chars.size() - curr_pos))) {
-        set_current_error();
-      }
-    }
-  }
-
   __device__ inline void parse_first_token_in_value_and_set_current()
   {
     if (eof()) {
@@ -1259,9 +1179,6 @@ class json_parser_impl {
         break;
       default: parse_number_and_set_current(); break;
     }
-    // An empty stack means the value just parsed is the whole document; a nested scalar is
-    // already bounded by the ',', '}' or ']' its container requires.
-    if (is_context_stack_empty()) { check_root_scalar_end(); }
   }
 
   template <bool IsValueString>
@@ -1269,14 +1186,14 @@ class json_parser_impl {
   {
     auto const str_reader = char_range_reader{chars.slice(curr_pos, chars.size() - curr_pos)};
     if constexpr (CoopSkip) {
-      bool escaped = false;
-      auto const [success, matched, end] =
-        try_parse_string(str_reader,
-                         char_range_reader{IsValueString ? char_range::null() : to_match},
-                         &escaped,
-                         coop.lane,
-                         coop.width,
-                         coop.mask);
+      bool escaped                       = false;
+      auto const [success, matched, end] = try_parse_string<!IsValueString>(
+        str_reader,
+        char_range_reader{IsValueString ? char_range::null() : to_match},
+        &escaped,
+        coop.lane,
+        coop.width,
+        coop.mask);
       if (!success) {
         set_current_error();
         return false;
@@ -1287,8 +1204,8 @@ class json_parser_impl {
       return matched;
     } else {
       auto const [success, matched, end] =
-        IsValueString ? try_parse_string(str_reader)
-                      : try_parse_string(str_reader, char_range_reader{to_match});
+        IsValueString ? try_parse_string<false>(str_reader)
+                      : try_parse_string<true>(str_reader, char_range_reader{to_match});
       if (!success) {
         set_current_error();
         return false;
@@ -1530,10 +1447,12 @@ class json_parser_impl {
   /**
    * From an opening quote, returns success, decoded-name match, and the cursor after close.
    * Controls and raw UTF-8 bytes are accepted; failure returns {false, false, nullptr}.
+   * RequireQuote=true rejects a non-quote opening byte instead of adopting it as the delimiter.
    * Only the merged walk arms collective skip; named lanes share cursor, quote, width, and
    * mask. A negative coop_lane selects serial skip; otherwise it is group-relative.
    * Initialize non-null has_backslash to false; true marks raw backslashes, not byte changes.
    */
+  template <bool RequireQuote = false>
   static __device__ inline cuda::std::tuple<bool, bool, char const*> try_parse_string(
     char_range_reader str,
     char_range_reader to_match = char_range_reader{char_range::null()},
@@ -1543,7 +1462,14 @@ class json_parser_impl {
     unsigned coop_mask         = 0u)
   {
     if (str.is_empty()) { return cuda::std::make_tuple(false, false, nullptr); }
-    char const quote_char   = str.current_char();
+    char const quote_char = str.current_char();
+    if constexpr (RequireQuote) {
+      // Spark leaves ALLOW_UNQUOTED_FIELD_NAMES off, but the string scanner adopts any byte as
+      // the delimiter, so a missing opening quote must be rejected here.
+      if (quote_char != '"' && quote_char != '\'') {
+        return cuda::std::make_tuple(false, false, nullptr);
+      }
+    }
     bool matched_field_name = !to_match.is_null();
 
     str.next();
@@ -2092,15 +2018,7 @@ class json_parser_impl {
     bool& matched_field_name, char_range to_match_field_name = char_range::null())
   {
     current_token_start_pos = curr_pos;
-    // Spark leaves ALLOW_UNQUOTED_FIELD_NAMES off, but the string scanner adopts any byte as
-    // the delimiter, so a missing opening quote must be rejected here.
-    if (eof() || (chars[curr_pos] != '"' && chars[curr_pos] != '\'')) {
-      // The caller returns this out-parameter even on the error path.
-      matched_field_name = false;
-      set_current_error();
-      return;
-    }
-    matched_field_name = parse_string_token<false>(to_match_field_name);
+    matched_field_name      = parse_string_token<false>(to_match_field_name);
   }
 
   // Inspecting callers zero separator; this only sets ':' or ','. Matching is FIELD_NAME-only.
