@@ -1399,6 +1399,7 @@ struct alignas(8) merged_path_out {
 };
 
 constexpr int8_t k_merged_kind_string     = 1;
+constexpr int8_t k_merged_kind_subtree    = 2;
 constexpr int8_t k_merged_kind_dead       = 3;
 constexpr int8_t k_merged_kind_string_raw = 4;
 constexpr int8_t k_merged_kind_value_raw  = 5;
@@ -1501,14 +1502,17 @@ __device__ __forceinline__ bool signature_match(merged_trie_view const& trie,
  * integers/literals and string bytes the JDK decoder accepts unchanged. Other forms (including
  * floats, -0, Unicode/slash escapes, malformed UTF-8) use the writer, which rewrites them.
  */
-__device__ __forceinline__ bool certify_raw_subtree(char const* data, int32_t len)
+// Out-of-line so `merged_named` does not inline `swar_safe_run<true, true>` into the walk or
+// materialization body; the bitmask replaces a 64-byte local-memory stack frame with one register.
+__device__ __noinline__ bool certify_raw_subtree(char const* data, int32_t len)
 {
   bool in_string = false;
   int32_t i      = 0;
   // Track object-key positions in the already-validated structure. A token holding malformed
   // UTF-8 cannot be borrowed raw: the writer rewrites it to U+FFFD, so such subtrees fail the
   // raw gate below rather than serializing byte-identically.
-  uint8_t kind_stack[MAX_JSON_NESTING_DEPTH];
+  static_assert(MAX_JSON_NESTING_DEPTH <= 64);
+  uint64_t kind_mask  = 0ULL;
   int32_t stack_top   = 0;
   bool expect_obj_key = false;
   while (i < len) {
@@ -1529,7 +1533,7 @@ __device__ __forceinline__ bool certify_raw_subtree(char const* data, int32_t le
         return false;
       } else if (static_cast<unsigned char>(b) >= 0x80) {
         // Malformed UTF-8 is rewritten to U+FFFD by the writer, so it can never round-trip.
-        auto const seq_len = json_parser::valid_utf8_sequence_len(data + i, len - i);
+        auto const seq_len = detail::utf8::valid_utf8_sequence_len(data + i, len - i);
         if (seq_len == 0) { return false; }
         i += seq_len;
       } else {
@@ -1555,12 +1559,13 @@ __device__ __forceinline__ bool certify_raw_subtree(char const* data, int32_t le
       if (stack_top >= MAX_JSON_NESTING_DEPTH) {
         return false;  // deeper than the parser's own cap — uncertified, not parseable input
       }
-      kind_stack[stack_top++] = (b == '{') ? 1 : 0;
-      expect_obj_key          = (b == '{');
+      uint64_t const bit = uint64_t{1} << stack_top++;
+      kind_mask          = (b == '{') ? (kind_mask | bit) : (kind_mask & ~bit);
+      expect_obj_key     = (b == '{');
       ++i;
     } else if (b == '}' || b == ']') {
       if (stack_top == 0) { return false; }  // unbalanced — parse would have failed
-      bool const was_object = kind_stack[--stack_top] == 1;
+      bool const was_object = ((kind_mask >> --stack_top) & 1ULL) != 0ULL;
       if ((b == '}') != was_object) { return false; }  // mismatched closer
       expect_obj_key = false;
       ++i;
@@ -1568,7 +1573,7 @@ __device__ __forceinline__ bool certify_raw_subtree(char const* data, int32_t le
       // The parent container determines whether a comma requires an object key.
       if (b == ',') {
         if (stack_top == 0) { return false; }  // top-level comma — parse would have failed
-        expect_obj_key = kind_stack[stack_top - 1] == 1;
+        expect_obj_key = ((kind_mask >> (stack_top - 1)) & 1ULL) != 0ULL;
       }
       ++i;
     } else if ((b >= '0' && b <= '9') || b == '-') {
@@ -1621,6 +1626,17 @@ __device__ __forceinline__ bool certify_raw_subtree(char const* data, int32_t le
   return !in_string;
 }
 
+// Out-of-line cold subtree serializer: keeps the ~250 KB emitter out of the merged walk kernel's
+// hot instruction-cache working set without spilling caller state (value parameters only).
+__device__ __noinline__ cuda::std::pair<bool, cudf::size_type> emit_merged_subtree(
+  char const* data, cudf::size_type len, char* dest)
+{
+  json_parser emitter{char_range{data, len}};
+  emitter.next_token();
+  auto const result = emitter.copy_current_structure(dest);
+  return {result.first, static_cast<cudf::size_type>(result.second)};
+}
+
 // One member scan uses the parser's matcher for one child, or bucket-filtered exact matching.
 // Advances one object-member token; returns its slot or -1, leaving END_OBJECT/ERROR in the parser.
 // The caller must inspect the token before treating -1 as an unmatched name or reading its value.
@@ -1631,7 +1647,8 @@ __device__ __forceinline__ int32_t merged_scan_member(json_parser_impl<true>& p,
                                                       int row_lane,
                                                       int group_base,
                                                       int width,
-                                                      unsigned mask)
+                                                      unsigned mask,
+                                                      bool needs_utf8_name_check)
 {
   int32_t const beg = trie.children_beg[node];
   int32_t const cnt = trie.children_cnt[node];
@@ -1650,12 +1667,13 @@ __device__ __forceinline__ int32_t merged_scan_member(json_parser_impl<true>& p,
   p.next_token();
   if (json_token::FIELD_NAME != p.get_current_token() || cnt == 0) { return -1; }
 
-  // Escaped names need decoded comparison; raw-length buckets and raw compares are sound only
-  // without backslashes or malformed UTF-8, which the writer rewrites instead of copying.
+  // Escaped names need decoded comparison. When every trie name is pure ASCII, any raw name with
+  // bytes >= 0x80 (valid or malformed UTF-8) fails both raw and decoded compares, so malformed
+  // UTF-8 only needs checking when a trie name itself carries non-ASCII bytes.
   char_range const raw  = p.current_range();
   int32_t const tok_len = raw.size();  // raw, incl. quotes
   if (tok_len < 2 || p.current_token_is_escaped_field_name() ||
-      (p.current_token_has_high_bit() && json_parser::contains_malformed_utf8(raw))) {
+      (needs_utf8_name_check && detail::utf8::contains_malformed_utf8(raw))) {
     return merged_exact_scan(trie, raw, beg, beg + cnt);
   }
 
@@ -1699,7 +1717,8 @@ __launch_bounds__(k_merged_block_size, k_merged_min_blocks_per_sm) JNI_KERNEL
   void get_json_object_kernel_merged_named(cudf::column_device_view input,
                                            cudf::device_span<json_path_processing_data> paths,
                                            merged_trie_view trie,
-                                           int8_t* depth_error)
+                                           int8_t* depth_error,
+                                           bool needs_utf8_name_check)
 {
   using record        = cuda::std::conditional_t<R == 1, merged_path_out, merged_path_packed>;
   constexpr int width = warp_size / R;
@@ -1741,10 +1760,10 @@ __launch_bounds__(k_merged_block_size, k_merged_min_blocks_per_sm) JNI_KERNEL
       if (load_record(rec).begin < 0) { store_record(rec, -1, 0, k_merged_kind_dead); }
     }
   };
+  // Defer subtree raw certification to the parallel materialization loop so `owner` does not
+  // stall the row group or pull `certify_raw_subtree` into the walk's hot I-cache working set.
   auto const record_subtree = [&](int32_t slot, int32_t begin, int32_t end) {
-    auto const kind =
-      certify_raw_subtree(str.data() + begin, end - begin) ? k_merged_kind_value_raw : int8_t{0};
-    record_slot(slot, begin, end, kind);
+    record_slot(slot, begin, end, k_merged_kind_subtree);
   };
   bool valid = true;
   if (p.next_token() != json_token::START_OBJECT) {
@@ -1756,8 +1775,14 @@ __launch_bounds__(k_merged_block_size, k_merged_min_blocks_per_sm) JNI_KERNEL
     frame stack[max_trie_depth];
     int sp = 0, node = 0;
     while (true) {
-      auto const slot = merged_scan_member(
-        p, trie, node, static_cast<int>(row_lane), static_cast<int>(lane - row_lane), width, mask);
+      auto const slot  = merged_scan_member(p,
+                                           trie,
+                                           node,
+                                           static_cast<int>(row_lane),
+                                           static_cast<int>(lane - row_lane),
+                                           width,
+                                           mask,
+                                           needs_utf8_name_check);
       auto const token = p.get_current_token();
       if (token == json_token::ERROR) {
         valid = false;
@@ -1814,13 +1839,8 @@ __launch_bounds__(k_merged_block_size, k_merged_min_blocks_per_sm) JNI_KERNEL
             auto const end = begin + static_cast<int32_t>(p.current_range().size());
             int8_t kind    = 0;
             if (value == json_token::VALUE_STRING) {
-              // Raw borrowing requires bytes the writer copies through: no backslash escapes
-              // and no malformed UTF-8, which the writer replaces with U+FFFD.
-              kind = (!p.current_token_is_escaped_string() &&
-                      (!p.current_token_has_high_bit() ||
-                       !json_parser::contains_malformed_utf8(p.current_range())))
-                       ? k_merged_kind_string_raw
-                       : k_merged_kind_string;
+              kind = p.current_token_is_escaped_string() ? k_merged_kind_string
+                                                         : k_merged_kind_string_raw;
             } else if (value == json_token::VALUE_TRUE || value == json_token::VALUE_FALSE ||
                        (value == json_token::VALUE_NUMBER_INT &&
                         !(end - begin == 2 && str.data()[begin] == '-' &&
@@ -1857,19 +1877,22 @@ __launch_bounds__(k_merged_block_size, k_merged_min_blocks_per_sm) JNI_KERNEL
     cudf::size_type size = 0;
     bool ok              = true;
     // Borrow raw bytes through gather; a valid empty string still has a non-null pointer.
-    if (rec.kind == k_merged_kind_string_raw) {
+    // Check malformed UTF-8 on matched unescaped string leaves here across all row-group lanes
+    // rather than tracking high bits on every skipped token during the walk.
+    if (rec.kind == k_merged_kind_string_raw &&
+        !detail::utf8::contains_malformed_utf8(value.data() + 1, value.size() - 2)) {
       chars = value.data() + 1;
       size  = value.size() - 2;
-    } else if (rec.kind == k_merged_kind_value_raw) {
+    } else if (rec.kind == k_merged_kind_value_raw ||
+               (rec.kind == k_merged_kind_subtree &&
+                certify_raw_subtree(value.data(), value.size()))) {
       chars = value.data();
       size  = value.size();
-    } else if (rec.kind == k_merged_kind_string) {
+    } else if (rec.kind == k_merged_kind_string || rec.kind == k_merged_kind_string_raw) {
       char_range_reader reader{value};
       size = json_parser::write_string(reader, dest, escape_style::UNESCAPED);
     } else {
-      json_parser emitter{value};
-      emitter.next_token();
-      auto const result = emitter.copy_current_structure(dest);
+      auto const result = emit_merged_subtree(value.data(), value.size(), dest);
       ok                = result.first;
       size              = result.second;
     }
@@ -1886,6 +1909,7 @@ struct merged_group_plan {
   merged_trie_view view{};
   int32_t num_paths;
   int max_trie_depth;
+  bool has_non_ascii_names{false};
 };
 
 merged_group_plan build_merged_named_plan(path_batch const& paths,
@@ -1977,7 +2001,10 @@ merged_group_plan build_merged_named_plan(path_batch const& paths,
       append_paths(subtree_pids, slot.descendants, subtree_beg[s], subtree_cnt[s]);
     }
   }
-  merged_group_plan plan{{}, {}, {}, static_cast<int32_t>(indices.size()), max_trie_depth};
+  bool const has_non_ascii = std::any_of(
+    names.begin(), names.end(), [](char c) { return static_cast<unsigned char>(c) >= 0x80; });
+  merged_group_plan plan{
+    {}, {}, {}, static_cast<int32_t>(indices.size()), max_trie_depth, has_non_ascii};
   struct section {
     void const* data;
     std::size_t size, alignment;
@@ -2065,7 +2092,8 @@ void launch_merged_named(cudf::column_device_view const& input,
     if (rows_per_warp_out != nullptr) { *rows_per_warp_out = R; }
     auto const blocks = (rows + R * warps - 1) / (R * warps);
     get_json_object_kernel_merged_named<Depth, R>
-      <<<blocks, k_merged_block_size, smem, stream.get()>>>(input, paths, plan.view, depth_error);
+      <<<blocks, k_merged_block_size, smem, stream.get()>>>(
+        input, paths, plan.view, depth_error, plan.has_non_ascii_names);
   };
   if (plan.max_trie_depth == k_merged_max_depth) {
     if (pair_rows) {
