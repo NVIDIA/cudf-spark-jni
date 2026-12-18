@@ -19,6 +19,7 @@
 #include <cudf_test/column_wrapper.hpp>
 
 #include <cudf/copying.hpp>
+#include <cudf/utilities/default_stream.hpp>
 
 #include <rmm/cuda_device.hpp>
 #include <rmm/mr/statistics_resource_adaptor.hpp>

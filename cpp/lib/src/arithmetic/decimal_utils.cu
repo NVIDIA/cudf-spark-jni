@@ -31,6 +31,7 @@
 #include <rmm/exec_policy.hpp>
 
 #include <cuda/memory_resource>
+#include <cuda/std/algorithm>
 #include <cuda/std/cmath>
 #include <cuda/std/concepts>
 #include <cuda/std/functional>
@@ -545,8 +546,8 @@ struct dec128_add_sub {
   __device__ bool do_add_sub(chunked256& a, chunked256& b, bool sub) const
   {
     if (sub) { b.negate(); }
-    int const intermediate_scale = min(a_scale, b_scale);
-    int const larger_scale       = max(a_scale, b_scale);
+    int const intermediate_scale = cuda::std::min(a_scale, b_scale);
+    int const larger_scale       = cuda::std::max(a_scale, b_scale);
     if (result_scale - intermediate_scale > max_decimal128_scale) {
       // The larger-scale term is integral at result_scale and the other is < 0.5 ulp.
       a = set_scale_and_round(a_scale > b_scale ? a : b, larger_scale, result_scale);
