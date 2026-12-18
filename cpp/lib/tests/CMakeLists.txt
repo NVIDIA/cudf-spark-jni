@@ -57,6 +57,7 @@ ConfigureNativeTest(MULTIPLY PUBLIC_HEADERS_ONLY multiply.cpp)
 ConfigureNativeTest(EXCEPTION_WITH_ROW_INDEX PUBLIC_HEADERS_ONLY exception_with_row_index.cpp)
 ConfigureNativeTest(DEFINITIONS definitions.cu)
 ConfigureNativeTest(UTILITIES utilities.cpp)
+ConfigureNativeTest(DECIMAL_UTILS PUBLIC_HEADERS_ONLY decimal_utils.cpp)
 
 if(CUDF_SPARK_LIB_INSTALL)
   add_test(
