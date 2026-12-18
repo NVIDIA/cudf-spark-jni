@@ -209,7 +209,10 @@ class json_generator {
                                                       bool raw_mode = false)
   {
     if constexpr (AllowRaw) {
-      if (raw_mode && parser.current_token_has_lone_surrogate()) { return false; }
+      if (raw_mode && parser.get_current_token() == json_token::VALUE_STRING &&
+          parser.current_string_has_lone_surrogate()) {
+        return false;
+      }
     }
     try_write_separator(out_begin);
 
@@ -223,19 +226,18 @@ class json_generator {
 
   // String escapes must be decoded into output rather than exposed as a source span. A string
   // whose escapes decode to an unpaired surrogate cannot be written raw: Jackson's writeRaw
-  // throws "split surrogate" and Spark maps the whole row to null, so the caller must reject
-  // the row BEFORE any byte lands in the shared buffer (a null row commits zero bytes).
-  // Callers guarantee current_token == VALUE_STRING, so invoke write_string directly instead of
-  // routing through write_token_text's full token switch and float formatter.
+  // throws "split surrogate" and Spark maps the whole row to null. Pure-ASCII strings copy in
+  // one pass via write_string_raw_checked; strings with escapes or non-ASCII bytes check for a
+  // lone surrogate before any expanding decode so a null row leaves output_len at zero.
   __device__ bool write_raw(json_parser& parser, char* out_begin)
   {
-    if (parser.current_token_has_lone_surrogate()) { return false; }
+    char_range_reader reader(parser.current_range());
+    auto const [ok, copied] =
+      json_parser::write_string_raw_checked(reader, out_begin + offset + output_len);
+    if (!ok) { return false; }
     // A raw leaf closes out an array element like any other write, even though its own write
     // adds no separator at a root leaf.
     if (array_depth > 0) { is_curr_array_empty = false; }
-    char_range_reader reader(parser.current_range());
-    auto copied =
-      json_parser::write_string<escape_style::UNESCAPED>(reader, out_begin + offset + output_len);
     output_len += copied;
     return true;
   }
@@ -1632,15 +1634,10 @@ __device__ __noinline__ bool certify_raw_subtree(char const* data, int32_t len)
         return false;
       } else if (static_cast<uint8_t>(b) < 0x80) {
         // run >= 1 for an ASCII lead: data[i] is safe because the aligned head load masks bytes
-        // before the cursor; the outer scanner consumes the stop byte. StopOnHighBit ends the
-        // run at the first high-bit byte so it takes the classified branch below.
+        // before the cursor; the outer scanner consumes the stop byte. StopOnHighBit bounds the
+        // run strictly to ASCII bytes (< 0x80), so no malformed or astral UTF-8 can occur in it.
         char_range_reader r{char_range(data + i, len - i)};
         int const run = json_parser::swar_safe_run<true, true>(r, nullptr, '"', false);
-        // StopOnHighBit bounds this run to plain ASCII bytes, so a long run is exactly the shape
-        // the writer copies through — borrowing it is the point of this branch. Malformed or
-        // astral bytes stop the run and take the classified branch below; the explicit
-        // contains_malformed_utf8 stays as a cheap belt on the run itself.
-        if (detail::utf8::contains_malformed_utf8(char_range(data + i, run))) { return false; }
         i += run;
         if (i >= len) { return false; }  // unterminated string: parse would have failed
         continue;                        // scalar decisions handle the stop byte
@@ -1949,16 +1946,14 @@ __launch_bounds__(k_merged_block_size, k_merged_min_blocks_per_sm) JNI_KERNEL
             auto const end = begin + static_cast<int32_t>(p.current_range().size());
             int8_t kind    = 0;
             if (value == json_token::VALUE_STRING) {
-              // Raw borrowing requires bytes the writer copies through: no backslash escapes,
-              // no malformed UTF-8 the writer would replace, and no lone surrogate whose raw
-              // write Spark nulls the row for. A lone surrogate still records its own kind so
-              // the write arm can null just this row the way the general route does.
+              // Raw borrowing requires bytes the writer copies through: no backslash escapes and
+              // no malformed UTF-8. Lone surrogates arise only from `\uXXXX` escapes, so any
+              // escape-free string is surrogate-safe and escaped strings check in materialization.
               kind = (!p.current_token_is_escaped_string() &&
                       !detail::utf8::contains_malformed_utf8(p.current_range()) &&
                       !p.current_token_has_lone_surrogate())
                        ? k_merged_kind_string_raw
-                     : p.current_token_has_lone_surrogate() ? k_merged_kind_lone_string
-                                                            : k_merged_kind_string;
+                       : k_merged_kind_string;
             } else if (value == json_token::VALUE_TRUE || value == json_token::VALUE_FALSE ||
                        (value == json_token::VALUE_NUMBER_INT &&
                         !(end - begin == 2 && str.data()[begin] == '-' &&
