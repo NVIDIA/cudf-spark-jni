@@ -40,9 +40,8 @@ enum class escape_style {
   ESCAPED,
   // Jackson's StringWriter buffer: identical escaping to ESCAPED (quotes plus `"`/`\`/control
   // re-escapes) except surrogates and astral UTF-8, where a valid surrogate pair encodes as raw
-  // 4-byte UTF-8 and callers reject any lone surrogate via current_string_has_lone_surrogate
-  // before writing, matching UTF8JsonGenerator throwing on writeRawValue and Spark nulling the
-  // row.
+  // 4-byte UTF-8 and write_string_quoted_checked rejects any lone surrogate on the cold escape
+  // tail, matching UTF8JsonGenerator throwing on writeRawValue and Spark nulling the row.
   RAW
 };
 
@@ -1537,8 +1536,8 @@ class json_parser_impl {
    * escapes decode in either style, except that under ESCAPED every surrogate code unit re-emits
    * as its own uppercase escape and a decoded quote, backslash, or control re-escapes. RAW matches
    * ESCAPED except for surrogates: a valid pair or raw 4-byte astral sequence writes raw UTF-8,
-   * and callers gate RAW/UNESCAPED writes with current_string_has_lone_surrogate or
-   * write_string_raw_checked so a lone surrogate nulls the row before writing.
+   * and write_string_quoted_checked / write_string_raw_checked reject any lone surrogate on the
+   * cold tail so the row nulls before expanding further bytes.
    * Every sequence the JDK UTF-8 decoder accepts copies through unchanged; a malformed run
    * rewrites to the three U+FFFD bytes in both styles, so the output can outgrow the token.
    * Invalid input can return a partial byte count; callers must validate before using this writer.
@@ -1628,6 +1627,42 @@ class json_parser_impl {
   {
     return write_string_impl < Style != escape_style::UNESCAPED,
            Style == escape_style::RAW > (str, copy_destination, Style == escape_style::RAW);
+  }
+
+  // Decodes a validated quoted string (ESCAPED, or RAW when AllowRaw && raw_mode) in one SWAR
+  // pass on the pure-ASCII fast path with zero raw_mode branching. Any escape, control, non-ASCII
+  // byte, or plain double quote inside single quotes routes to detail::cold_fmt's out-of-line
+  // tail, which under AllowRaw && raw_mode rejects an unpaired `\uXXXX` surrogate before
+  // expanding further bytes and returns {false, bytes_written} so callers keep the exact written
+  // extent for OOB retry sizing.
+  template <bool AllowRaw = false>
+  static __device__ inline cuda::std::pair<bool, int> write_string_quoted_checked(
+    char_range_reader& str, char* copy_destination, [[maybe_unused]] bool raw_mode = false)
+  {
+    if (str.is_empty()) { return {true, 0}; }
+    char const quote_char = str.current_char();
+    int output_size_bytes = 1;
+    if (nullptr != copy_destination) { *copy_destination++ = '"'; }
+    str.next();
+
+    int const copied = swar_safe_run<true, true>(str, copy_destination, quote_char, true);
+    output_size_bytes += copied;
+    if (copy_destination != nullptr) { copy_destination += copied; }
+
+    if (!str.is_empty() && str.current_char() == quote_char) {
+      str.next();
+      output_size_bytes++;
+      if (nullptr != copy_destination) { *copy_destination++ = '"'; }
+      return {true, output_size_bytes};
+    }
+
+    using cold     = typename detail::cold_fmt_resolver<CoopSkip>::type;
+    int const tail = cold::template write_quoted_string_tail<AllowRaw>(
+      str.data(), str.size(), quote_char, copy_destination, raw_mode);
+    if constexpr (AllowRaw) {
+      if (tail < 0) { return {false, output_size_bytes}; }
+    }
+    return {true, output_size_bytes + tail};
   }
 
   // Decodes a validated raw string leaf (UNESCAPED) in one pass on the pure-ASCII fast path and
@@ -2023,7 +2058,7 @@ class json_parser_impl {
    * Starts after \u; reads four hex digits.
    * Pairs a high surrogate only with an immediately following \u low surrogate.
    * E.g. \uD83E\uDD66 becomes U+1F966. Under UNESCAPED and RAW an unpaired surrogate is rejected
-   * by callers (write_string_raw_checked, current_string_has_lone_surrogate, or
+   * by callers (write_string_raw_checked, write_string_quoted_checked, or
    * raw_string_has_lone_surrogate) so Spark nulls the row instead of writing invalid UTF-8. Under
    * ESCAPED every surrogate code unit, valid pair or not, re-emits as its own uppercase \uXXXX
    * escape, and a decoded quote, backslash, or control re-escapes, so the re-serialized output is
@@ -2446,26 +2481,6 @@ class json_parser_impl {
 
   __device__ json_token get_current_token() const { return current_token; }
 
-  // Requires current_token to be a validated VALUE_STRING or FIELD_NAME. Returns true iff the
-  // token's `\uXXXX` escapes decode to an unpaired UTF-16 surrogate. Only invoked by Case-6 raw
-  // gates so hot tokenization never tracks or stores a surrogate flag.
-  __device__ inline bool current_string_has_lone_surrogate() const
-  {
-    auto const range = current_range();
-    // Shortest string token that can hold a lone surrogate is `"\uD800"` (8 bytes).
-    if (range.size() < 8) { return false; }
-    char const* const data     = range.data();
-    char const quote_char      = data[0];
-    cudf::size_type const last = range.size() - 1;
-    using cold                 = typename detail::cold_fmt_resolver<CoopSkip>::type;
-    for (cudf::size_type i = 1; i < last; ++i) {
-      if (data[i] == '\\') {
-        return cold::raw_string_has_lone_surrogate(data + i, range.size() - i, quote_char);
-      }
-    }
-    return false;
-  }
-
   // Requires CoopSkip=true and VALUE_STRING; reports raw backslashes, not decoded-byte changes.
   __device__ inline bool current_token_is_escaped_string() const
   {
@@ -2512,52 +2527,54 @@ class json_parser_impl {
    * Integer -0 becomes 0; floats normalize through double, e.g. 200.000 becomes 200.0.
    * Other integers retain their spelling; INIT, ERROR and SUCCESS produce zero bytes.
    */
-  template <bool Quoted = true, bool AllowRaw = false>
-  __device__ cudf::size_type write_token_text(char* destination, bool raw_mode = false) const
+  template <bool AllowRaw = false>
+  __device__ cuda::std::pair<bool, cudf::size_type> write_token_text(char* destination,
+                                                                     bool raw_mode = false) const
   {
     switch (current_token) {
-      case json_token::VALUE_TRUE: return write_lit(destination, "true", 4);
-      case json_token::VALUE_FALSE: return write_lit(destination, "false", 5);
-      case json_token::VALUE_NULL: return write_lit(destination, "null", 4);
+      case json_token::VALUE_TRUE: return {true, write_lit(destination, "true", 4)};
+      case json_token::VALUE_FALSE: return {true, write_lit(destination, "false", 5)};
+      case json_token::VALUE_NULL: return {true, write_lit(destination, "null", 4)};
       case json_token::VALUE_NUMBER_INT:
         if (number_len() == 2 && chars[current_token_start_pos] == '-' &&
             chars[current_token_start_pos + 1] == '0') {
           if (nullptr != destination) *destination++ = '0';
-          return 1;
+          return {true, 1};
         }
         if (nullptr != destination) {
           for (cudf::size_type i = 0; i < number_len(); ++i) {
             *destination++ = chars[current_token_start_pos + i];
           }
         }
-        return number_len();
+        return {true, number_len()};
       case json_token::VALUE_NUMBER_FLOAT: {
         using cold = typename detail::cold_fmt_resolver<CoopSkip>::type;
-        return cold::write_float_token(
-          chars.data() + current_token_start_pos, number_len(), destination);
+        return {true,
+                cold::write_float_token(
+                  chars.data() + current_token_start_pos, number_len(), destination)};
       }
       case json_token::VALUE_STRING:
       case json_token::FIELD_NAME: {
         char_range_reader reader(current_range());
-        return write_string_impl<Quoted, AllowRaw>(reader, destination, raw_mode);
+        return write_string_quoted_checked<AllowRaw>(reader, destination, raw_mode);
       }
       case json_token::START_ARRAY:
         if (nullptr != destination) { *destination++ = '['; }
-        return 1;
+        return {true, 1};
       case json_token::END_ARRAY:
         if (nullptr != destination) { *destination++ = ']'; }
-        return 1;
+        return {true, 1};
       case json_token::START_OBJECT:
         if (nullptr != destination) { *destination++ = '{'; }
-        return 1;
+        return {true, 1};
       case json_token::END_OBJECT:
         if (nullptr != destination) { *destination++ = '}'; }
-        return 1;
+        return {true, 1};
       case json_token::SUCCESS:
       case json_token::ERROR:
-      case json_token::INIT: return 0;
+      case json_token::INIT: return {true, 0};
     }
-    return 0;
+    return {true, 0};
   }
 
   /**
@@ -2587,14 +2604,8 @@ class json_parser_impl {
       case json_token::VALUE_TRUE:
       case json_token::VALUE_FALSE:
       case json_token::VALUE_NULL: {
-        if constexpr (AllowRaw) {
-          if (raw_mode && current_token == json_token::VALUE_STRING &&
-              current_string_has_lone_surrogate()) {
-            return {false, 0};
-          }
-        }
-        size_t copy_len = write_token_text<true, AllowRaw>(copy_to, raw_mode);
-        return {true, copy_len};
+        auto const [ok, copy_len] = write_token_text<AllowRaw>(copy_to, raw_mode);
+        return {ok, static_cast<size_t>(copy_len)};
       }
       case json_token::START_ARRAY:
       case json_token::START_OBJECT: {
@@ -2620,16 +2631,11 @@ class json_parser_impl {
             sum_copy_len++;
             if (nullptr != copy_to) { *copy_to++ = separator; }
           }
-          if constexpr (AllowRaw) {
-            if (raw_mode &&
-                (current_token == json_token::VALUE_STRING ||
-                 current_token == json_token::FIELD_NAME) &&
-                current_string_has_lone_surrogate()) {
-              return {false, sum_copy_len};
-            }
-          }
-          int const len = write_token_text<true, AllowRaw>(copy_to, raw_mode);
+          auto const [ok, len] = write_token_text<AllowRaw>(copy_to, raw_mode);
           sum_copy_len += len;
+          if constexpr (AllowRaw) {
+            if (!ok) { return {false, sum_copy_len}; }
+          }
           if (nullptr != copy_to) { copy_to += len; }
 
           if (backup_stack_size - 1 == stack_size) { return {true, sum_copy_len}; }
@@ -2922,6 +2928,62 @@ struct cold_fmt {
         if (copy_destination != nullptr) { *copy_destination++ = c; }
         output_size_bytes++;
         str.next();
+      }
+    }
+    return output_size_bytes;
+  }
+
+  // Decodes the remainder of a validated quoted string (ESCAPED, or RAW when AllowRaw &&
+  // raw_mode) starting at the first non-safe byte. Under AllowRaw && raw_mode, rejects any
+  // unpaired `\uXXXX` surrogate with -1 before expanding further bytes.
+  template <bool AllowRaw = false>
+  static __device__ __noinline__ int write_quoted_string_tail(char const* data,
+                                                              cudf::size_type size,
+                                                              char quote_char,
+                                                              char* copy_destination,
+                                                              [[maybe_unused]] bool raw_mode)
+  {
+    if constexpr (AllowRaw) {
+      // Shortest remaining slice that can hold a lone surrogate is `\uD800"` (7 bytes).
+      if (raw_mode && size >= 7 && raw_string_has_lone_surrogate(data, size, quote_char)) {
+        return -1;
+      }
+    }
+    char_range_reader str{char_range{data, size}};
+    int output_size_bytes = 0;
+    while (!str.is_empty()) {
+      char const c = str.current_char();
+      int const v  = static_cast<int>(c);
+      if (c == quote_char) {
+        str.next();
+        output_size_bytes++;
+        if (copy_destination != nullptr) { *copy_destination++ = '"'; }
+        return output_size_bytes;
+      } else if (v >= 0 && v < 32) {
+        int const escape_chars = escape_char(static_cast<unsigned char>(c), copy_destination);
+        if (copy_destination != nullptr) { copy_destination += escape_chars; }
+        output_size_bytes += escape_chars;
+        str.next();
+      } else if ('\\' == c) {
+        str.next();
+        char_range_reader to_match(char_range::null());
+        bool matched_field_name{false};
+        if (!json_parser::try_skip_escape_part<true, AllowRaw>(
+              str, to_match, copy_destination, output_size_bytes, matched_field_name, raw_mode)) {
+          return output_size_bytes;
+        }
+      } else if (static_cast<unsigned char>(c) >= 0x80) {
+        output_size_bytes +=
+          json_parser::write_utf8_sequence<true, AllowRaw>(str, copy_destination, raw_mode);
+      } else {
+        // Quoted output escapes a double quote inside single quotes: 'A"' becomes "A\"".
+        if ('\"' == c) {
+          if (copy_destination != nullptr) { *copy_destination++ = '\\'; }
+          output_size_bytes++;
+        }
+        if (copy_destination != nullptr) { *copy_destination++ = c; }
+        str.next();
+        output_size_bytes++;
       }
     }
     return output_size_bytes;
