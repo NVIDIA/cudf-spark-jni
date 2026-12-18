@@ -45,6 +45,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <memory>
+#include <span>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -810,17 +811,17 @@ TEST_F(GetJsonObjectTest, GeneralGroupMoreThan32Paths)
 
 TEST_F(GetJsonObjectTest, MergedRouteValueKindParity)
 {
-  // Spark's unquoted-key parsing turns 1231 into "23".
+  // Spark's Jackson leaves ALLOW_UNQUOTED_FIELD_NAMES off, so the unquoted key 1231 nulls the row.
   auto const row =
     std::string{
       R"({"r":{"sameA":"first","sameA":"later","sameB":"q\"","SameA":"case","\u0065sc":"\uD83D\uDE00",)"
       R"("\uD83D\uDE00":"surrogate","n":null,"n":{"v":"late"},"v":{"b":[1,true,null]},)"
-      R"("z": {"b" : -0,"s":"http:\/\/x",1231:2},"":"","f":0.0003,"zero":-0,"i":-42,"flag":true},"pad":")"} +
+      R"("z": {"b" : -0,"s":"http:\/\/x","1231":2},"":"","f":0.0003,"zero":-0,"i":-42,"flag":true},"pad":")"} +
     std::string(1024, 'p') + "\"}";
   auto const col   = col_from(same_rows(32, row));
   auto const input = cudf::strings_column_view{col};
   using entry      = std::pair<char const*, char const*>;
-  std::array const cases{entry{"z", R"({"b":0,"s":"http://x","23":2})"},
+  std::array const cases{entry{"z", R"({"b":0,"s":"http://x","1231":2})"},
                          entry{"sameA", "first"},
                          entry{"SameA", "case"},
                          entry{"sameB", "q\""},
@@ -2088,4 +2089,83 @@ TEST_F(GetJsonObjectTest, MergedRouteCooperativeBucketScanParity)
   // group_base=16 (odd rows) across both a small serial bucket (3) and a wide bucket (40, 3
   // chunks).
   verify_half_warp_bucket_parity();
+}
+
+// With the linked JDK default table, a root `true` continued by an identifier-part BMP code
+// point is a bad record (null), while the same literal followed by a non-part code point parses
+// and the tail is ignored after SUCCESS. U+00AA is inside the default 0x00AA-0x00AA range;
+// U+00A0 (no-break space) sits in the 0x009F..0x00AA gap and is not an identifier part.
+TEST_F(GetJsonObjectTest, RootKeywordContinuationFollowsLinkedIdentifierTable)
+{
+  auto const path = std::vector<instruction>{};
+
+  // U+00AA encoded as UTF-8 (0xC2 0xAA) continues `true`: Jackson keeps reading and rejects.
+  // The hex escapes are split literals so the escape's hex digits cannot absorb the next byte:
+  // "\xc2\xaa" is two valid single-byte escapes, but a split is required before a literal hex
+  // digit 0-9A-Fa-f, which an unterminated escape would otherwise consume.
+  auto const continued =
+    cudf::test::strings_column_wrapper({"true\xc2"
+                                        "\xaa"});
+  auto const continued_result =
+    cudf_spark_jni::get_json_object(cudf::strings_column_view{continued}, path);
+  auto const continued_expected = cudf::test::strings_column_wrapper({"true\xc2"
+                                                                      "\xaa"},
+                                                                     {false});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(continued_expected, *continued_result);
+
+  // U+00A0 encoded as UTF-8 (0xC2 0xA0) cannot continue an identifier: the document parses and
+  // the trailing bytes are ignored.
+  auto const terminated =
+    cudf::test::strings_column_wrapper({"true\xc2"
+                                        "\xa0"});
+  auto const terminated_result =
+    cudf_spark_jni::get_json_object(cudf::strings_column_view{terminated}, path);
+  auto const terminated_expected = cudf::test::strings_column_wrapper({"true"});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(terminated_expected, *terminated_result);
+}
+
+// With a zeroed bitmap no code unit is an identifier part, so the parser's explicit ASCII branch
+// alone decides continuation: a non-ASCII trailing byte is NOT a continuation, the document
+// parses, and the trailing bytes are ignored after SUCCESS; the ASCII continuation "true_" is
+// still rejected by that branch. Documents the mechanism the production path replaces: the
+// JVM-provided table.
+TEST_F(GetJsonObjectTest, RootKeywordAsciiContinuationNeedsNoTable)
+{
+  auto const path = std::vector<instruction>{};
+
+  // Upload an all-zero bitmap for this test only, restoring the linked default on scope exit
+  // so a failure here cannot leave later tests running against zeros.
+  struct ZeroedBitmapGuard {
+    ZeroedBitmapGuard() : default_bits(cudf_spark_jni::default_identifier_part_bits())
+    {
+      cudf_spark_jni::set_identifier_part_bits_for_test(
+        std::span<uint8_t const>(zeroed.data(), zeroed.size()), cudf::get_default_stream());
+    }
+    ~ZeroedBitmapGuard()
+    {
+      cudf_spark_jni::set_identifier_part_bits_for_test(
+        std::span<uint8_t const>(default_bits.data(), default_bits.size()),
+        cudf::get_default_stream());
+    }
+    std::array<uint8_t, cudf_spark_jni::identifier_part_table_bytes> const zeroed{};
+    std::array<uint8_t, cudf_spark_jni::identifier_part_table_bytes> const default_bits;
+  } guard;
+
+  // "_" is handled by the parser's explicit ASCII branch, not the table; with the bitmap
+  // zeroed, "true_" is still rejected, proving the ASCII branch needs no table bytes.
+  auto const ascii_continued = cudf::test::strings_column_wrapper({"true_"});
+  auto const result =
+    cudf_spark_jni::get_json_object(cudf::strings_column_view{ascii_continued}, path);
+  auto const expected = cudf::test::strings_column_wrapper({"true_"}, {false});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *result);
+
+  // U+00AA encoded as UTF-8 (0xC2 0xAA) no longer continues `true` with a zero bitmap: the
+  // document parses as "true" and the trailing bytes are ignored.
+  auto const non_ascii =
+    cudf::test::strings_column_wrapper({"true\xc2"
+                                        "\xaa"});
+  auto const non_ascii_result =
+    cudf_spark_jni::get_json_object(cudf::strings_column_view{non_ascii}, path);
+  auto const non_ascii_expected = cudf::test::strings_column_wrapper({"true"});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(non_ascii_expected, *non_ascii_result);
 }
