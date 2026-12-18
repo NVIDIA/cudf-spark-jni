@@ -201,17 +201,15 @@ class json_generator {
 
   // Both parser variants validate children through the matching close. When AllowRaw is true and
   // raw_mode is set (Case 6's StringWriter scope), a lone-surrogate string leaf fails before
-  // writing a separator so earlier writes remain the exact failure footprint.
+  // writing a separator so earlier writes remain the exact failure footprint. Marked __noinline__
+  // so shrinking its body does not inline it into evaluate_path under the 64-register cap.
   template <bool AllowRaw = false>
-  __device__ bool copy_current_structure(json_parser& parser,
-                                         char* out_begin,
-                                         bool raw_mode = false)
+  __device__ __noinline__ bool copy_current_structure(json_parser& parser,
+                                                      char* out_begin,
+                                                      bool raw_mode = false)
   {
     if constexpr (AllowRaw) {
-      if (parser.current_token_has_lone_surrogate() && raw_mode &&
-          parser.get_current_token() == json_token::VALUE_STRING) {
-        return false;
-      }
+      if (raw_mode && parser.current_token_has_lone_surrogate()) { return false; }
     }
     try_write_separator(out_begin);
 
@@ -396,8 +394,10 @@ struct context {
  * When AllowWildcard is false (no WILDCARD instruction in any path of the batch), wildcard cases
  * (2/5/6/7/8), child_g, buffered_raw_value, and the RAW copy gates compile out completely.
  */
+// Marked __noinline__ so shrinking its callees does not inline it into get_json_object_kernel
+// and trigger register spilling under the 64-register launch-bounds ceiling.
 template <bool ValidateRootScalar, bool AllowWildcard = false>
-__device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_path(
+__device__ __noinline__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_path(
   json_parser& p,
   cudf::device_span<path_instruction const> path_commands,
   char* out_buf,
