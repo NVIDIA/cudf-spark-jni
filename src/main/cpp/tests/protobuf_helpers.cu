@@ -176,6 +176,9 @@ TEST_F(ProtobufHelpersTest, NullMaskFromPaddedValidUsesZeroLogicalRows)
   rmm::device_uvector<bool> valid(h_valid.size(), stream);
   JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
     valid.data(), h_valid.data(), h_valid.size() * sizeof(bool), stream));
+  // Synchronize before calling `make_null_mask_from_valid` so an exception cannot destroy
+  // `h_valid` while the deferred H2D copy is still pending.
+  stream.sync();
 
   auto [mask, null_count] = cudf_spark_jni::protobuf::detail::make_null_mask_from_valid(
     valid, 0, stream, cudf::get_current_device_resource_ref());
@@ -183,9 +186,6 @@ TEST_F(ProtobufHelpersTest, NullMaskFromPaddedValidUsesZeroLogicalRows)
   EXPECT_EQ(0u, mask.size());
   EXPECT_EQ(nullptr, mask.data());
   EXPECT_EQ(0, null_count);
-  // The batch API defers reading `h_valid`; the sync guarantees that deferred read completes
-  // before `h_valid` is destroyed at scope exit.
-  stream.sync();
 }
 
 TEST_F(ProtobufHelpersTest, NullMaskFromPaddedValidIgnoresTail)
@@ -196,6 +196,9 @@ TEST_F(ProtobufHelpersTest, NullMaskFromPaddedValidIgnoresTail)
   rmm::device_uvector<bool> valid(h_valid.size(), stream);
   JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
     valid.data(), h_valid.data(), h_valid.size() * sizeof(bool), stream));
+  // Synchronize before calling `make_null_mask_from_valid` so an exception cannot destroy
+  // `h_valid` while the deferred H2D copy is still pending.
+  stream.sync();
 
   auto [mask, null_count] = cudf_spark_jni::protobuf::detail::make_null_mask_from_valid(
     valid, 2, stream, cudf::get_current_device_resource_ref());
@@ -206,9 +209,7 @@ TEST_F(ProtobufHelpersTest, NullMaskFromPaddedValidIgnoresTail)
   std::vector<cudf::bitmask_type> h_mask(mask.size());
   JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
     h_mask.data(), mask.data(), mask.size() * sizeof(cudf::bitmask_type), stream));
-  // The batch API defers both operations: the H2D source read of `h_valid` above, and the D2H
-  // destination write into `h_mask` here. The sync completes both before `h_valid` is destroyed
-  // at scope exit and before the EXPECT_TRUE reads of `h_mask` below.
+  // Wait for the D2H write into `h_mask` before reading it below.
   stream.sync();
 
   EXPECT_TRUE(cudf::bit_is_set(h_mask.data(), 0));
@@ -223,6 +224,9 @@ TEST_F(ProtobufHelpersTest, NullMaskFromAllValidRowsIsEmpty)
   rmm::device_uvector<bool> valid(h_valid.size(), stream);
   JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
     valid.data(), h_valid.data(), h_valid.size() * sizeof(bool), stream));
+  // Synchronize before calling `make_null_mask_from_valid` so an exception cannot destroy
+  // `h_valid` while the deferred H2D copy is still pending.
+  stream.sync();
 
   auto [mask, null_count] = cudf_spark_jni::protobuf::detail::make_null_mask_from_valid(
     valid, h_valid.size(), stream, cudf::get_current_device_resource_ref());
@@ -230,9 +234,6 @@ TEST_F(ProtobufHelpersTest, NullMaskFromAllValidRowsIsEmpty)
   EXPECT_EQ(0u, mask.size());
   EXPECT_EQ(nullptr, mask.data());
   EXPECT_EQ(0, null_count);
-  // The batch API defers reading `h_valid`; the sync guarantees that deferred read completes
-  // before `h_valid` is destroyed at scope exit.
-  stream.sync();
 }
 
 namespace cudf_spark_jni::protobuf::detail {
@@ -997,7 +998,7 @@ TEST_F(ProtobufHelpersTest, DecodeUploadsCompleteBeforeRetryableOom)
     0x08, 0x07, 0x12, 0x02, 'h', 'i', 0x18, 0x01, 0xc0, 0xb8, 0x02, 0x09};
   cudf::test::lists_column_wrapper<uint8_t> const input{
     {0x08, 0x07, 0x12, 0x02, 'h', 'i', 0x18, 0x01, 0xc0, 0xb8, 0x02, 0x09}, {}};
-  cudf::detail::sync_stream(cudf::get_default_stream());
+  cudf::get_default_stream().sync();
 
   rmm::cuda_stream stream{rmm::cuda_stream::flags::non_blocking};
   rmm::mr::cuda_async_memory_resource upstream;
@@ -1085,7 +1086,7 @@ TEST_F(ProtobufHelpersTest, DecodeUploadsCompleteBeforeRetryableOom)
     auto const num_oom_rows = 4096;
     auto const big_input =
       make_repeated_binary_column(row0, num_oom_rows, cudf::get_default_stream(), upstream);
-    cudf::detail::sync_stream(cudf::get_default_stream());
+    cudf::get_default_stream().sync();
 
     int int32_row_allocs = 0;
     rmm::mr::callback_memory_resource temporary_mr{

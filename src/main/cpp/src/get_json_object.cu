@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "cuda_memcpy.hpp"
 #include "definitions.hpp"
 #include "get_json_object.hpp"
 #include "get_json_object_detail.hpp"
@@ -65,12 +66,48 @@
 #include <cstring>
 #include <numeric>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
 
 namespace cudf_spark_jni {
+
+void initialize_identifier_part_table(std::span<int8_t const> values, cuda::stream_ref stream)
+{
+  JNI_EXPECTS(values.size() == identifier_part_table_size,
+              "Expected one identifier-part value for each UTF-16 code unit.");
+
+  // Pack one bit per code unit on the host, mirroring the decimal digit table's packing.
+  std::array<uint8_t, identifier_part_table_bytes> packed{};
+  for (unsigned int code_unit = 0; code_unit < identifier_part_table_size; ++code_unit) {
+    if (values[code_unit] != 0) {
+      packed[code_unit >> 3] |= static_cast<uint8_t>(1u << (code_unit & 7));
+    }
+  }
+  JNI_CUDA_TRY(cudaMemcpyToSymbolAsync(
+    identifier_part_bits_device, packed.data(), packed.size(), 0, cudaMemcpyDefault, stream.get()));
+  // Finish the upload before a parse on another stream can use the table.
+  JNI_CUDA_TRY(cudaStreamSynchronize(stream.get()));
+}
+
+std::array<uint8_t, identifier_part_table_bytes> default_identifier_part_bits()
+{
+  std::array<uint8_t, identifier_part_table_bytes> bits{};
+  JNI_CUDA_TRY(cudaMemcpyFromSymbol(
+    bits.data(), identifier_part_bits_device, identifier_part_table_bytes, 0, cudaMemcpyDefault));
+  return bits;
+}
+
+void set_identifier_part_bits_for_test(std::span<uint8_t const> values, cuda::stream_ref stream)
+{
+  JNI_EXPECTS(values.size() == identifier_part_table_bytes,
+              "Expected one byte per eight UTF-16 code units.");
+  JNI_CUDA_TRY(cudaMemcpyToSymbolAsync(
+    identifier_part_bits_device, values.data(), values.size(), 0, cudaMemcpyDefault, stream.get()));
+  JNI_CUDA_TRY(cudaStreamSynchronize(stream.get()));
+}
 
 inline constexpr std::size_t warp_size = 32;
 
@@ -92,7 +129,7 @@ struct path_instruction {
   path_instruction_type type;
 };
 
-// Objects are copied whole; only generated arrays need comma state.
+// Objects are copied whole; arrays and root-level values need separators.
 class json_generator {
  public:
   // Trivial default constructor keeps context stack frames uninitialized until pushed, avoiding
@@ -111,7 +148,7 @@ class json_generator {
 
   __device__ void write_start_array(char* out_begin)
   {
-    try_write_comma(out_begin);
+    try_write_separator(out_begin);
     // Starting an array after `[[1,2,3]` yields `[[1,2,3],[`.
 
     out_begin[offset + output_len] = '[';
@@ -135,12 +172,21 @@ class json_generator {
     is_curr_array_empty = true;
   }
 
-  __device__ inline bool need_comma() const { return (array_depth > 0 && !is_curr_array_empty); }
-
-  __device__ void try_write_comma(char* out_begin)
+  // True when a value follows another at the same level: inside a non-empty array, or at the
+  // root once a value has been written.
+  __device__ inline bool need_separator() const
   {
-    if (need_comma()) {
-      out_begin[offset + output_len] = ',';
+    return array_depth > 0 ? !is_curr_array_empty : output_len > 0;
+  }
+
+  // Jackson separates array items with a comma and root-level values with a single space. Both
+  // are one byte, so sizing is the same either way.
+  __device__ inline char separator_char() const { return array_depth > 0 ? ',' : ' '; }
+
+  __device__ void try_write_separator(char* out_begin)
+  {
+    if (need_separator()) {
+      out_begin[offset + output_len] = separator_char();
       output_len++;
     }
   }
@@ -148,7 +194,7 @@ class json_generator {
   // Both parser variants validate children through the matching close.
   __device__ bool copy_current_structure(json_parser& parser, char* out_begin)
   {
-    try_write_comma(out_begin);
+    try_write_separator(out_begin);
 
     if (array_depth > 0) { is_curr_array_empty = false; }
 
@@ -174,30 +220,36 @@ class json_generator {
                                         int child_block_len,
                                         bool write_outer_array_tokens)
   {
-    bool insert_comma = need_comma();
+    // Read before the state update below, which would make `need_separator()` report a preceding
+    // item even for this array's first one.
+    bool const insert_separator = need_separator();
+    char const separator        = separator_char();
 
     if (array_depth > 0) { is_curr_array_empty = false; }
 
     if (write_outer_array_tokens) {
-      if (insert_comma) {
+      if (insert_separator) {
         *(child_block_begin + child_block_len + 2) = ']';
         move_forward(child_block_begin, child_block_len, 2);
         *(child_block_begin + 1) = '[';
-        *(child_block_begin)     = ',';
+        *(child_block_begin)     = separator;
       } else {
         *(child_block_begin + child_block_len + 1) = ']';
         move_forward(child_block_begin, child_block_len, 1);
         *(child_block_begin) = '[';
       }
     } else {
-      if (insert_comma) {
+      if (insert_separator) {
         move_forward(child_block_begin, child_block_len, 1);
-        *(child_block_begin) = ',';
+        *(child_block_begin) = separator;
       } else {
+        // do not need separator && do not need write outer array tokens
+        // do nothing, because child generator buff is directly after the
+        // parent generator
       }
     }
 
-    if (insert_comma) { output_len++; }
+    if (insert_separator) { output_len++; }
     if (write_outer_array_tokens) { output_len += 2; }
     output_len += child_block_len;
   }
@@ -286,7 +338,7 @@ struct context {
   // Saved across returns from children in case 6.
   json_generator child_g;
   cudf::device_span<path_instruction const> path;
-  // Match count for case 6; other wildcard cases clamp successful output to 1.
+  // Match count for case 6's wrap decision; every child contribution is clamped to one match.
   int dirty;
   evaluation_case_path case_path;
   json_token token;
@@ -302,6 +354,7 @@ struct context {
  *
  * The extent includes discarded child writes so retry slots cover every touched byte.
  */
+template <bool ValidateRootScalar>
 __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_path(
   json_parser& p,
   cudf::device_span<path_instruction const> path_commands,
@@ -329,6 +382,13 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
 
   p.next_token();
   if (json_token::ERROR == p.get_current_token()) { return parse_failure(json_generator{0}); }
+  if constexpr (ValidateRootScalar) {
+    // Only an empty path (`$`) can emit a root scalar; non-empty paths already return null on any
+    // non-container root without touching `max_path_depth_exceeded`.
+    if (path_is_empty(path_commands.size()) && p.has_invalid_root_scalar_tail()) {
+      return parse_failure(json_generator{0});
+    }
+  }
 
   auto const push_context = [&](evaluation_case_path _case_path,
                                 json_generator _g,
@@ -384,22 +444,20 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
       // Case 4: named object field.
       else if (json_token::START_OBJECT == ctx.token &&
                ctx.path.front().type == path_instruction_type::NAMED) {
-        if (!ctx.is_first_enter) {
-          // Validate the remaining fields even after a successful match.
-          if (ctx.dirty > 0) {
-            while (json_token::END_OBJECT != p.next_token()) {
-              if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
+        if (ctx.dirty > 0) {
+          // A field already produced output, so skip every remaining field of this object.
+          while (json_token::END_OBJECT != p.next_token()) {
+            if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
 
-              p.next_token();
-              if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
+            p.next_token();
+            if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
 
-              if (!p.try_skip_children()) { return parse_failure(ctx.g); }
-            }
+            if (!p.try_skip_children()) { return parse_failure(ctx.g); }
           }
           ctx.task_is_done = true;
         } else {
-          ctx.is_first_enter = false;
-          // A missed child path must not fall back to a later duplicate.
+          // Nothing matched yet: scan on entry, and again after a matched child produced no
+          // output, so a later field with a duplicate name still gets its chance.
           bool found_expected_child = false;
           auto const to_match_name  = ctx.path.front().name;
           while (true) {
@@ -408,33 +466,32 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
 
             if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
 
-            if (is_name_matched) {
-              p.next_token();
-              if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
+            // current token is FIELD_NAME; skip it so both arms start on the field's value
+            p.next_token();
+            if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
 
-              // A null first occurrence does not fall back to a later duplicate.
-              if (json_token::VALUE_NULL == p.get_current_token()) { return parse_failure(ctx.g); }
+            if (is_name_matched) {
+              // A null value fails only this field, so keep scanning the rest of the object.
+              if (json_token::VALUE_NULL == p.get_current_token()) { continue; }
+
+              // push sub task; sub task will update the result of path 4
               push_context(evaluation_case_path::START_OBJECT___MATCHED_NAME_PATH,
                            ctx.g,
                            ctx.style,
                            {ctx.path.data() + 1, ctx.path.size() - 1});
               found_expected_child = true;
               break;
-            } else {
-              p.next_token();
-              // JSON validation check
-              if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
+            }
 
-              // current child is not expected, skip current child
-              if (!p.try_skip_children()) {
-                // JSON validation check
-                return parse_failure(ctx.g);
-              }
+            // current child is not expected, skip current child
+            if (!p.try_skip_children()) {
+              // JSON validation check
+              return parse_failure(ctx.g);
             }
           }
           if (!found_expected_child) {
             ctx.task_is_done = true;
-            ctx.dirty        = false;
+            ctx.dirty        = 0;
           }
         }
       }
@@ -528,26 +585,29 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
                cuda::std::get<0>(path_match_index_wildcard(ctx.path))) {
         int idx = cuda::std::get<1>(path_match_index_wildcard(ctx.path));
 
+        ctx.is_first_enter = false;
         p.next_token();
         if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
-        ctx.is_first_enter = false;
 
-        int i = idx;
-        while (i > 0) {
-          if (p.get_current_token() == json_token::END_ARRAY) { return parse_failure(ctx.g); }
-
+        for (int i = idx; i > 0 && json_token::END_ARRAY != p.get_current_token(); --i) {
           if (!p.try_skip_children()) { return parse_failure(ctx.g); }
 
           p.next_token();
           if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
-
-          --i;
         }
 
-        push_context(evaluation_case_path::START_ARRAY___MATCHED_INDEX_AND_WILDCARD,
-                     ctx.g,
-                     write_style::QUOTED,
-                     {ctx.path.data() + 1, ctx.path.size() - 1});
+        if (json_token::END_ARRAY == p.get_current_token()) {
+          // Running past the last element fails only this subscript; the pop arm's own fold
+          // skips to this array's end, so an enclosing loop can still match a later element.
+          ctx.dirty        = 0;
+          ctx.task_is_done = true;
+        } else {
+          // Reached element idx.
+          push_context(evaluation_case_path::START_ARRAY___MATCHED_INDEX_AND_WILDCARD,
+                       ctx.g,
+                       write_style::QUOTED,
+                       {ctx.path.data() + 1, ctx.path.size() - 1});
+        }
       }
       // Case 9: array index.
       else if (json_token::START_ARRAY == ctx.token &&
@@ -557,22 +617,25 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
         p.next_token();
         if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
 
-        int i = idx;
-        while (i > 0) {
-          if (p.get_current_token() == json_token::END_ARRAY) { return parse_failure(ctx.g); }
-
+        for (int i = idx; i > 0 && json_token::END_ARRAY != p.get_current_token(); --i) {
           if (!p.try_skip_children()) { return parse_failure(ctx.g); }
 
           p.next_token();
           if (json_token::ERROR == p.get_current_token()) { return parse_failure(ctx.g); }
-
-          --i;
         }
 
-        push_context(evaluation_case_path::START_ARRAY___MATCHED_INDEX,
-                     ctx.g,
-                     ctx.style,
-                     {ctx.path.data() + 1, ctx.path.size() - 1});
+        if (json_token::END_ARRAY == p.get_current_token()) {
+          // Running past the last element fails only this subscript; the pop arm's own fold
+          // skips to this array's end, so an enclosing loop can still match a later element.
+          ctx.dirty        = 0;
+          ctx.task_is_done = true;
+        } else {
+          // Reached element idx.
+          push_context(evaluation_case_path::START_ARRAY___MATCHED_INDEX,
+                       ctx.g,
+                       ctx.style,
+                       {ctx.path.data() + 1, ctx.path.size() - 1});
+        }
       }
       // Case 12: no match.
       else {
@@ -599,7 +662,9 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
         }
 
         case evaluation_case_path::START_OBJECT___MATCHED_NAME_PATH: {
-          p_ctx.dirty = ctx.dirty;
+          // A field contributes whether it produced output, never how many items; an enclosing
+          // wildcard counts matching elements.
+          p_ctx.dirty = (ctx.dirty > 0) ? 1 : 0;
 
           p_ctx.g = ctx.g;
 
@@ -607,7 +672,9 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
         }
 
         case evaluation_case_path::START_ARRAY___MATCHED_WILDCARD___STYLE_NOT_QUOTED: {
-          p_ctx.dirty += ctx.dirty;
+          // Count one per matching element, not the child's item count, or the wrap decision
+          // below would keep outer array tokens for a single matching element and over-nest.
+          p_ctx.dirty += (ctx.dirty > 0) ? 1 : 0;
           p_ctx.child_g = ctx.g;
           max_footprint =
             cuda::std::max(max_footprint, ctx.g.get_offset() + ctx.g.get_output_len());
@@ -741,14 +808,14 @@ __launch_bounds__(block_size, min_block_per_sm) JNI_KERNEL
       if (selection.valid && !selection.value.is_null()) {
         json_parser selected_parser{selection.value};
         cuda::std::tie(is_valid, out_size, write_footprint) =
-          evaluate_path(selected_parser,
-                        cudf::device_span<path_instruction const>{},
-                        dst,
-                        max_path_depth_exceeded);
+          evaluate_path<false>(selected_parser,
+                               cudf::device_span<path_instruction const>{},
+                               dst,
+                               max_path_depth_exceeded);
       }
     } else {
       cuda::std::tie(is_valid, out_size, write_footprint) =
-        evaluate_path(p, path.path_commands, dst, max_path_depth_exceeded);
+        evaluate_path<true>(p, path.path_commands, dst, max_path_depth_exceeded);
     }
 
     // The host throws on depth overflow before using any output.
@@ -847,7 +914,8 @@ path_staging stage_commands(path_batch const& paths,
       command_pos += sizeof(cmd);
     }
   }
-  JNI_CUDA_TRY(cudaMemcpyAsync(d, h, bytes, cudaMemcpyDefault, stream.get()));
+  // No sync_on_throw: nothing throws after this copy, and the host source is returned in out.
+  JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(d, h, bytes, stream));
   return out;
 }
 // Launch overhead dominates small inputs; four warps times 16 B per path gives 768 in 48 KiB.
@@ -1322,7 +1390,8 @@ struct merged_trie_view {
   int32_t const* max_name_len;
 };
 
-// A negative begin means unset; dead paths cannot be revived by later duplicate keys.
+// A negative begin means unset; a later duplicate key may revive dead paths, mirroring Spark's
+// object scan, which keeps scanning until a field produces output.
 // Only the row leader writes; the warp barrier orders these reads before gather.
 struct alignas(8) merged_path_out {
   uint64_t range = 0xffffffffu;
@@ -1653,7 +1722,7 @@ __launch_bounds__(k_merged_block_size, k_merged_min_blocks_per_sm) JNI_KERNEL
     for (int32_t i = 0; i < trie.paths_cnt[slot]; ++i) {
       auto& rec      = out[trie.terminal_ids[trie.paths_beg[slot] + i]];
       auto const old = load_record(rec);
-      if (old.begin < 0 && old.kind != k_merged_kind_dead) { store_record(rec, begin, end, kind); }
+      if (old.begin < 0) { store_record(rec, begin, end, kind); }
     }
   };
   auto const kill = [&](int32_t slot) {
@@ -1751,15 +1820,9 @@ __launch_bounds__(k_merged_block_size, k_merged_min_blocks_per_sm) JNI_KERNEL
     }
   }
   if (__shfl_sync(mask, static_cast<int>(p.max_nesting_depth_exceeded()), 0, width)) {
-    // Depth overflow throws only for a live path; null/dead first matches already returned.
-    if (owner) {
-      for (int32_t i = 0; i < count; ++i) {
-        if (load_record(out[i]).kind != k_merged_kind_dead) {
-          set_device_flag(depth_error);
-          break;
-        }
-      }
-    }
+    // The general route throws on any depth wall for the row, so the merged walk must too;
+    // exempting dead records would make results depend on the batch's routing.
+    if (owner) { set_device_flag(depth_error); }
     valid = false;
   }
   valid = __shfl_sync(mask, static_cast<int>(valid), 0, width) != 0;
@@ -2066,16 +2129,6 @@ struct grouped_upload {
   cuda::device_buffer<std::byte> device;
 };
 
-// Drain an async stream before host staging or forked-stream inputs unwind on throw.
-struct stream_sync_guard {
-  cuda::stream_ref stream;
-  bool armed;
-  ~stream_sync_guard() noexcept
-  {
-    if (armed) { (void)cudaStreamSynchronize(stream.get()); }
-  }
-};
-
 std::optional<grouped_upload> launch_grouped(
   cudf::column_device_view const& input,
   path_batch const& paths,
@@ -2114,18 +2167,23 @@ std::optional<grouped_upload> launch_grouped(
   };
   auto const merged  = pack_group(routes.merged);
   auto const general = pack_group(routes.general);
-  JNI_CUDA_TRY(cudaMemcpyAsync(device.data(), host.data(), bytes, cudaMemcpyDefault, stream.get()));
-  bind_merged_plan_view(plan, reinterpret_cast<uint8_t const*>(device.data()));
-  if (general.empty()) {
-    launch_merged_named(input, merged, plan, max_row_size, depth_error, rows_per_warp_out, stream);
-  } else {
-    auto fork = cudf::detail::fork_streams(stream, 1);
-    stream_sync_guard child_guard{fork[0], true};
-    launch_merged_named(input, merged, plan, max_row_size, depth_error, rows_per_warp_out, stream);
-    kernel_launcher::exec(input, general, depth_error, use_last_non_null, fork[0]);
-    cudf::detail::join_streams(fork, stream);
-    child_guard.armed = false;
-  }
+  cudf_spark_jni::sync_on_throw(stream, [&] {
+    JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(device.data(), host.data(), bytes, stream));
+    bind_merged_plan_view(plan, reinterpret_cast<uint8_t const*>(device.data()));
+    if (general.empty()) {
+      launch_merged_named(
+        input, merged, plan, max_row_size, depth_error, rows_per_warp_out, stream);
+    } else {
+      auto fork = cudf::detail::fork_streams(stream, 1);
+      // The fork stream is not drained by the enclosing guard, so it needs its own.
+      cudf_spark_jni::sync_on_throw(fork[0], [&] {
+        launch_merged_named(
+          input, merged, plan, max_row_size, depth_error, rows_per_warp_out, stream);
+        kernel_launcher::exec(input, general, depth_error, use_last_non_null, fork[0]);
+        cudf::detail::join_streams(fork, stream);
+      });
+    }
+  });
   return grouped_upload{std::move(host), std::move(device)};
 }
 
@@ -2247,21 +2305,11 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
   std::vector<json_path_processing_data> jobs;
   jobs.reserve(count);
   auto const commands = stage_commands(paths, routes.general, stream);
-  stream_sync_guard upload_guard{stream, commands.device.has_value()};
-  for (std::size_t i = 0; i < count; ++i) {
-    jobs.push_back({commands.paths[i],
-                    offsets,
-                    scan.base_offset,
-                    workspace.pairs.data() + i * rows,
-                    workspace.scratch[i].data(),
-                    workspace.flags.data() + i});
-  }
   // The flag readback orders both kernels and their uploads before any pair access.
   auto const run_pass = [&](path_batch const& pass, grouped_routes const& plan) {
     auto const n = pass.size();
     JNI_CUDA_TRY(cudaMemsetAsync(workspace.flags.data(), 0, n + 1, stream.get()));
     auto* const depth                  = workspace.flags.data() + n;
-    upload_guard.armed                 = true;
     [[maybe_unused]] auto const upload = launch_grouped(input,
                                                         pass,
                                                         plan,
@@ -2271,14 +2319,23 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
                                                         scan.max_row_bytes,
                                                         rows_per_warp_out,
                                                         stream);
-    JNI_CUDA_TRY(cudaMemcpyAsync(
-      workspace.host_flags.data(), workspace.flags.data(), n + 1, cudaMemcpyDefault, stream.get()));
+    JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
+      workspace.host_flags.data(), workspace.flags.data(), n + 1, stream));
     stream.sync();
-    upload_guard.armed = false;
     JNI_EXPECTS(workspace.host_flags[n] == 0,
                 "The processed input has nesting depth exceeds depth limit.");
   };
-  run_pass(paths, routes);
+  cudf_spark_jni::sync_on_throw(stream, [&] {
+    for (std::size_t i = 0; i < count; ++i) {
+      jobs.push_back({commands.paths[i],
+                      offsets,
+                      scan.base_offset,
+                      workspace.pairs.data() + i * rows,
+                      workspace.scratch[i].data(),
+                      workspace.flags.data() + i});
+    }
+    run_pass(paths, routes);
+  });
   if (routes_out != nullptr) { *routes_out = routes.codes; }
   std::vector<std::unique_ptr<cudf::column>> out(count);
   // Materialize only checked pairs; flagged scratch may contain overlapping writes.
@@ -2304,14 +2361,16 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
       masks.push_back(cudf::create_null_mask(rows, cudf::mask_state::UNINITIALIZED, stream, mr));
       host[p] = {workspace.pairs.data() + ids[p] * rows, masks.back().data()};
     }
-    JNI_CUDA_TRY(cudaMemcpyAsync(d.data(), host.data(), bytes, cudaMemcpyDefault, stream.get()));
-    auto const per_path = cuda::ceil_div(rows, output_block_size);
-    auto const tiles    = n * per_path;
-    measure_output<<<std::min<int64_t>(tiles, INT32_MAX), output_block_size, 0, stream.get()>>>(
-      d.data(), tiles, rows, per_path);
-    JNI_CUDA_TRY(cudaGetLastError());
-    JNI_CUDA_TRY(cudaMemcpyAsync(host.data(), d.data(), bytes, cudaMemcpyDefault, stream.get()));
-    stream.sync();
+    cudf_spark_jni::sync_on_throw(stream, [&] {
+      JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(d.data(), host.data(), bytes, stream));
+      auto const per_path = cuda::ceil_div(rows, output_block_size);
+      auto const tiles    = n * per_path;
+      measure_output<<<std::min<int64_t>(tiles, INT32_MAX), output_block_size, 0, stream.get()>>>(
+        d.data(), tiles, rows, per_path);
+      JNI_CUDA_TRY(cudaGetLastError());
+      JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(host.data(), d.data(), bytes, stream));
+      stream.sync();
+    });
 
     auto const limit = static_cast<unsigned long long>(cudf::strings::get_offset64_threshold());
     auto const wide  = [limit](output_segment const& col) { return col.bytes >= limit; };
@@ -2336,39 +2395,44 @@ std::vector<std::unique_ptr<cudf::column>> eval_batch(
     // Zero-byte columns still need offsets, but have no destination buffer for CUB.
     auto const end =
       std::partition(host.begin(), host.begin() + n, [](auto const& c) { return c.bytes; });
-    JNI_CUDA_TRY(cudaMemcpyAsync(d.data(), host.data(), bytes, cudaMemcpyDefault, stream.get()));
-    auto const* cols  = d.data();
-    auto const idx    = cuda::counting_iterator<int64_t>{0};
-    auto const stride = cuda::fast_mod_div<int64_t>{rows};
-    auto const keys   = cuda::transform_iterator(
-      idx, [stride] __device__(int64_t i) -> int64_t { return i / stride; });
-    auto const pairs_it =
-      cuda::transform_iterator(idx, [cols, stride] __device__(int64_t i) -> row_pair const& {
-        return cols[i / stride].pairs[i % stride];
-      });
-    auto const sizes = cuda::transform_iterator(pairs_it, &row_pair::second);
-    // Inclusive prefixes write offsets at row + 1 without a sentinel input per path.
-    auto const store = [cols, stride] __device__(int64_t i, int64_t value) -> void {
-      auto const& col = cols[i / stride];
-      auto const row  = static_cast<cudf::size_type>(i % stride);
-      cudf::detail::output_offsetalator const target{col.offsets, col.offset_type};
-      if (row == 0) { target[0] = 0; }
-      target[row + 1] = value;
-    };
-    auto const stream_prop = cuda::std::execution::prop{cuda::get_stream_t{}, stream};
-    auto const mr_prop     = cuda::std::execution::prop{cuda::mr::get_memory_resource_t{}, temp_mr};
-    auto const env         = cuda::std::execution::env{stream_prop, mr_prop};
-    auto const target      = cuda::tabulate_output_iterator(store);
-    JNI_CUDA_TRY(cub::DeviceScan::InclusiveScanByKey(
-      keys, sizes, target, cuda::std::plus<int64_t>{}, n * rows, cuda::std::equal_to<>{}, env));
-    if (end == host.begin()) { return; }
-    auto const dst = [cols, stride] __device__(int64_t i) -> char* {
-      auto const& col = cols[i / stride];
-      return col.chars + cudf::detail::input_offsetalator{col.offsets, col.offset_type}[i % stride];
-    };
-    auto const src  = cuda::transform_iterator(pairs_it, &row_pair::first);
-    auto const dest = cuda::transform_iterator(idx, dst);
-    JNI_CUDA_TRY(cub::DeviceMemcpy::Batched(src, dest, sizes, (end - host.begin()) * rows, env));
+    cudf_spark_jni::sync_on_throw(stream, [&] {
+      JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(d.data(), host.data(), bytes, stream));
+      auto const* cols  = d.data();
+      auto const idx    = cuda::counting_iterator<int64_t>{0};
+      auto const stride = cuda::fast_mod_div<int64_t>{rows};
+      auto const keys   = cuda::transform_iterator(
+        idx, [stride] __device__(int64_t i) -> int64_t { return i / stride; });
+      auto const pairs_it =
+        cuda::transform_iterator(idx, [cols, stride] __device__(int64_t i) -> row_pair const& {
+          return cols[i / stride].pairs[i % stride];
+        });
+      auto const sizes = cuda::transform_iterator(pairs_it, &row_pair::second);
+      // Inclusive prefixes write offsets at row + 1 without a sentinel input per path.
+      auto const store = [cols, stride] __device__(int64_t i, int64_t value) -> void {
+        auto const& col = cols[i / stride];
+        auto const row  = static_cast<cudf::size_type>(i % stride);
+        cudf::detail::output_offsetalator const target{col.offsets, col.offset_type};
+        if (row == 0) { target[0] = 0; }
+        target[row + 1] = value;
+      };
+      auto const stream_prop = cuda::std::execution::prop{cuda::get_stream_t{}, stream};
+      auto const mr_prop = cuda::std::execution::prop{cuda::mr::get_memory_resource_t{}, temp_mr};
+      auto const env     = cuda::std::execution::env{stream_prop, mr_prop};
+      auto const target  = cuda::tabulate_output_iterator(store);
+      JNI_CUDA_TRY(cub::DeviceScan::InclusiveScanByKey(
+        keys, sizes, target, cuda::std::plus<int64_t>{}, n * rows, cuda::std::equal_to<>{}, env));
+      if (end != host.begin()) {
+        auto const dst = [cols, stride] __device__(int64_t i) -> char* {
+          auto const& col = cols[i / stride];
+          return col.chars +
+                 cudf::detail::input_offsetalator{col.offsets, col.offset_type}[i % stride];
+        };
+        auto const src  = cuda::transform_iterator(pairs_it, &row_pair::first);
+        auto const dest = cuda::transform_iterator(idx, dst);
+        JNI_CUDA_TRY(
+          cub::DeviceMemcpy::Batched(src, dest, sizes, (end - host.begin()) * rows, env));
+      }
+    });
   };
   std::vector<std::size_t> accepted, flagged;
   for (std::size_t i = 0; i < count; ++i) {
@@ -2545,12 +2609,15 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
       offsets, nullptr, rows, memory_budget_bytes, parallel_override, 0, 0, false, d_scan.data());
   }
   JNI_CUDA_TRY(cudaPeekAtLastError());
-  JNI_CUDA_TRY(cudaMemcpyAsync(
-    h_scan.data(), d_scan.data(), sizeof(request_scan), cudaMemcpyDefault, stream.get()));
-  std::vector<std::size_t> order(count);
-  std::iota(order.begin(), order.end(), std::size_t{0});
-  std::sort(order.begin(), order.end(), [&](auto a, auto b) { return paths[a] < paths[b]; });
-  stream.sync();
+  auto const order        = cudf_spark_jni::sync_on_throw(stream, [&] {
+    JNI_CUDA_TRY(
+      cudf_spark_jni::memcpy_async(h_scan.data(), d_scan.data(), sizeof(request_scan), stream));
+    std::vector<std::size_t> order(count);
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    std::sort(order.begin(), order.end(), [&](auto a, auto b) { return paths[a] < paths[b]; });
+    stream.sync();
+    return order;
+  });
   request_scan scan       = h_scan[0];
   auto const scratch_size = scan.max_row_bytes * 10 + scan.selected_chars;
   // A budget charges each path after accepting it, even if a single path exceeds the budget.
@@ -2581,11 +2648,8 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
     scan_exact_admission<<<blocks, k_exact_scan_threads, 0, stream.get()>>>(
       offsets, chars, rows, limit, d_scan.data());
     JNI_CUDA_TRY(cudaPeekAtLastError());
-    JNI_CUDA_TRY(cudaMemcpyAsync(&h_scan[0].min_eligible,
-                                 &d_scan.data()->min_eligible,
-                                 sizeof(scan.min_eligible),
-                                 cudaMemcpyDefault,
-                                 stream.get()));
+    JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
+      &h_scan[0].min_eligible, &d_scan.data()->min_eligible, sizeof(scan.min_eligible), stream));
     stream.sync();
     scan.min_eligible = h_scan[0].min_eligible;
     if (scan_mode != nullptr) { *scan_mode = gjo_scan_mode::exact; }

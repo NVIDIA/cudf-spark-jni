@@ -149,6 +149,9 @@ ConfigureTest(SUBSTRING_INDEX
 ConfigureTest(REVERSE_STRINGS
     reverse_strings.cpp)
 
+ConfigureTest(UUID
+    uuid.cpp)
+
 ConfigureTest(SHUFFLE_SPLIT
     shuffle_split.cu)
     

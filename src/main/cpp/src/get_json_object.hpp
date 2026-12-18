@@ -22,19 +22,50 @@
 #include <cuda/memory_resource>
 #include <cuda/stream>
 
+#include <array>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <tuple>
 #include <vector>
 
 namespace cudf_spark_jni {
 
+// Whether each UTF-16 code unit can continue a Java identifier: the table holds one bit per
+// code unit, seeded at link time with a compile-time default and overwritten by
+// `initialize_identifier_part_table`.
+constexpr unsigned int identifier_part_table_size  = 1U << 16;
+constexpr unsigned int identifier_part_table_bytes = identifier_part_table_size / 8;
+
+// Uploads the JVM-supplied identifier-part table (one byte per UTF-16 code unit: nonzero marks a
+// `Character.isJavaIdentifierPart` match) over the parser's constant-memory bitmap's link-time
+// default, then synchronizes `stream` so a parse on another stream cannot read a partial upload.
+// The JVM calls this once per process. A repeat call issues a fresh upload into the constant
+// memory, so callers must not race it against in-flight parses or concurrent uploads. Callers
+// pass values that stay stable for the process lifetime, mirroring the decimal digit table
+// contract.
+void initialize_identifier_part_table(std::span<int8_t const> values, cuda::stream_ref stream);
+
+// Test-only seeding of the parser's identifier-part bitmap with caller-provided bytes. The
+// default bitmap is seeded at link time (see `identifier_part_bits_device`), so tests use this
+// to overwrite and later restore it. `values` holds one bit per UTF-16 code unit (8192 bytes:
+// code unit >> 3 selects the byte, & 7 the bit).
+void set_identifier_part_bits_for_test(std::span<uint8_t const> values, cuda::stream_ref stream);
+
+// Test-only host copy of the parser's linked-default identifier-part bitmap (8192 bytes, one
+// bit per UTF-16 code unit), so a test that zeroes the bitmap can restore the default. Must be
+// called while the bitmap still holds the default.
+std::array<uint8_t, identifier_part_table_bytes> default_identifier_part_bits();
+
 /// @brief Maximum JSON path depth
 constexpr int MAX_JSON_PATH_DEPTH = 16;
 
 /// @brief JSON path instruction kind
 enum class path_instruction_type : int8_t { WILDCARD, INDEX, NAMED };
+
+// MAX_JSON_PATH_DEPTH and path_instruction_type temporarily mirror <cudf_spark/json_path.hpp>.
+// Deduplicate both when migrating get_json_object to cpp/lib/ (#5702).
 
 /// @brief Named-field selection policy for Spark `json_tuple`
 enum class named_field_match_policy : int32_t { LAST_NON_NULL = 1 };

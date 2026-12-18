@@ -322,7 +322,7 @@ __device__ inline void copy_repaired_utf8(uint8_t const* data, uint32_t size, ch
 
 // `T` defaults to int32 for the top-level callers; nested message offsets are computed in int64
 // (parent row offset + relative field offset) and instantiate the int64 form.
-template <std::integral T = int32_t>
+template <cuda::std::integral T = int32_t>
 __device__ inline bool check_message_bounds(T start,
                                             T end_pos,
                                             cudf::size_type total_size,

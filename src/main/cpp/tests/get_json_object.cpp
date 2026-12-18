@@ -45,6 +45,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <memory>
+#include <span>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -304,6 +305,10 @@ path_spec named_path(std::string name)
 }
 
 path_spec wildcard_path() { return {cudf_spark_jni::path_instruction_type::WILDCARD, "", 0}; }
+path_spec index_path(int index)
+{
+  return {cudf_spark_jni::path_instruction_type::INDEX, "", index};
+}
 
 }  // namespace
 
@@ -352,9 +357,10 @@ TEST_F(GetJsonObjectTest, NonEmptyNulls)
                          R"({"k":"sentinel"})"},
                         {true, true, false, true, true, true, false, false, true});
   ASSERT_EQ(input_col->null_count(), 3);
+  // A null first duplicate fails only that field: the later "set" is Spark's answer.
   auto const first_expected =
-    expected_column({"", "first", "", "", "", "", "", "", "sentinel"},
-                    {false, true, false, true, false, false, false, false, true});
+    expected_column({"", "first", "", "", "set", "", "", "", "sentinel"},
+                    {false, true, false, true, true, false, false, false, true});
   auto const last_expected =
     expected_column({"", "last", "", "", "set", "", "", "", "sentinel"},
                     {false, true, false, true, true, false, false, false, true});
@@ -657,6 +663,122 @@ void expect_budget_routes(int rows,
   }
 }
 
+// Each Spark path-evaluation oracle exercises one case where a failed or empty match must not
+// abort the enclosing scan. Expected values follow Spark's evaluatePath; see the G1 semantics
+// doc for the per-row derivation.
+TEST_F(GetJsonObjectTest, PathEval_IndexPastInnerArrayEndKeepsOtherElements)
+{
+  // $[*][1]: an index past one inner array's end fails only that element, so the enclosing
+  // wildcard loop keeps scanning; a later element still supplies the result.
+  auto const result =
+    run({"[[1],[8,9]]", "[[1],[7,8,9]]", "[[1,2],[8,9]]"}, {wildcard_path(), index_path(1)});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from({"9", "8", "[2,9]"}), *result);
+
+  auto const past_last = run({"[[1],[7,8,9]]"}, {wildcard_path(), index_path(2)});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from({"9"}), *past_last);
+
+  auto const into_object =
+    run({"[[1],[9,{\"a\":7}]]"}, {wildcard_path(), index_path(1), named_path("a")});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from({"7"}), *into_object);
+}
+
+TEST_F(GetJsonObjectTest, PathEval_IndexAndWildcardPastInnerArrayEnd)
+{
+  // $[*][1][*]: the quoted branch after an index. Element [1] has no index 1 and must fail
+  // alone; [[8],[9]] has one and still matches.
+  auto const result = run({"[[1],[[8],[9]]]"}, {wildcard_path(), index_path(1), wildcard_path()});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from({"[9]"}), *result);
+}
+
+TEST_F(GetJsonObjectTest, PathEval_NestedWildcardDoesNotOverNest)
+{
+  // Spark feeds its wildcard counter a per-element boolean, so a nested match contributes
+  // exactly one. Passing the child's raw item count through instead adds an extra array
+  // nesting level to the output.
+  auto const result =
+    run({"[[{\"a\":[1,2]}]]"},
+        {wildcard_path(), wildcard_path(), wildcard_path(), named_path("a"), wildcard_path()});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from({"[[1,2]]"}), *result);
+}
+
+TEST_F(GetJsonObjectTest, PathEval_NullFieldDoesNotAbortWholeRow)
+{
+  // A matched field whose value is null fails only that field. Spark keeps scanning, so a later
+  // element or a later duplicate key can still supply the value.
+  auto const wildcard_parent =
+    run({"[{\"a\":null},{\"a\":1}]"}, {wildcard_path(), named_path("a")});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from({"1"}), *wildcard_parent);
+
+  auto const duplicate_key = run({R"({"a":null,"a":1})"}, {named_path("a")});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from({"1"}), *duplicate_key);
+}
+
+TEST_F(GetJsonObjectTest, PathEval_DuplicateKeyObjectScanContinues)
+{
+  // Jackson does not reject duplicate keys, and Spark re-enters the object loop for every
+  // remaining field until one produces output, so a second field of the same name gets another
+  // chance to satisfy the rest of the path.
+  auto const result = run({R"({"a":{"c":1},"a":{"b":2}})"}, {named_path("a"), named_path("b")});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from({"2"}), *result);
+}
+
+TEST_F(GetJsonObjectTest, PathEval_EmptyArrayMatchDoesNotStopObjectScan)
+{
+  // Spark's object loop keeps scanning until a field yields output, and its array-wildcard
+  // branch reports an empty array as no output. The two styles then differ: the raw-style
+  // branch buffers and discards those bytes, while the quoted-style branch has already
+  // committed them, so a later duplicate key appends after them.
+  auto const plain = run({R"({"a":[],"a":[1]})"}, {named_path("a"), wildcard_path()});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from({"1"}), *plain);
+
+  auto const wildcard_parent =
+    run({"[{\"a\":[],\"a\":[1]}]"}, {wildcard_path(), named_path("a"), wildcard_path()});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from({"[],[1]"}), *wildcard_parent);
+
+  // A double wildcard writes its array tokens straight to the shared generator, so the re-scan
+  // lands the second match beside the first at the root, where an array comma does not apply.
+  // Spark emits Jackson's root value separator there -- a single space, not nothing.
+  auto const double_wildcard =
+    run({R"({"a":[],"a":[[1]]})"}, {named_path("a"), wildcard_path(), wildcard_path()});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from({"[] [1]"}), *double_wildcard);
+
+  // Three root values: the separator keys off the accumulated output length, not a once-only
+  // flag, and the object scan re-enters once per non-producing match.
+  auto const two_empty =
+    run({R"({"a":[],"a":[],"a":[[1]]})"}, {named_path("a"), wildcard_path(), wildcard_path()});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from({"[] [] [1]"}), *two_empty);
+}
+
+// The merged trie route (all-named paths) must agree with the general route on the same
+// duplicate-key shapes: a first structural match that produces nothing, and a first match whose
+// child values miss, must not veto later duplicate keys.
+TEST_F(GetJsonObjectTest, MergedRouteDuplicateKeyScanParity)
+{
+  // The pad keeps the request's average row size high enough to admit the merged route.
+  auto const healthy   = R"({"a":{"v":"V"},"pad":")" + std::string(300, 'p') + "\"}";
+  auto const dup_child = R"({"a":{"c":1},"a":{"b":2}})";
+  auto const dup_null  = R"({"a":null,"a":{"b":2}})";
+  auto pad_to_healthy  = [&](std::string const& row) {
+    return row + std::string(healthy.size() - row.size(), 'p');
+  };
+  multi_paths paths(8, named({"a"}));
+  for (int i = 1; i < 8; i += 3) {
+    paths[i] = named({"a", "b"});
+  }
+  for (int i = 2; i < 8; i += 3) {
+    paths[i] = named({"a", "c"});
+  }
+  auto rows         = same_rows(64, healthy);
+  rows[3]           = pad_to_healthy(dup_child);
+  rows[5]           = pad_to_healthy(dup_null);
+  auto const col    = col_from(rows);
+  auto const input  = cudf::strings_column_view{col};
+  auto const merged = routed(input, paths, std::vector<char>(8, 1));
+  for (std::size_t i = 0; i < paths.size(); ++i) {
+    auto const oracle = cudf_spark_jni::get_json_object(input, paths[i]);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*oracle, *merged[i]);
+  }
+}
 }  // namespace
 
 TEST_F(GetJsonObjectTest, GeneralGroupMoreThan32Paths)
@@ -689,24 +811,25 @@ TEST_F(GetJsonObjectTest, GeneralGroupMoreThan32Paths)
 
 TEST_F(GetJsonObjectTest, MergedRouteValueKindParity)
 {
-  // Spark's unquoted-key parsing turns 1231 into "23".
+  // Spark's Jackson leaves ALLOW_UNQUOTED_FIELD_NAMES off, so the unquoted key 1231 nulls the row.
   auto const row =
     std::string{
       R"({"r":{"sameA":"first","sameA":"later","sameB":"q\"","SameA":"case","\u0065sc":"\uD83D\uDE00",)"
       R"("\uD83D\uDE00":"surrogate","n":null,"n":{"v":"late"},"v":{"b":[1,true,null]},)"
-      R"("z": {"b" : -0,"s":"http:\/\/x",1231:2},"":"","f":0.0003,"zero":-0,"i":-42,"flag":true},"pad":")"} +
+      R"("z": {"b" : -0,"s":"http:\/\/x","1231":2},"":"","f":0.0003,"zero":-0,"i":-42,"flag":true},"pad":")"} +
     std::string(1024, 'p') + "\"}";
   auto const col   = col_from(same_rows(32, row));
   auto const input = cudf::strings_column_view{col};
   using entry      = std::pair<char const*, char const*>;
-  std::array const cases{entry{"z", R"({"b":0,"s":"http://x","23":2})"},
+  std::array const cases{entry{"z", R"({"b":0,"s":"http://x","1231":2})"},
                          entry{"sameA", "first"},
                          entry{"SameA", "case"},
                          entry{"sameB", "q\""},
                          entry{"sameC", nullptr},
                          entry{"esc", "\xF0\x9F\x98\x80"},
                          entry{"\xF0\x9F\x98\x80", "surrogate"},
-                         entry{"n", nullptr},
+                         // A null first duplicate does not veto the later "n" object.
+                         entry{"n", R"({"v":"late"})"},
                          entry{"v", R"({"b":[1,true,null]})"},
                          entry{"", ""},
                          entry{"f", "3.0E-4"},
@@ -737,12 +860,11 @@ TEST_F(GetJsonObjectTest, MergedRouteDepthFloors)
   auto const row =
     R"({"d":{"e":{"f":{"g":{"h":"five"}}}},"s":{"v":"two"},"p":")" + std::string(2048, 'x') + "\"}";
   auto rows = same_rows(32, row);
+  // The null first duplicate fails only that field, so the deep path still reaches "five".
   rows[1].insert(row.find("\"f\""), R"("f":null,)");
   auto const col  = col_from(rows);
   auto const two  = col_from(same_rows(32, "two"));
-  auto valid      = std::vector<bool>(32, true);
-  valid[1]        = false;
-  auto const five = expected_column(same_rows(32, "five"), valid);
+  auto const five = col_from(same_rows(32, "five"));
   for (auto const& [shallow, deep] :
        std::array{std::pair{3, 0}, std::pair{4, 7}, std::pair{1, 8}}) {
     SCOPED_TRACE(shallow);
@@ -787,24 +909,41 @@ TEST_F(GetJsonObjectTest, MergedRouteMixedDepthCapParity)
   }
 }
 
-TEST_F(GetJsonObjectTest, MergedRouteDeadPathDepthErrorDoesNotThrow)
+TEST_F(GetJsonObjectTest, MergedRouteDeadPathDepthErrorParity)
 {
-  // A scalar first match kills all descendants; the live control still throws.
+  // The depth wall is row-fatal on both routes: a killed record must not mute it, or the same
+  // row would throw or not depending on which route the batch took.
   auto const nested   = R"({"v":)" + std::string(65, '[') + '0' + std::string(65, ']') + '}';
   auto const dead_col = col_from(same_rows(32, R"({"a":1,"a":)" + nested + '}'));
   auto const live_col = col_from(same_rows(32, R"({"a":)" + nested + '}'));
+  // The scalar first match exhausts the object scan without a wall, so dead paths stay null.
+  // The flat row is also wall-free, so the sampled probe completes and prices a nonzero
+  // threshold; only rows whose probe clips at the merge-walk depth budget re-price to exact.
+  auto const miss_col =
+    col_from(same_rows(32, R"({"a":1,"pad":")" + std::string(300, 'p') + "\"}"));
   multi_paths paths{named({"a", "v"})};
   for (int i = 1; i < 16; ++i) {
     paths.push_back(named({"a", "missing" + std::to_string(i)}));
   }
   auto const routes = std::vector<char>(16, 1);
-  auto const out = routed(cudf::strings_column_view{dead_col}, paths, routes, gjo_scan_mode::exact);
+  EXPECT_THROW(routed(cudf::strings_column_view{dead_col}, paths, routes, gjo_scan_mode::exact),
+               cudf::logic_error);
+  EXPECT_THROW(routed(cudf::strings_column_view{live_col}, paths, routes, gjo_scan_mode::exact),
+               cudf::logic_error);
+  // The single-path API routes the general engine, proving the same row throws on both routes.
+  EXPECT_THROW(cudf_spark_jni::get_json_object(cudf::strings_column_view{dead_col}, paths.front()),
+               cudf::logic_error);
+  auto const out =
+    routed(cudf::strings_column_view{miss_col}, paths, routes, gjo_scan_mode::sampled);
   auto const nulls = expected_column(same_rows(32, ""), std::vector<bool>(32, false));
   for (auto const& col : out) {
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(nulls, *col);
   }
-  EXPECT_THROW(routed(cudf::strings_column_view{live_col}, paths, routes, gjo_scan_mode::exact),
-               cudf::logic_error);
+  // The general route parses the same wall-free row without tripping the depth wall, so the
+  // same path returns the same nulls on both routes in the no-throw flow.
+  auto const miss_single =
+    cudf_spark_jni::get_json_object(cudf::strings_column_view{miss_col}, paths.front());
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(nulls, *miss_single);
 }
 
 TEST_F(GetJsonObjectTest, LastNonNullWideNamedBatches)
@@ -1950,4 +2089,83 @@ TEST_F(GetJsonObjectTest, MergedRouteCooperativeBucketScanParity)
   // group_base=16 (odd rows) across both a small serial bucket (3) and a wide bucket (40, 3
   // chunks).
   verify_half_warp_bucket_parity();
+}
+
+// With the linked JDK default table, a root `true` continued by an identifier-part BMP code
+// point is a bad record (null), while the same literal followed by a non-part code point parses
+// and the tail is ignored after SUCCESS. U+00AA is inside the default 0x00AA-0x00AA range;
+// U+00A0 (no-break space) sits in the 0x009F..0x00AA gap and is not an identifier part.
+TEST_F(GetJsonObjectTest, RootKeywordContinuationFollowsLinkedIdentifierTable)
+{
+  auto const path = std::vector<instruction>{};
+
+  // U+00AA encoded as UTF-8 (0xC2 0xAA) continues `true`: Jackson keeps reading and rejects.
+  // The hex escapes are split literals so the escape's hex digits cannot absorb the next byte:
+  // "\xc2\xaa" is two valid single-byte escapes, but a split is required before a literal hex
+  // digit 0-9A-Fa-f, which an unterminated escape would otherwise consume.
+  auto const continued =
+    cudf::test::strings_column_wrapper({"true\xc2"
+                                        "\xaa"});
+  auto const continued_result =
+    cudf_spark_jni::get_json_object(cudf::strings_column_view{continued}, path);
+  auto const continued_expected = cudf::test::strings_column_wrapper({"true\xc2"
+                                                                      "\xaa"},
+                                                                     {false});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(continued_expected, *continued_result);
+
+  // U+00A0 encoded as UTF-8 (0xC2 0xA0) cannot continue an identifier: the document parses and
+  // the trailing bytes are ignored.
+  auto const terminated =
+    cudf::test::strings_column_wrapper({"true\xc2"
+                                        "\xa0"});
+  auto const terminated_result =
+    cudf_spark_jni::get_json_object(cudf::strings_column_view{terminated}, path);
+  auto const terminated_expected = cudf::test::strings_column_wrapper({"true"});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(terminated_expected, *terminated_result);
+}
+
+// With a zeroed bitmap no code unit is an identifier part, so the parser's explicit ASCII branch
+// alone decides continuation: a non-ASCII trailing byte is NOT a continuation, the document
+// parses, and the trailing bytes are ignored after SUCCESS; the ASCII continuation "true_" is
+// still rejected by that branch. Documents the mechanism the production path replaces: the
+// JVM-provided table.
+TEST_F(GetJsonObjectTest, RootKeywordAsciiContinuationNeedsNoTable)
+{
+  auto const path = std::vector<instruction>{};
+
+  // Upload an all-zero bitmap for this test only, restoring the linked default on scope exit
+  // so a failure here cannot leave later tests running against zeros.
+  struct ZeroedBitmapGuard {
+    ZeroedBitmapGuard() : default_bits(cudf_spark_jni::default_identifier_part_bits())
+    {
+      cudf_spark_jni::set_identifier_part_bits_for_test(
+        std::span<uint8_t const>(zeroed.data(), zeroed.size()), cudf::get_default_stream());
+    }
+    ~ZeroedBitmapGuard()
+    {
+      cudf_spark_jni::set_identifier_part_bits_for_test(
+        std::span<uint8_t const>(default_bits.data(), default_bits.size()),
+        cudf::get_default_stream());
+    }
+    std::array<uint8_t, cudf_spark_jni::identifier_part_table_bytes> const zeroed{};
+    std::array<uint8_t, cudf_spark_jni::identifier_part_table_bytes> const default_bits;
+  } guard;
+
+  // "_" is handled by the parser's explicit ASCII branch, not the table; with the bitmap
+  // zeroed, "true_" is still rejected, proving the ASCII branch needs no table bytes.
+  auto const ascii_continued = cudf::test::strings_column_wrapper({"true_"});
+  auto const result =
+    cudf_spark_jni::get_json_object(cudf::strings_column_view{ascii_continued}, path);
+  auto const expected = cudf::test::strings_column_wrapper({"true_"}, {false});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *result);
+
+  // U+00AA encoded as UTF-8 (0xC2 0xAA) no longer continues `true` with a zero bitmap: the
+  // document parses as "true" and the trailing bytes are ignored.
+  auto const non_ascii =
+    cudf::test::strings_column_wrapper({"true\xc2"
+                                        "\xaa"});
+  auto const non_ascii_result =
+    cudf_spark_jni::get_json_object(cudf::strings_column_view{non_ascii}, path);
+  auto const non_ascii_expected = cudf::test::strings_column_wrapper({"true"});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(non_ascii_expected, *non_ascii_result);
 }

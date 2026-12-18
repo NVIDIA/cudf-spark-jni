@@ -130,8 +130,11 @@ enum tok_kind : uint8_t {
   TOK_FRACTION,       // a = fixed-width adjacency, b = allow empty, c = max digits (1-9)
   TOK_OFFSET,         // a = X run length (1-3), b = allow optional offset seconds
   TOK_LEGACY_DIGITS,  // a = field, b = obeyCount width (0 means unbounded)
+  TOK_AM_PM,          // case-insensitive AM/PM; resolves a missing hour to 0/12
   TOK_LITERAL,        // a = literal char
-  TOK_TRAIL_EOF,      // pos must equal end
+  // SimpleDateFormat greedily consumes a digit literal immediately after a numeric field.
+  TOK_LEGACY_CONSUMED_DIGIT_LITERAL,
+  TOK_TRAIL_EOF,  // pos must equal end
 };
 
 // `parsed_dt` slot for a digit token to write into.
@@ -159,8 +162,9 @@ struct format_token {
 //   y → year (run length determines digit width, e.g. yyyy = 4)
 //   M → month (uppercase)        m → minute (lowercase, NOT month)
 //   d → day                      H → hour-of-day
-//   s → second
-// A letter run must have length 2 for non-year fields; year is whatever its run length says.
+//   s → second                   a → AM/PM when the hour is missing
+// A numeric letter run must have length 2 for non-year fields; year is whatever its run length
+// says. AM/PM has width one and may appear at most once.
 // Width policy:
 //   - CORRECTED and EXCEPTION use exact width, including packed runs.
 //   - LEGACY mirrors SimpleDateFormat's `obeyCount` rule: a field uses a raw input window of its
@@ -186,7 +190,9 @@ struct format_token {
 // Literal handling:
 //   - A space matches exactly one ' '. Spark rejects 'T' as the separator for a space pattern
 //     under both policies (unlike the format-less cast, which accepts 'T').
-//   - LEGACY: SimpleDateFormat skips [ \t] before every numeric field, including packed fields.
+//   - LEGACY: SimpleDateFormat skips [ \t] before every numeric field, including packed fields,
+//     but not before AM/PM text or a literal. A digit literal right after a numeric field never
+//     matches, because the field consumes it.
 // CORRECTED ends with TOK_TRAIL_EOF. LEGACY has no trailing token: SimpleDateFormat.parse(String)
 // ignores any text after the pattern.
 
@@ -218,6 +224,7 @@ struct compiled_format {
   std::vector<format_token> tokens;
   bool check_conflicts     = false;
   bool has_explicit_offset = false;
+  bool always_fails        = false;
 };
 
 format_token compile_extended_timestamp_token(char letter,
@@ -238,8 +245,12 @@ std::vector<format_token> parse_format_parts(std::string const& fmt,
                                              timestamp_format_parse_options options)
 {
   std::vector<format_token> out;
-  size_t const n       = fmt.size();
-  bool saw_digit_field = false;
+  size_t const n                  = fmt.size();
+  bool saw_datetime_field         = false;
+  bool saw_hour_field             = false;
+  bool saw_am_pm                  = false;
+  bool saw_repeated_numeric_field = false;
+  uint8_t seen_numeric_fields     = 0;
   for (size_t i = 0; i < n;) {
     char const c = fmt[i];
     if (c == '\'') {
@@ -262,6 +273,18 @@ std::vector<format_token> parse_format_parts(std::string const& fmt,
         i = j;
         continue;
       }
+      if (c == 'a') {
+        JNI_EXPECTS(j - i == 1, "AM/PM pattern letter must have length 1", std::invalid_argument);
+        JNI_EXPECTS(!saw_am_pm, "repeated AM/PM field is unsupported", std::invalid_argument);
+        JNI_EXPECTS(!saw_hour_field,
+                    "AM/PM with an explicit hour field is unsupported",
+                    std::invalid_argument);
+        out.push_back({TOK_AM_PM, 0, 0, 0});
+        saw_datetime_field = true;
+        saw_am_pm          = true;
+        i                  = j;
+        continue;
+      }
       // Non-year fields must have a 2-letter run. JDK uses run length 3+ to mean text forms
       // (e.g. MMM = month name) which this kernel does not implement; silently treating them
       // as N-digit fields would mask caller bugs.
@@ -269,10 +292,18 @@ std::vector<format_token> parse_format_parts(std::string const& fmt,
         throw std::invalid_argument(std::string("non-year pattern letter run must be length 2: ") +
                                     c);
       }
-      auto const run = static_cast<uint8_t>(j - i);
-      out.push_back({TOK_DIGITS, letter_to_field(c), run, run});
-      saw_digit_field = true;
-      i               = j;
+      auto const run   = static_cast<uint8_t>(j - i);
+      auto const field = letter_to_field(c);
+      JNI_EXPECTS(field != FLD_HOUR || !saw_am_pm,
+                  "AM/PM with an explicit hour field is unsupported",
+                  std::invalid_argument);
+      auto const field_mask = static_cast<uint8_t>(1 << field);
+      saw_repeated_numeric_field |= (seen_numeric_fields & field_mask) != 0;
+      seen_numeric_fields |= field_mask;
+      out.push_back({TOK_DIGITS, field, run, run});
+      saw_datetime_field = true;
+      saw_hour_field |= field == FLD_HOUR;
+      i = j;
     } else {
       // A space is an ordinary literal (matches one ' '). Reject non-ASCII: it would alias
       // UTF-8 continuation bytes against the input.
@@ -283,7 +314,12 @@ std::vector<format_token> parse_format_parts(std::string const& fmt,
       ++i;
     }
   }
-  if (!saw_digit_field) { throw std::invalid_argument("timestamp format has no datetime fields"); }
+  if (!saw_datetime_field) {
+    throw std::invalid_argument("timestamp format has no datetime fields");
+  }
+  JNI_EXPECTS(!saw_am_pm || !saw_repeated_numeric_field,
+              "AM/PM with repeated numeric fields is unsupported",
+              std::invalid_argument);
   return out;
 }
 
@@ -304,6 +340,7 @@ uint8_t written_fields(format_token part)
     case TOK_STRICT_YEAR: return 1 << FLD_YEAR;
     case TOK_FRACTION: return 1 << FLD_NANOSECOND;
     case TOK_OFFSET: return 1 << FLD_OFFSET;
+    case TOK_AM_PM: return 1 << FLD_HOUR;
     default: return 0;
   }
 }
@@ -345,6 +382,11 @@ compiled_format compile_format(std::string const& fmt,
       ? "fractional seconds, offsets and quoted literals are unsupported in CSV date formats"
       : "fractional seconds, offsets and quoted literals require CORRECTED policy",
     std::invalid_argument);
+  JNI_EXPECTS(
+    dialect != format_dialect::csv_date ||
+      std::none_of(parts.begin(), parts.end(), [](auto part) { return part.kind == TOK_AM_PM; }),
+    "AM/PM is unsupported in CSV date formats",
+    std::invalid_argument);
   bool const legacy = dialect == format_dialect::legacy_expression;
   bool const strict = extended || dialect == format_dialect::corrected_expression ||
                       dialect == format_dialect::csv_date;
@@ -365,6 +407,9 @@ compiled_format compile_format(std::string const& fmt,
       } else if (legacy) {
         part = {TOK_LEGACY_DIGITS, part.a, static_cast<uint8_t>(next_numeric ? part.c : 0), 0};
       }
+    } else if (legacy && part.kind == TOK_LITERAL && part.a >= '0' && part.a <= '9' && i > 0 &&
+               parts[i - 1].kind == TOK_DIGITS) {
+      part.kind = TOK_LEGACY_CONSUMED_DIGIT_LITERAL;
     }
     // The contract applies to all fields, but formats without repetitions need no
     // per-row bookkeeping. Select the walker specialization from these part traits.
@@ -372,6 +417,7 @@ compiled_format compile_format(std::string const& fmt,
     result.check_conflicts |= strict && (seen_fields & fields) != 0;
     seen_fields |= fields;
     result.has_explicit_offset |= part.kind == TOK_OFFSET;
+    result.always_fails |= part.kind == TOK_LEGACY_CONSUMED_DIGIT_LITERAL;
     tokens.push_back(part);
   }
   if (strict) { compile_adjacent_widths(tokens); }
@@ -461,6 +507,17 @@ __device__ bool read_fraction(date_parse::cursor<>& input, format_token token, i
   for (; digits < 9; ++digits) {
     nanosecond *= 10;
   }
+  return true;
+}
+
+__device__ bool read_am_pm(date_parse::cursor<>& input, int& hour)
+{
+  if (input.end - input.pos < 2) { return false; }
+  auto const first  = static_cast<unsigned char>(input.data[input.pos] | 0x20);
+  auto const second = static_cast<unsigned char>(input.data[input.pos + 1] | 0x20);
+  if (second != 'm' || (first != 'a' && first != 'p')) { return false; }
+  hour = first == 'p' ? 12 : 0;
+  input.pos += 2;
   return true;
 }
 
@@ -555,7 +612,13 @@ __device__ bool walk_tokens(unsigned char const* p,
         if (ok) { ok = store_field<CheckConflicts>(d, t.a, v, seen_fields); }
         break;
       }
+      case TOK_AM_PM: {
+        int hour = 0;
+        ok = read_am_pm(input, hour) && store_field<CheckConflicts>(d, FLD_HOUR, hour, seen_fields);
+        break;
+      }
       case TOK_LITERAL: ok = input.consume(t.a) || (t.a == 'T' && input.consume('t')); break;
+      case TOK_LEGACY_CONSUMED_DIGIT_LITERAL: ok = false; break;
       case TOK_TRAIL_EOF: ok = input.eof(); break;
       default: ok = false; break;
     }
@@ -652,6 +715,7 @@ struct parse_with_format_fn {
     return false;
   }
 
+  template <bool ParseConflicts>
   __device__ bool parse(unsigned char const* p,
                         int size,
                         cudf::device_span<format_token const> parse_tokens,
@@ -662,7 +726,7 @@ struct parse_with_format_fn {
     int end = size;
 
     parsed_dt d{};
-    if (!walk_tokens<CheckConflicts>(
+    if (!walk_tokens<ParseConflicts>(
           p, pos, end, parse_tokens.data(), static_cast<int>(parse_tokens.size()), d) ||
         d.year < -999'999'999 || d.year > 999'999'999 || (parse_legacy && d.year < 1) ||
         !date_time_utils::is_valid_month_day(d.year, d.month, d.day) ||
@@ -701,24 +765,28 @@ struct parse_with_format_fn {
     auto const* p = reinterpret_cast<unsigned char const*>(sv.data());
 
     cudf::timestamp_us parsed;
-    if (parse(p, sv.size_bytes(), tokens, legacy, parsed)) {
+    if (parse<CheckConflicts>(p, sv.size_bytes(), tokens, legacy, parsed)) {
       validity[idx] = true;
       output[idx]   = parsed;
       return;
     }
 
     set_invalid(idx);
+    auto const row = static_cast<uint32_t>(idx);
     if (first_error_row != nullptr) {
       cuda::atomic_ref<uint32_t, cuda::thread_scope_device>{*first_error_row}.fetch_min(
-        static_cast<uint32_t>(idx), cuda::memory_order_relaxed);
+        row, cuda::memory_order_relaxed);
     }
     // Rows with multi-byte characters are left to the caller's SimpleDateFormat check. The scan
     // runs last because LEGACY usually rejects a row within a few bytes.
-    if (first_disagreement_row != nullptr &&
-        parse(p, sv.size_bytes(), legacy_tokens, true, parsed) &&
-        !has_utf8_continuation_byte(p, sv.size_bytes())) {
-      cuda::atomic_ref<uint32_t, cuda::thread_scope_device>{*first_disagreement_row}.fetch_min(
-        static_cast<uint32_t>(idx), cuda::memory_order_relaxed);
+    if (first_disagreement_row != nullptr) {
+      auto first_disagreement_row_ref =
+        cuda::atomic_ref<uint32_t, cuda::thread_scope_device>{*first_disagreement_row};
+      if (row < first_disagreement_row_ref.load(cuda::memory_order_relaxed) &&
+          parse<false>(p, sv.size_bytes(), legacy_tokens, true, parsed) &&
+          !has_utf8_continuation_byte(p, sv.size_bytes())) {
+        first_disagreement_row_ref.fetch_min(row, cuda::memory_order_relaxed);
+      }
     }
   }
 };
@@ -790,13 +858,26 @@ std::unique_ptr<cudf::column> parse_timestamp_strings_with_format_impl(
   bool const exception_policy = dialect == format_dialect::exception_expression;
   auto compiled               = compile_format(format, dialect, options);
   auto const num_tokens       = compiled.tokens.size();
+  bool probe_legacy           = exception_policy;
   if (exception_policy) {
-    auto const legacy_tokens = compile_format(format, format_dialect::legacy_expression).tokens;
-    compiled.tokens.insert(compiled.tokens.end(), legacy_tokens.begin(), legacy_tokens.end());
+    auto const legacy_compiled = compile_format(format, format_dialect::legacy_expression);
+    probe_legacy               = !legacy_compiled.always_fails;
+    if (probe_legacy) {
+      compiled.tokens.insert(
+        compiled.tokens.end(), legacy_compiled.tokens.begin(), legacy_compiled.tokens.end());
+    }
   }
   auto const num_rows = input.size();
   if (num_rows == 0) {
     return cudf::make_empty_column(cudf::data_type{cudf::type_to_id<cudf::timestamp_us>()});
+  }
+  // With fail_on_error, the parser still has to find the first non-null row.
+  if (compiled.always_fails && !fail_on_error) {
+    return cudf::make_timestamp_column(cudf::data_type{cudf::type_to_id<cudf::timestamp_us>()},
+                                       num_rows,
+                                       cudf::mask_state::ALL_NULL,
+                                       stream,
+                                       mr);
   }
 
   auto const temp_mr = cudf::get_current_device_resource_ref();
@@ -810,7 +891,7 @@ std::unique_ptr<cudf::column> parse_timestamp_strings_with_format_impl(
               "checked overflow cannot be combined with EXCEPTION policy or fail_on_error",
               std::invalid_argument);
   rmm::device_uvector<uint32_t> error(
-    check_overflow || exception_policy || fail_on_error ? 2 : 0, stream, temp_mr);
+    check_overflow || probe_legacy || fail_on_error ? 2 : 0, stream, temp_mr);
   if (!error.is_empty()) {
     JNI_CUDA_TRY(
       cudaMemsetAsync(error.data(), 0xff, error.size() * sizeof(uint32_t), stream.get()));
@@ -838,7 +919,7 @@ std::unique_ptr<cudf::column> parse_timestamp_strings_with_format_impl(
         cudf::device_span<format_token const>{device_tokens.data() + num_tokens,
                                               device_tokens.size() - num_tokens},
         fail_on_error ? error.data() + 1 : nullptr,
-        exception_policy ? error.data() : nullptr,
+        probe_legacy ? error.data() : nullptr,
         validity.begin(),
         result->mutable_view().begin<cudf::timestamp_us>(),
         check_overflow ? error.data() : nullptr,

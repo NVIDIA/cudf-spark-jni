@@ -4,16 +4,16 @@
 
 ## Architecture Overview
 
-- **Standalone `cpp/lib/` module**: Pure JNI-free C++/CUDA implementations live under `cpp/lib/` (`project(CUDF_SPARK_LIB)`), grouped by domain (`cpp/lib/src/arithmetic/` and `cpp/lib/src/utilities/`) with an explicit `FILE_SET HEADERS` allowlist under `cpp/lib/include/cudf_spark/` and non-installed internal `INTERFACE` targets (`cudf_spark::nvtx`, `cudf_spark::internal_support`).
+- **Standalone `cpp/lib/` module**: Pure JNI-free C++/CUDA implementations live under `cpp/lib/` (`project(CUDF_SPARK_LIB)`), grouped by domain (`cpp/lib/src/arithmetic/`, `cpp/lib/src/conditionals/`, `cpp/lib/src/json/`, and `cpp/lib/src/utilities/`) with an explicit `FILE_SET HEADERS` allowlist under `cpp/lib/include/cudf_spark/` and non-installed internal `INTERFACE` targets (`cudf_spark::nvtx`, `cudf_spark::internal_support`).
   - Standalone C++ builds invoke `cmake -S cpp/lib` directly with zero JDK/JNI, `libcudfjni.a`, or `libarrow.a` dependency.
   - Combined JNI builds (`src/main/cpp`) consume `cpp/lib` via `add_subdirectory`, building static PIC `cudf_spark_lib` and linking `"$<LINK_LIBRARY:WHOLE_ARCHIVE,cudf_spark::cudf_spark_lib>"` into `cudf_spark_jni` (`libcudf.so`) with zero kernel duplication.
 - **Direct native kernel reuse**: No eager multi-pass `libcudf` host wrappers or duplicate kernels are introduced. Callers include `<cudf_spark/...>` headers and invoke the existing single-pass CUDA implementations directly.
 
 ## API Stability (Experimental)
 
-The standalone C++ API surface in this initial slice is **experimental / provisional**:
+The standalone C++ API is **experimental / provisional**.
 
-- Public headers are installed under `<cudf_spark/...>` via an explicit 5-header `FILE_SET HEADERS` allowlist, while existing symbols currently span `cudf_spark_jni::*` and `cudf::jni::*` (`decimal_utils.hpp`) pending follow-up namespace unification ([#5721](https://github.com/NVIDIA/cudf-spark-jni/issues/5721)).
+- Public headers are installed under `<cudf_spark/...>` via an explicit 7-header `FILE_SET HEADERS` allowlist, while existing symbols currently span `cudf_spark_jni::*` and `cudf::jni::*` (`decimal_utils.hpp`) pending follow-up namespace unification ([#5721](https://github.com/NVIDIA/cudf-spark-jni/issues/5721)).
 
 ## Building and Installing Standalone (`cmake -S cpp/lib`)
 
@@ -44,8 +44,8 @@ cmake --install target/native-lib-build
 |---|---|---|
 | `CUDF_SPARK_LIB_BUILD_SHARED` | `AUTO` | Library type for `cudf_spark_lib`: `AUTO` (matches `BUILD_SHARED_LIBS` if set, otherwise matches whether `cudf::cudf` is shared or static), `ON`/`TRUE`/`YES`/`1` (`SHARED`, requires shared `cudf::cudf`), or `OFF`/`FALSE`/`NO`/`0` (`STATIC`). |
 | `CUDF_USE_PER_THREAD_DEFAULT_STREAM` | Inherited from `cudf::cudf` | Per-thread default stream (PTDS) mode (`CUDA_API_PER_THREAD_DEFAULT_STREAM` and `CUDF_USE_PER_THREAD_DEFAULT_STREAM`) is inherited directly from `cudf::cudf`. Explicitly passing a value that disagrees with the installed `cudf::cudf` target fails CMake configuration (pass `-UCUDF_USE_PER_THREAD_DEFAULT_STREAM` to clear any cached value). |
-| `BUILD_TESTS` | `OFF` | Build standalone GoogleTest binaries (`CUDF_SPARK_LIB`, `MULTIPLY`, `EXCEPTION_WITH_ROW_INDEX`, `DEFINITIONS`, `UTILITIES`) and the relocated-install external C++ consumer smoke test (`CUDF_SPARK_LIB_CONSUMER_SMOKE`). |
-| `CUDF_SPARK_LIB_INSTALL` | `ON` (standalone) | Install `cudf_spark_lib`, the 5 `<cudf_spark/...>` headers, and `cudf_spark_lib-config.cmake` (`find_dependency(cudf <X.Y.Z> EXACT CONFIG)`). |
+| `BUILD_TESTS` | `OFF` | Build standalone GoogleTest binaries (`CASE_WHEN`, `CUDF_SPARK_LIB`, `JSON_PATH`, `MULTIPLY`, `EXCEPTION_WITH_ROW_INDEX`, `DEFINITIONS`, `UTILITIES`) and the relocated-install external C++ consumer smoke test (`CUDF_SPARK_LIB_CONSUMER_SMOKE`). |
+| `CUDF_SPARK_LIB_INSTALL` | `ON` (standalone) | Install `cudf_spark_lib`, the 7-header `FILE_SET HEADERS` allowlist under `<cudf_spark/...>`, and `cudf_spark_lib-config.cmake` (`find_dependency(cudf <X.Y.Z> EXACT CONFIG)`). |
 
 ### Known Limitations
 
@@ -80,13 +80,13 @@ cmake --build build -j
 
 ## Exported Headers and Usage Examples
 
-Currently exported validation modules (**Multiply** and **Round**):
-
 | Header | Functions / Types |
 |---|---|
+| `<cudf_spark/case_when.hpp>` | `cudf_spark_jni::select_first_true_index` (first true `CASE WHEN` predicate per row) |
 | `<cudf_spark/multiply.hpp>` | `cudf_spark_jni::multiply` (Column-Column, Column-Scalar, Scalar-Column for `INT8`, `INT16`, `INT32`, `INT64`, `FLOAT32`, `FLOAT64`) |
 | `<cudf_spark/decimal_utils.hpp>` | `cudf::jni::multiply_decimal128` (plus `divide_decimal128`, `integer_divide_decimal128`, `remainder_decimal128`, `add_decimal128`, `sub_decimal128`, `floating_point_to_decimal`) |
 | `<cudf_spark/round_float.hpp>` | `cudf_spark_jni::round` (`HALF_UP` for Spark `round`, `HALF_EVEN` for Spark `bround`, supporting integral, floating-point, and fixed-point columns with optional ANSI overflow checking) |
+| `<cudf_spark/json_path.hpp>` | `cudf_spark_jni::inspect_json_path`, `cudf_spark_jni::parse_json_path` (Spark-compatible `get_json_object` `JSONPath` parser) |
 | `<cudf_spark/exception_with_row_index.hpp>` | `cudf_spark_jni::exception_with_row_index` thrown in ANSI mode with the first offending row index |
 | `<cudf_spark/exception_with_row_index_utilities.hpp>` | `cudf_spark_jni::throw_row_error_if_any` helper for ANSI overflow checks |
 
@@ -162,6 +162,24 @@ auto brounded = cudf_spark_jni::round(
 
 > **Note (Kernel Primitive Scope)**: `cudf_spark_jni::round` is a low-level kernel primitive and does not include every Spark-specific host edge case currently handled in `cudf-spark`'s Scala expression layer (`GpuRoundBase`)—for example, non-ANSI `INT64` `scale = -19` overflow wrapping (`6000000000000000000` rounds to `0` in `libcudf` vs. `-8446744073709551616` in Spark), floating-point `-0.0` normalization and extreme `decimal_places` handling, or Catalyst Decimal output precision/scale adjustments.
 
+### 4. `CASE WHEN`
+
+Pass one `BOOL8` column per branch, in evaluation order. `select_first_true_index`
+throws `cudf::logic_error` if the table has no columns or any column is not `BOOL8`,
+even when there are zero rows.
+
+The result is a non-nullable `INT32` column of zero-based indices suitable for
+`cudf::gather`. Each row selects the first true predicate, skipping nulls. When
+none is true, the index equals the number of predicates; put the `ELSE` value
+(or null) at that position in the values column.
+
+```cpp
+#include <cudf_spark/case_when.hpp>
+
+auto indices = cudf_spark_jni::select_first_true_index(
+  cudf::table_view{{first_predicate, second_predicate}}, stream, mr);
+```
+
 ## Extending to Other Expression Modules
 
 Promoting additional JVM-free kernel families from `src/main/cpp/src/` into `cpp/lib/` requires no duplicate kernels or wrapper APIs:
@@ -173,7 +191,6 @@ Promoting additional JVM-free kernel families from `src/main/cpp/src/` into `cpp
 |---|---|---|
 | `AddSub` / `DivMod` (Decimal128) | `decimal_utils.hpp` | Already compiled in `cudf_spark_lib` (`add_decimal128`, `sub_decimal128`, `divide_decimal128`, `integer_divide_decimal128`, `remainder_decimal128`). |
 | `CastOps` | `cast_string.hpp`, `decimal_utils.hpp` | `string_to_integer`, `string_to_float`, `string_to_decimal`, `float_to_string`, `decimal_to_non_ansi_string`, `parse_strings_to_date`, `floating_point_to_decimal`. |
-| `Conditionals` | `case_when.hpp` | `select_first_true_index` (combined with `cudf::gather` for multi-branch `CASE WHEN`). |
 | `DateFormat` / `DateOps` | `datetime_utils.hpp`, `cast_string.hpp`, `timezones.hpp` | `truncate`, `rebase_gregorian_to_julian`, `rebase_julian_to_gregorian`, `parse_timestamp_strings_with_format`. |
 | `Like` | `like.hpp` | `cudf_spark_jni::like`. |
 | `StringFunctions` | `reverse_strings.hpp`, `substring_index.hpp`, `number_converter.hpp`, `parse_uri.hpp` | `reverse_strings`, `substring_index`, `convert` (`conv`), `parse_uri`. |

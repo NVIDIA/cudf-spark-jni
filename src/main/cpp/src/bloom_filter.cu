@@ -206,7 +206,7 @@ unpack_bloom_filter(cudf::device_span<uint8_t const> bloom_filter, cuda::stream_
   auto const read_size =
     std::min(bloom_filter.size(), static_cast<size_t>(bloom_filter_header_v2_size_bytes));
 
-  // TODO (future): Consider using pinned host memory for cudaMemcpyAsync.
+  // TODO (future): Consider using pinned host memory for the header read.
   // Refer to https://github.com/NVIDIA/cudf-spark-jni/issues/4407.
   JNI_CUDA_TRY(memcpy_async(raw_ints, bloom_filter.data(), read_size, stream));
   stream.sync();
