@@ -152,6 +152,7 @@ public class CastStringsTest {
       } catch (CastException e) {
         assertEquals("asdf", e.getStringWithError());
         assertEquals(0, e.getRowWithError());
+        assertFalse(e.isTimeParserPolicyDisagreement());
       }
     }
   }

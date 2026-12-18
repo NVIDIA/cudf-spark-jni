@@ -368,6 +368,8 @@ struct timestamp_parse_timezone {
 
 /**
  * @brief Overload that leaves invalid rows null unless EXCEPTION reports a disagreement.
+ *
+ * Same as the overload above with `fail_on_error` set to false.
  */
 [[nodiscard]] std::unique_ptr<cudf::column> parse_timestamp_strings_with_format(
   cudf::strings_column_view const& input,

@@ -75,7 +75,7 @@ namespace {
 // so the value keeps only its low 32 bits; a value beyond the long range becomes a double whose
 // intValue() saturates to an invalid field value. Thus `4294969320` reads as 2024, while
 // `9223372036854777832` is rejected. Reads one or more digits before `end`.
-__device__ bool read_legacy_digits(date_parse::cursor<>& input, int end, int& v)
+__device__ bool read_legacy_digits(date_parse::cursor<>& input, int end, int& value)
 {
   constexpr auto max = cuda::std::numeric_limits<int64_t>::max();
   int64_t acc        = 0;
@@ -88,7 +88,7 @@ __device__ bool read_legacy_digits(date_parse::cursor<>& input, int end, int& v)
     ++digits;
     ++input.pos;
   }
-  v = static_cast<int32_t>(static_cast<uint32_t>(acc));
+  value = static_cast<int32_t>(static_cast<uint32_t>(acc));
   return digits > 0;
 }
 
@@ -98,10 +98,10 @@ __device__ bool read_legacy_digits(date_parse::cursor<>& input, int end, int& v)
 // lead byte has no continuation byte; it decodes to U+FFFD on the JVM, which SimpleDateFormat
 // reads as a non-digit with JDK 9+ default locale data, as the device parser does. JDK 8 locale
 // data reads it as NaN (NVIDIA/cudf-spark#16433).
-__device__ bool has_utf8_continuation_byte(unsigned char const* p, int end)
+__device__ bool has_utf8_continuation_byte(unsigned char const* data, int end)
 {
   for (int i = 0; i < end; ++i) {
-    if ((p[i] & 0xC0) == 0x80) { return true; }
+    if ((data[i] & 0xC0) == 0x80) { return true; }
   }
   return false;
 }
@@ -607,9 +607,9 @@ __device__ bool walk_tokens(unsigned char const* p,
         while (input.pos < field_end && (input.peek() == ' ' || input.peek() == '\t')) {
           ++input.pos;
         }
-        int v = 0;
-        ok    = read_legacy_digits(input, field_end, v);
-        if (ok) { ok = store_field<CheckConflicts>(d, t.a, v, seen_fields); }
+        int value = 0;
+        ok        = read_legacy_digits(input, field_end, value);
+        if (ok) { ok = store_field<CheckConflicts>(d, t.a, value, seen_fields); }
         break;
       }
       case TOK_AM_PM: {
@@ -687,6 +687,19 @@ timestamp_device_views make_timestamp_device_views(cudf::strings_column_view con
            timezone.index,
            timezone.offset_seconds,
            has_explicit_offset}};
+}
+
+// Records `row` in `slot` when `predicate` holds, unless an earlier row is already recorded. The
+// relaxed load skips the predicate and the contended update once an earlier row has won;
+// fetch_min still orders concurrent writers.
+template <typename Predicate>
+__device__ void record_first_row(uint32_t* slot, uint32_t row, Predicate predicate)
+{
+  if (slot == nullptr) { return; }
+  cuda::atomic_ref<uint32_t, cuda::thread_scope_device> first_row{*slot};
+  if (row < first_row.load(cuda::memory_order_relaxed) && predicate()) {
+    first_row.fetch_min(row, cuda::memory_order_relaxed);
+  }
 }
 
 template <bool UseRegion, bool CheckConflicts>
@@ -773,21 +786,13 @@ struct parse_with_format_fn {
 
     set_invalid(idx);
     auto const row = static_cast<uint32_t>(idx);
-    if (first_error_row != nullptr) {
-      cuda::atomic_ref<uint32_t, cuda::thread_scope_device>{*first_error_row}.fetch_min(
-        row, cuda::memory_order_relaxed);
-    }
+    record_first_row(first_error_row, row, [] { return true; });
     // Rows with multi-byte characters are left to the caller's SimpleDateFormat check. The scan
     // runs last because LEGACY usually rejects a row within a few bytes.
-    if (first_disagreement_row != nullptr) {
-      auto first_disagreement_row_ref =
-        cuda::atomic_ref<uint32_t, cuda::thread_scope_device>{*first_disagreement_row};
-      if (row < first_disagreement_row_ref.load(cuda::memory_order_relaxed) &&
-          parse<false>(p, sv.size_bytes(), legacy_tokens, true, parsed) &&
-          !has_utf8_continuation_byte(p, sv.size_bytes())) {
-        first_disagreement_row_ref.fetch_min(row, cuda::memory_order_relaxed);
-      }
-    }
+    record_first_row(first_disagreement_row, row, [&] {
+      return parse<false>(p, sv.size_bytes(), legacy_tokens, true, parsed) &&
+             !has_utf8_continuation_byte(p, sv.size_bytes());
+    });
   }
 };
 
@@ -843,12 +848,16 @@ std::unique_ptr<cudf::column> parse_csv_date_strings(cudf::strings_column_view c
 
 namespace {
 
+// How a call reports rows it cannot return. Invalid rows are null except with fail_on_error.
+// check_overflow is the checked CORRECTED entry point: it throws for a valid date outside the
+// timestamp range.
+enum class error_mode { null_row, fail_on_error, check_overflow };
+
 std::unique_ptr<cudf::column> parse_timestamp_strings_with_format_impl(
   cudf::strings_column_view const& input,
   std::string const& format,
   format_dialect dialect,
-  bool check_overflow,
-  bool fail_on_error,
+  error_mode mode,
   timestamp_format_parse_options options,
   timestamp_parse_timezone timezone,
   cuda::stream_ref stream,
@@ -856,6 +865,8 @@ std::unique_ptr<cudf::column> parse_timestamp_strings_with_format_impl(
 {
   bool const legacy           = dialect == format_dialect::legacy_expression;
   bool const exception_policy = dialect == format_dialect::exception_expression;
+  bool const check_overflow   = mode == error_mode::check_overflow;
+  bool const fail_on_error    = mode == error_mode::fail_on_error;
   auto compiled               = compile_format(format, dialect, options);
   auto const num_tokens       = compiled.tokens.size();
   bool probe_legacy           = exception_policy;
@@ -883,15 +894,19 @@ std::unique_ptr<cudf::column> parse_timestamp_strings_with_format_impl(
   auto const temp_mr = cudf::get_current_device_resource_ref();
   auto const views =
     make_timestamp_device_views(input, timezone, compiled.has_explicit_offset, stream, temp_mr);
-  // All-ones means no error. Slot 0 is exclusive between checked overflow, which stores zero,
-  // and EXCEPTION, which records the first parser-policy disagreement row. Slot 1 records the
-  // first invalid row for fail_on_error. Device initialization needs no host source.
-  constexpr auto no_error = cuda::std::numeric_limits<uint32_t>::max();
-  JNI_EXPECTS(!(check_overflow && (exception_policy || fail_on_error)),
-              "checked overflow cannot be combined with EXCEPTION policy or fail_on_error",
+  // All-ones means no error. Checked overflow excludes EXCEPTION, so it shares the disagreement
+  // slot and stores zero there; EXCEPTION records the first parser-policy disagreement row, and
+  // fail_on_error records the first invalid row. Device initialization needs no host source.
+  constexpr auto no_error               = cuda::std::numeric_limits<uint32_t>::max();
+  constexpr std::size_t disagreement    = 0;
+  constexpr std::size_t overflow        = disagreement;
+  constexpr std::size_t first_invalid   = 1;
+  constexpr std::size_t num_error_slots = 2;
+  JNI_EXPECTS(!(check_overflow && exception_policy),
+              "checked overflow cannot be combined with EXCEPTION policy",
               std::invalid_argument);
   rmm::device_uvector<uint32_t> error(
-    check_overflow || probe_legacy || fail_on_error ? 2 : 0, stream, temp_mr);
+    check_overflow || probe_legacy || fail_on_error ? num_error_slots : 0, stream, temp_mr);
   if (!error.is_empty()) {
     JNI_CUDA_TRY(
       cudaMemsetAsync(error.data(), 0xff, error.size() * sizeof(uint32_t), stream.get()));
@@ -918,11 +933,11 @@ std::unique_ptr<cudf::column> parse_timestamp_strings_with_format_impl(
         legacy,
         cudf::device_span<format_token const>{device_tokens.data() + num_tokens,
                                               device_tokens.size() - num_tokens},
-        fail_on_error ? error.data() + 1 : nullptr,
-        probe_legacy ? error.data() : nullptr,
+        fail_on_error ? error.data() + first_invalid : nullptr,
+        probe_legacy ? error.data() + disagreement : nullptr,
         validity.begin(),
         result->mutable_view().begin<cudf::timestamp_us>(),
-        check_overflow ? error.data() : nullptr,
+        check_overflow ? error.data() + overflow : nullptr,
         views.timezone});
   };
   auto dispatch = [&](auto conflicts_tag) {
@@ -943,15 +958,16 @@ std::unique_ptr<cudf::column> parse_timestamp_strings_with_format_impl(
   // Every recorded error marks a non-null input row invalid, so a batch without new nulls needs
   // no readback. Otherwise one copy and one stream synchronization read both slots.
   if (!error.is_empty() && null_count > input.null_count()) {
-    auto const slots = cudf::detail::make_std_vector(error, stream);
+    auto const slots = cudf::detail::make_pinned_vector(error, stream);
     if (check_overflow) {
-      if (slots[0] != no_error) { throw timestamp_parse_overflow{}; }
-    } else if (auto const error_row = std::min(slots[0], slots[1]); error_row != no_error) {
+      if (slots[overflow] != no_error) { throw timestamp_parse_overflow{}; }
+    } else if (auto const error_row = std::min(slots[disagreement], slots[first_invalid]);
+               error_row != no_error) {
       // An unused slot keeps its all-ones value, so the minimum is the first reported row.
       auto const row           = static_cast<cudf::size_type>(error_row);
       auto const bad_value     = cudf::get_element(input.parent(), row, stream, temp_mr);
       auto const& string_error = static_cast<cudf::string_scalar const&>(*bad_value);
-      throw cast_error(row, string_error.to_string(stream), error_row == slots[0]);
+      throw cast_error(row, string_error.to_string(stream), error_row == slots[disagreement]);
     }
   }
   if (null_count) { result->set_null_mask(std::move(*output_bitmask), null_count); }
@@ -979,7 +995,14 @@ std::unique_ptr<cudf::column> parse_timestamp_strings_with_format(
                               : (exception_policy ? format_dialect::exception_expression
                                                   : format_dialect::compatible_expression);
   return parse_timestamp_strings_with_format_impl(
-    input, format, dialect, false, fail_on_error, options, {}, stream, mr);
+    input,
+    format,
+    dialect,
+    fail_on_error ? error_mode::fail_on_error : error_mode::null_row,
+    options,
+    {},
+    stream,
+    mr);
 }
 
 std::unique_ptr<cudf::column> parse_timestamp_strings_with_format(
@@ -1019,8 +1042,7 @@ std::unique_ptr<cudf::column> parse_timestamp_strings_with_format_checked(
   return parse_timestamp_strings_with_format_impl(input,
                                                   format,
                                                   format_dialect::corrected_expression,
-                                                  true,
-                                                  false,
+                                                  error_mode::check_overflow,
                                                   options,
                                                   timezone,
                                                   stream,
