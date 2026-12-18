@@ -14,18 +14,21 @@
  * limitations under the License.
  */
 
-#include "case_when.hpp"
 #include "definitions.hpp"
 
 #include <cudf/column/column_factories.hpp>
-#include <cudf/strings/detail/strings_column_factories.cuh>
 #include <cudf/table/table_device_view.cuh>
 #include <cudf/types.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 
+#include <rmm/exec_policy.hpp>
+
 #include <cuda/memory_resource>
 #include <cuda/stream>
+#include <thrust/iterator/counting_iterator.h>
 #include <thrust/transform.h>
+
+#include <cudf_spark/case_when.hpp>
 
 namespace cudf_spark_jni {
 namespace detail {
@@ -40,7 +43,7 @@ struct select_first_true_fn {
 
   /**
    * The number of bool columns is the size of case when branches.
-   * Note: reuturned index may be out of bound, valid bound is [0, col_num)
+   * Valid branch indices are in [0, col_num).
    * When returning col_num index, it means final result is NULL value or ELSE value.
    *
    * e.g.:
@@ -53,7 +56,7 @@ struct select_first_true_fn {
    *   The number of scalars is 2
    *   Max index is also 1 which means using else value '_'
    */
-  __device__ cudf::size_type operator()(std::size_t row_idx) const
+  __device__ cudf::size_type operator()(cudf::size_type row_idx) const
   {
     auto col_num = d_table.num_columns();
     for (auto col_idx = 0; col_idx < col_num; col_idx++) {
@@ -76,17 +79,19 @@ std::unique_ptr<cudf::column> select_first_true_index(cudf::table_view const& wh
   // checks
   auto const num_columns = when_bool_columns.num_columns();
   JNI_EXPECTS(num_columns > 0, "At least one column must be specified");
+  for (auto const& col : when_bool_columns) {
+    JNI_EXPECTS(col.type().id() == cudf::type_id::BOOL8, "CASE WHEN predicates must be BOOL8");
+  }
   auto const row_count = when_bool_columns.num_rows();
   if (row_count == 0) {  // empty begets empty
     return cudf::make_empty_column(cudf::type_id::INT32);
   }
-  // make output column
+  auto const d_table_ptr = cudf::table_device_view::create(
+    when_bool_columns, stream, cudf::get_current_device_resource_ref());
   auto ret = cudf::make_numeric_column(
     cudf::data_type{cudf::type_id::INT32}, row_count, cudf::mask_state::UNALLOCATED, stream, mr);
 
   // select first true index
-  auto const d_table_ptr = cudf::table_device_view::create(
-    when_bool_columns, stream, cudf::get_current_device_resource_ref());
   thrust::transform(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
                     thrust::make_counting_iterator<cudf::size_type>(0),
                     thrust::make_counting_iterator<cudf::size_type>(row_count),

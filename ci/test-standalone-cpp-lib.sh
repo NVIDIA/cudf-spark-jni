@@ -105,11 +105,21 @@ if [[ ! -f "$CUDF_STATIC_INSTALL/lib64/cmake/cudf/cudf-config.cmake" &&
   rm -rf "$WORK_ROOT/libcudf-build"
 fi
 
+public_headers=(
+  case_when.hpp
+  decimal_utils.hpp
+  exception_with_row_index.hpp
+  exception_with_row_index_utilities.hpp
+  json_path.hpp
+  multiply.hpp
+  round_float.hpp
+)
+
 write_external_consumer() {
   local src_dir=$1
   mkdir -p "$src_dir"
   local hdr_tus=()
-  for hdr in decimal_utils.hpp exception_with_row_index.hpp exception_with_row_index_utilities.hpp json_path.hpp multiply.hpp round_float.hpp; do
+  for hdr in "${public_headers[@]}"; do
     local id="hdr_${hdr//./_}"
     cat > "$src_dir/${id}.cpp" <<EOF
 #include <cudf_spark/${hdr}>
@@ -130,6 +140,7 @@ target_link_libraries(external_gpu_consumer PRIVATE cudf_spark::cudf_spark_lib)
 EOF
 
   cat > "$src_dir/main.cpp" <<'EOF'
+#include <cudf_spark/case_when.hpp>
 #include <cudf_spark/decimal_utils.hpp>
 #include <cudf_spark/exception_with_row_index.hpp>
 #include <cudf_spark/exception_with_row_index_utilities.hpp>
@@ -138,7 +149,9 @@ EOF
 #include <cudf_spark/round_float.hpp>
 
 #include <cudf/column/column_factories.hpp>
+#include <cudf/copying.hpp>
 #include <cudf/fixed_point/fixed_point.hpp>
+#include <cudf/scalar/scalar.hpp>
 #include <cudf/utilities/default_stream.hpp>
 
 #include <cuda_runtime_api.h>
@@ -205,6 +218,15 @@ int main()
   auto dec_tbl = cudf::jni::multiply_decimal128(*empty_dec, *empty_dec, -2, true, stream);
   if (dec_tbl->num_columns() != 2) { return 16; }
 
+  // 3. CASE WHEN: a false predicate selects the one-past-end index.
+  auto predicate = cudf::make_column_from_scalar(cudf::numeric_scalar<bool>{false, true, stream},
+                                                  1, stream);
+  auto indices = cudf_spark_jni::select_first_true_index(
+    cudf::table_view{{predicate->view()}}, stream);
+  if (indices->size() != 1 || indices->type().id() != cudf::type_id::INT32) { return 17; }
+  auto index = cudf::get_element(*indices, 0, stream);
+  if (static_cast<cudf::numeric_scalar<int32_t> const&>(*index).value(stream) != 1) { return 18; }
+
   return 0;
 }
 EOF
@@ -212,7 +234,7 @@ EOF
 
 verify_installed_manifest() {
   local prefix=$1
-  local expected="decimal_utils.hpp exception_with_row_index.hpp exception_with_row_index_utilities.hpp json_path.hpp multiply.hpp round_float.hpp"
+  local expected="${public_headers[*]}"
   local actual
   actual=$(find "$prefix/include/cudf_spark" -maxdepth 1 -mindepth 1 -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')
   if [[ "$actual" != "$expected" ]]; then
