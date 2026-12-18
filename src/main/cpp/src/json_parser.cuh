@@ -873,24 +873,25 @@ class json_parser_impl {
 
   __device__ inline void set_current_error() { current_token = json_token::ERROR; }
 
-  // Rejects trailing content after a root-level scalar, as Jackson does: a root number ends only
-  // at whitespace or end of input, and a root `true`/`false`/`null` only at a byte that cannot
-  // continue a Java identifier.
-  __device__ inline void check_root_scalar_end()
+  // Out-of-line check for trailing content after a root-level scalar, as Jackson does: a root
+  // number ends only at whitespace or end of input, and a root `true`/`false`/`null` only at a
+  // byte that cannot continue a Java identifier. Takes scalars by value so hot parser loops
+  // neither inline the identifier-table lookup nor spill `this` to local memory.
+  static __device__ __noinline__ bool has_invalid_root_scalar_tail(char const* data,
+                                                                   cudf::size_type size,
+                                                                   json_token token)
   {
-    if (eof()) { return; }
-    char const c = chars[curr_pos];
-    if (current_token == json_token::VALUE_NUMBER_INT ||
-        current_token == json_token::VALUE_NUMBER_FLOAT) {
-      if (!is_whitespace(c)) { set_current_error(); }
-    } else if (current_token == json_token::VALUE_TRUE ||
-               current_token == json_token::VALUE_FALSE ||
-               current_token == json_token::VALUE_NULL) {
-      // The whole tail is passed because classifying a non-ASCII character needs its full sequence.
-      if (continues_root_keyword(chars.slice(curr_pos, chars.size() - curr_pos))) {
-        set_current_error();
-      }
+    if (size <= 0) { return false; }
+    char const c = data[0];
+    if (token == json_token::VALUE_NUMBER_INT || token == json_token::VALUE_NUMBER_FLOAT) {
+      return !is_whitespace(c);
     }
+    if (token == json_token::VALUE_TRUE || token == json_token::VALUE_FALSE ||
+        token == json_token::VALUE_NULL) {
+      // The whole tail is passed because classifying a non-ASCII character needs its full sequence.
+      return continues_root_keyword(char_range{data, size});
+    }
+    return false;
   }
 
   __device__ inline void parse_first_token_in_value_and_set_current()
@@ -930,9 +931,6 @@ class json_parser_impl {
         break;
       default: parse_number_and_set_current(); break;
     }
-    // An empty stack means the value just parsed is the whole document; a nested scalar is
-    // already bounded by the ',', '}' or ']' its container requires.
-    if (is_context_stack_empty()) { check_root_scalar_end(); }
   }
 
   template <bool IsValueString>
@@ -940,14 +938,14 @@ class json_parser_impl {
   {
     auto const str_reader = char_range_reader{chars.slice(curr_pos, chars.size() - curr_pos)};
     if constexpr (CoopSkip) {
-      bool escaped = false;
-      auto const [success, matched, end] =
-        try_parse_string(str_reader,
-                         char_range_reader{IsValueString ? char_range::null() : to_match},
-                         &escaped,
-                         coop.lane,
-                         coop.width,
-                         coop.mask);
+      bool escaped                       = false;
+      auto const [success, matched, end] = try_parse_string<!IsValueString>(
+        str_reader,
+        char_range_reader{IsValueString ? char_range::null() : to_match},
+        &escaped,
+        coop.lane,
+        coop.width,
+        coop.mask);
       if (!success) {
         set_current_error();
         return false;
@@ -958,8 +956,8 @@ class json_parser_impl {
       return matched;
     } else {
       auto const [success, matched, end] =
-        IsValueString ? try_parse_string(str_reader)
-                      : try_parse_string(str_reader, char_range_reader{to_match});
+        IsValueString ? try_parse_string<false>(str_reader)
+                      : try_parse_string<true>(str_reader, char_range_reader{to_match});
       if (!success) {
         set_current_error();
         return false;
@@ -1178,10 +1176,12 @@ class json_parser_impl {
   /**
    * From an opening quote, returns success, decoded-name match, and the cursor after close.
    * Controls and raw UTF-8 bytes are accepted; failure returns {false, false, nullptr}.
+   * RequireQuote=true rejects a non-quote opening byte instead of adopting it as the delimiter.
    * Only the merged walk arms collective skip; named lanes share cursor, quote, width, and
    * mask. A negative coop_lane selects serial skip; otherwise it is group-relative.
    * Initialize non-null has_backslash to false; true marks raw backslashes, not byte changes.
    */
+  template <bool RequireQuote = false>
   static __device__ inline cuda::std::tuple<bool, bool, char const*> try_parse_string(
     char_range_reader str,
     char_range_reader to_match = char_range_reader{char_range::null()},
@@ -1191,7 +1191,14 @@ class json_parser_impl {
     unsigned coop_mask         = 0u)
   {
     if (str.is_empty()) { return cuda::std::make_tuple(false, false, nullptr); }
-    char const quote_char   = str.current_char();
+    char const quote_char = str.current_char();
+    if constexpr (RequireQuote) {
+      // Spark leaves ALLOW_UNQUOTED_FIELD_NAMES off, but the string scanner adopts any byte as
+      // the delimiter, so a missing opening quote must be rejected here.
+      if (quote_char != '"' && quote_char != '\'') {
+        return cuda::std::make_tuple(false, false, nullptr);
+      }
+    }
     bool matched_field_name = !to_match.is_null();
 
     str.next();
@@ -1724,15 +1731,7 @@ class json_parser_impl {
     bool& matched_field_name, char_range to_match_field_name = char_range::null())
   {
     current_token_start_pos = curr_pos;
-    // Spark leaves ALLOW_UNQUOTED_FIELD_NAMES off, but the string scanner adopts any byte as
-    // the delimiter, so a missing opening quote must be rejected here.
-    if (eof() || (chars[curr_pos] != '"' && chars[curr_pos] != '\'')) {
-      // The caller returns this out-parameter even on the error path.
-      matched_field_name = false;
-      set_current_error();
-      return;
-    }
-    matched_field_name = parse_string_token<false>(to_match_field_name);
+    matched_field_name      = parse_string_token<false>(to_match_field_name);
   }
 
   // Inspecting callers zero separator; this only sets ':' or ','. Matching is FIELD_NAME-only.
@@ -1751,6 +1750,14 @@ class json_parser_impl {
       if (is_context_stack_empty()) {
         if (current_token == json_token::INIT) {
           parse_first_token_in_value_and_set_current();
+          // An empty stack after parsing means the root value is not a container; a nested scalar
+          // is already bounded by the ',', '}' or ']' its container requires.
+          if (is_context_stack_empty() && !eof() && current_token != json_token::VALUE_STRING &&
+              current_token != json_token::ERROR &&
+              has_invalid_root_scalar_tail(
+                chars.data() + curr_pos, chars.size() - curr_pos, current_token)) {
+            set_current_error();
+          }
         } else {
           // Trailing input after the root value is ignored.
           current_token = json_token::SUCCESS;
