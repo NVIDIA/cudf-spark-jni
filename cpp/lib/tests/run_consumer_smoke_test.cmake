@@ -22,11 +22,12 @@ endif()
 # exported CMake config/targets contain no hardcoded install-staging paths.
 file(RENAME "${_stage_dir}" "${_reloc_dir}")
 
-# Verify the exact 5-header public allowlist and confirm private headers were not installed.
+# Verify the exact 6-header public allowlist and confirm private headers were not installed.
 set(_expected_headers
   decimal_utils.hpp
   exception_with_row_index.hpp
   exception_with_row_index_utilities.hpp
+  json_path.hpp
   multiply.hpp
   round_float.hpp
 )
@@ -52,6 +53,7 @@ file(WRITE "${_src_dir}/main.cpp" [=[
 #include <cudf_spark/decimal_utils.hpp>
 #include <cudf_spark/exception_with_row_index.hpp>
 #include <cudf_spark/exception_with_row_index_utilities.hpp>
+#include <cudf_spark/json_path.hpp>
 #include <cudf_spark/multiply.hpp>
 #include <cudf_spark/round_float.hpp>
 
@@ -60,6 +62,8 @@ file(WRITE "${_src_dir}/main.cpp" [=[
 
 int main()
 {
+  auto const parsed_path = cudf_spark_jni::parse_json_path("$.store.book[0]");
+  if (!parsed_path.has_value() || parsed_path->size() != 3) { return 5; }
   auto empty_dec = cudf::make_empty_column(
     cudf::data_type{cudf::type_id::DECIMAL128, numeric::scale_type{-4}});
   auto rounded =

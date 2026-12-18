@@ -1,6 +1,6 @@
 /*
  * Copyright 2018 Ulf Adams
- * Copyright (c) 2023-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2023-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -25,7 +25,7 @@
 
 namespace cudf_spark_jni::ftos_converter {
 
-namespace {
+namespace detail {
 
 // d2s.c from ryu
 // A floating decimal representing m * 10^e.
@@ -1225,7 +1225,12 @@ __device__ inline int compute_f2s_size_json(float value)
   return f2s_size(v, sign);
 }
 
-}  // namespace
+}  // namespace detail
+
+// Internal ryu machinery lives in `detail`; the using-directive keeps the public wrappers'
+// unqualified calls resolving to it. Outside `ftos_converter` the names still need the
+// `ftos_converter::` prefix, so no symbol leaks into `cudf_spark_jni` itself.
+using namespace detail;
 
 //===== APIs =====
 

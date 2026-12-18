@@ -19,19 +19,20 @@
 #include "definitions.hpp"
 #include "protobuf/protobuf.hpp"
 
-#include <concepts>
+#include <cuda/std/concepts>
+#include <cuda/std/type_traits>
+
 #include <cstddef>
 #include <limits>
 #include <string>
-#include <type_traits>
 
 namespace cudf_spark_jni::protobuf::detail {
 
 // Row-major flat index into a [num_rows x width] array. Takes any integral types and widens to
 // size_t internally so call sites don't need to cast (the multiply happens in size_t).
-JNI_HOST_DEVICE inline size_t flat_index(std::integral auto row,
-                                         std::integral auto width,
-                                         std::integral auto col)
+JNI_HOST_DEVICE inline size_t flat_index(cuda::std::integral auto row,
+                                         cuda::std::integral auto width,
+                                         cuda::std::integral auto col)
 {
   return static_cast<size_t>(row) * static_cast<size_t>(width) + static_cast<size_t>(col);
 }
@@ -274,7 +275,8 @@ struct message_validation_view {
 };
 
 template <typename T>
-concept device_layout_compatible = std::is_trivially_copyable_v<T> && std::is_standard_layout_v<T>;
+concept device_layout_compatible =
+  cuda::std::is_trivially_copyable_v<T> && cuda::std::is_standard_layout_v<T>;
 
 static_assert(device_layout_compatible<protobuf_input_view>);
 static_assert(device_layout_compatible<field_descriptor>);

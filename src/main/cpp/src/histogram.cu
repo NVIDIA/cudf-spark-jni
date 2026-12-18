@@ -39,6 +39,7 @@
 #include <cuda/memory_resource>
 #include <cuda/std/functional>
 #include <cuda/std/limits>
+#include <cuda/std/type_traits>
 #include <cuda/stream>
 #include <thrust/find.h>
 #include <thrust/for_each.h>
@@ -190,7 +191,7 @@ struct percentile_dispatcher {
   template <typename T>
   static constexpr bool is_supported()
   {
-    return std::is_arithmetic_v<T>;
+    return cuda::std::is_arithmetic_v<T>;
   }
 
   // The output here is only intermediate result, consisting of:

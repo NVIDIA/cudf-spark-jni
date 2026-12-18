@@ -4,7 +4,7 @@
 
 ## Architecture Overview
 
-- **Standalone `cpp/lib/` module**: Pure JNI-free C++/CUDA implementations live under `cpp/lib/` (`project(CUDF_SPARK_LIB)`), grouped by domain (`cpp/lib/src/arithmetic/` and `cpp/lib/src/utilities/`) with an explicit `FILE_SET HEADERS` allowlist under `cpp/lib/include/cudf_spark/` and non-installed internal `INTERFACE` targets (`cudf_spark::nvtx`, `cudf_spark::internal_support`).
+- **Standalone `cpp/lib/` module**: Pure JNI-free C++/CUDA implementations live under `cpp/lib/` (`project(CUDF_SPARK_LIB)`), grouped by domain (`cpp/lib/src/arithmetic/`, `cpp/lib/src/json/`, and `cpp/lib/src/utilities/`) with an explicit `FILE_SET HEADERS` allowlist under `cpp/lib/include/cudf_spark/` and non-installed internal `INTERFACE` targets (`cudf_spark::nvtx`, `cudf_spark::internal_support`).
   - Standalone C++ builds invoke `cmake -S cpp/lib` directly with zero JDK/JNI, `libcudfjni.a`, or `libarrow.a` dependency.
   - Combined JNI builds (`src/main/cpp`) consume `cpp/lib` via `add_subdirectory`, building static PIC `cudf_spark_lib` and linking `"$<LINK_LIBRARY:WHOLE_ARCHIVE,cudf_spark::cudf_spark_lib>"` into `cudf_spark_jni` (`libcudf.so`) with zero kernel duplication.
 - **Direct native kernel reuse**: No eager multi-pass `libcudf` host wrappers or duplicate kernels are introduced. Callers include `<cudf_spark/...>` headers and invoke the existing single-pass CUDA implementations directly.
@@ -13,7 +13,7 @@
 
 The standalone C++ API surface in this initial slice is **experimental / provisional**:
 
-- Public headers are installed under `<cudf_spark/...>` via an explicit 5-header `FILE_SET HEADERS` allowlist, while existing symbols currently span `cudf_spark_jni::*` and `cudf::jni::*` (`decimal_utils.hpp`) pending follow-up namespace unification ([#5721](https://github.com/NVIDIA/cudf-spark-jni/issues/5721)).
+- Public headers are installed under `<cudf_spark/...>` via an explicit 6-header `FILE_SET HEADERS` allowlist, while existing symbols currently span `cudf_spark_jni::*` and `cudf::jni::*` (`decimal_utils.hpp`) pending follow-up namespace unification ([#5721](https://github.com/NVIDIA/cudf-spark-jni/issues/5721)).
 
 ## Building and Installing Standalone (`cmake -S cpp/lib`)
 
@@ -44,8 +44,8 @@ cmake --install target/native-lib-build
 |---|---|---|
 | `CUDF_SPARK_LIB_BUILD_SHARED` | `AUTO` | Library type for `cudf_spark_lib`: `AUTO` (matches `BUILD_SHARED_LIBS` if set, otherwise matches whether `cudf::cudf` is shared or static), `ON`/`TRUE`/`YES`/`1` (`SHARED`, requires shared `cudf::cudf`), or `OFF`/`FALSE`/`NO`/`0` (`STATIC`). |
 | `CUDF_USE_PER_THREAD_DEFAULT_STREAM` | Inherited from `cudf::cudf` | Per-thread default stream (PTDS) mode (`CUDA_API_PER_THREAD_DEFAULT_STREAM` and `CUDF_USE_PER_THREAD_DEFAULT_STREAM`) is inherited directly from `cudf::cudf`. Explicitly passing a value that disagrees with the installed `cudf::cudf` target fails CMake configuration (pass `-UCUDF_USE_PER_THREAD_DEFAULT_STREAM` to clear any cached value). |
-| `BUILD_TESTS` | `OFF` | Build standalone GoogleTest binaries (`CUDF_SPARK_LIB`, `MULTIPLY`, `EXCEPTION_WITH_ROW_INDEX`, `DEFINITIONS`, `UTILITIES`) and the relocated-install external C++ consumer smoke test (`CUDF_SPARK_LIB_CONSUMER_SMOKE`). |
-| `CUDF_SPARK_LIB_INSTALL` | `ON` (standalone) | Install `cudf_spark_lib`, the 5 `<cudf_spark/...>` headers, and `cudf_spark_lib-config.cmake` (`find_dependency(cudf <X.Y.Z> EXACT CONFIG)`). |
+| `BUILD_TESTS` | `OFF` | Build standalone GoogleTest binaries (`CUDF_SPARK_LIB`, `JSON_PATH`, `MULTIPLY`, `EXCEPTION_WITH_ROW_INDEX`, `DEFINITIONS`, `UTILITIES`) and the relocated-install external C++ consumer smoke test (`CUDF_SPARK_LIB_CONSUMER_SMOKE`). |
+| `CUDF_SPARK_LIB_INSTALL` | `ON` (standalone) | Install `cudf_spark_lib`, the 6-header `FILE_SET HEADERS` allowlist under `<cudf_spark/...>`, and `cudf_spark_lib-config.cmake` (`find_dependency(cudf <X.Y.Z> EXACT CONFIG)`). |
 
 ### Known Limitations
 
@@ -80,13 +80,14 @@ cmake --build build -j
 
 ## Exported Headers and Usage Examples
 
-Currently exported validation modules (**Multiply** and **Round**):
+Currently exported modules (**Multiply**, **Round**, and **JSONPath**):
 
 | Header | Functions / Types |
 |---|---|
 | `<cudf_spark/multiply.hpp>` | `cudf_spark_jni::multiply` (Column-Column, Column-Scalar, Scalar-Column for `INT8`, `INT16`, `INT32`, `INT64`, `FLOAT32`, `FLOAT64`) |
 | `<cudf_spark/decimal_utils.hpp>` | `cudf::jni::multiply_decimal128` (plus `divide_decimal128`, `integer_divide_decimal128`, `remainder_decimal128`, `add_decimal128`, `sub_decimal128`, `floating_point_to_decimal`) |
 | `<cudf_spark/round_float.hpp>` | `cudf_spark_jni::round` (`HALF_UP` for Spark `round`, `HALF_EVEN` for Spark `bround`, supporting integral, floating-point, and fixed-point columns with optional ANSI overflow checking) |
+| `<cudf_spark/json_path.hpp>` | `cudf_spark_jni::inspect_json_path`, `cudf_spark_jni::parse_json_path` (Spark-compatible `get_json_object` `JSONPath` parser) |
 | `<cudf_spark/exception_with_row_index.hpp>` | `cudf_spark_jni::exception_with_row_index` thrown in ANSI mode with the first offending row index |
 | `<cudf_spark/exception_with_row_index_utilities.hpp>` | `cudf_spark_jni::throw_row_error_if_any` helper for ANSI overflow checks |
 

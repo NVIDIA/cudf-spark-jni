@@ -109,7 +109,7 @@ write_external_consumer() {
   local src_dir=$1
   mkdir -p "$src_dir"
   local hdr_tus=()
-  for hdr in decimal_utils.hpp exception_with_row_index.hpp exception_with_row_index_utilities.hpp multiply.hpp round_float.hpp; do
+  for hdr in decimal_utils.hpp exception_with_row_index.hpp exception_with_row_index_utilities.hpp json_path.hpp multiply.hpp round_float.hpp; do
     local id="hdr_${hdr//./_}"
     cat > "$src_dir/${id}.cpp" <<EOF
 #include <cudf_spark/${hdr}>
@@ -133,6 +133,7 @@ EOF
 #include <cudf_spark/decimal_utils.hpp>
 #include <cudf_spark/exception_with_row_index.hpp>
 #include <cudf_spark/exception_with_row_index_utilities.hpp>
+#include <cudf_spark/json_path.hpp>
 #include <cudf_spark/multiply.hpp>
 #include <cudf_spark/round_float.hpp>
 
@@ -148,6 +149,8 @@ EOF
 
 int main()
 {
+  auto const parsed = cudf_spark_jni::parse_json_path("$.store['book'][0]");
+  if (!parsed.has_value() || parsed->size() != 3) { return 9; }
   auto const stream = cudf::get_default_stream();
 
   // 1. Non-empty GPU multiply + ANSI overflow row-index check (no assert; runs in Release/-DNDEBUG)
@@ -209,7 +212,7 @@ EOF
 
 verify_installed_manifest() {
   local prefix=$1
-  local expected="decimal_utils.hpp exception_with_row_index.hpp exception_with_row_index_utilities.hpp multiply.hpp round_float.hpp"
+  local expected="decimal_utils.hpp exception_with_row_index.hpp exception_with_row_index_utilities.hpp json_path.hpp multiply.hpp round_float.hpp"
   local actual
   actual=$(find "$prefix/include/cudf_spark" -maxdepth 1 -mindepth 1 -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')
   if [[ "$actual" != "$expected" ]]; then

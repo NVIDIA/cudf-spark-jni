@@ -36,6 +36,9 @@ constexpr int MAX_JSON_PATH_DEPTH = 16;
 /// @brief JSON path instruction kind
 enum class path_instruction_type : int8_t { WILDCARD, INDEX, NAMED };
 
+// MAX_JSON_PATH_DEPTH and path_instruction_type temporarily mirror <cudf_spark/json_path.hpp>.
+// Deduplicate both when migrating get_json_object to cpp/lib/ (#5702).
+
 /// @brief Named-field selection policy for Spark `json_tuple`
 enum class named_field_match_policy : int32_t { LAST_NON_NULL = 1 };
 
