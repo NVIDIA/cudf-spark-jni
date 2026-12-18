@@ -66,12 +66,48 @@
 #include <cstring>
 #include <numeric>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
 
 namespace cudf_spark_jni {
+
+void initialize_identifier_part_table(std::span<int8_t const> values, cuda::stream_ref stream)
+{
+  JNI_EXPECTS(values.size() == identifier_part_table_size,
+              "Expected one identifier-part value for each UTF-16 code unit.");
+
+  // Pack one bit per code unit on the host, mirroring the decimal digit table's packing.
+  std::array<uint8_t, identifier_part_table_bytes> packed{};
+  for (unsigned int code_unit = 0; code_unit < identifier_part_table_size; ++code_unit) {
+    if (values[code_unit] != 0) {
+      packed[code_unit >> 3] |= static_cast<uint8_t>(1u << (code_unit & 7));
+    }
+  }
+  JNI_CUDA_TRY(cudaMemcpyToSymbolAsync(
+    identifier_part_bits_device, packed.data(), packed.size(), 0, cudaMemcpyDefault, stream.get()));
+  // Finish the upload before a parse on another stream can use the table.
+  JNI_CUDA_TRY(cudaStreamSynchronize(stream.get()));
+}
+
+std::array<uint8_t, identifier_part_table_bytes> default_identifier_part_bits()
+{
+  std::array<uint8_t, identifier_part_table_bytes> bits{};
+  JNI_CUDA_TRY(cudaMemcpyFromSymbol(
+    bits.data(), identifier_part_bits_device, identifier_part_table_bytes, 0, cudaMemcpyDefault));
+  return bits;
+}
+
+void set_identifier_part_bits_for_test(std::span<uint8_t const> values, cuda::stream_ref stream)
+{
+  JNI_EXPECTS(values.size() == identifier_part_table_bytes,
+              "Expected one byte per eight UTF-16 code units.");
+  JNI_CUDA_TRY(cudaMemcpyToSymbolAsync(
+    identifier_part_bits_device, values.data(), values.size(), 0, cudaMemcpyDefault, stream.get()));
+  JNI_CUDA_TRY(cudaStreamSynchronize(stream.get()));
+}
 
 inline constexpr std::size_t warp_size = 32;
 
@@ -318,6 +354,7 @@ struct context {
  *
  * The extent includes discarded child writes so retry slots cover every touched byte.
  */
+template <bool ValidateRootScalar>
 __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_path(
   json_parser& p,
   cudf::device_span<path_instruction const> path_commands,
@@ -345,6 +382,13 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
 
   p.next_token();
   if (json_token::ERROR == p.get_current_token()) { return parse_failure(json_generator{0}); }
+  if constexpr (ValidateRootScalar) {
+    // Only an empty path (`$`) can emit a root scalar; non-empty paths already return null on any
+    // non-container root without touching `max_path_depth_exceeded`.
+    if (path_is_empty(path_commands.size()) && p.has_invalid_root_scalar_tail()) {
+      return parse_failure(json_generator{0});
+    }
+  }
 
   auto const push_context = [&](evaluation_case_path _case_path,
                                 json_generator _g,
@@ -764,14 +808,14 @@ __launch_bounds__(block_size, min_block_per_sm) JNI_KERNEL
       if (selection.valid && !selection.value.is_null()) {
         json_parser selected_parser{selection.value};
         cuda::std::tie(is_valid, out_size, write_footprint) =
-          evaluate_path(selected_parser,
-                        cudf::device_span<path_instruction const>{},
-                        dst,
-                        max_path_depth_exceeded);
+          evaluate_path<false>(selected_parser,
+                               cudf::device_span<path_instruction const>{},
+                               dst,
+                               max_path_depth_exceeded);
       }
     } else {
       cuda::std::tie(is_valid, out_size, write_footprint) =
-        evaluate_path(p, path.path_commands, dst, max_path_depth_exceeded);
+        evaluate_path<true>(p, path.path_commands, dst, max_path_depth_exceeded);
     }
 
     // The host throws on depth overflow before using any output.

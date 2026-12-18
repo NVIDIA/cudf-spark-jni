@@ -132,6 +132,22 @@ std::vector<jbyte> decimal_digit_values_for_schema(JNIEnv* env,
 
 extern "C" {
 
+JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_JSONUtils_initIdentifierPartTable(
+  JNIEnv* env, jclass, jbyteArray j_identifier_part_values)
+{
+  JNI_NULL_CHECK(env, j_identifier_part_values, "j_identifier_part_values is null", );
+  JNI_TRY
+  {
+    cudf::jni::auto_set_device(env);
+    // One upload of the active JVM's identifier-part table per process, from lazy
+    // initialization by JSONUtils.IdentifierPartTableHolder on the first getJsonObject* call.
+    cudf_spark_jni::initialize_identifier_part_table(
+      cudf::jni::native_jbyteArray(env, j_identifier_part_values).to_vector(),
+      cudf::get_default_stream());
+  }
+  JNI_CATCH(env, );
+}
+
 JNIEXPORT jint JNICALL Java_com_nvidia_spark_rapids_jni_JSONUtils_getMaxJSONPathDepth(JNIEnv* env,
                                                                                       jclass)
 {

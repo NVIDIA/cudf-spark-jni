@@ -21,11 +21,25 @@ import ai.rapids.cudf.*;
 import java.util.List;
 
 public class JSONUtils {
+  // Loads libcudfjni.so for the native getMaxJSONPathDepth call below, which runs during
+  // <clinit> before the lazy holder below ever initializes.
   static {
     NativeDepsLoader.loadNativeDeps();
   }
 
   public static final int MAX_PATH_DEPTH = getMaxJSONPathDepth();
+
+  // One upload of the active JVM's identifier-part table per process, deferred to the first
+  // getJsonObject* call: an eager static-initializer upload would run during executor startup
+  // before Spark selects the GPU (or on CPU-only executors), targeting the wrong CUDA device or
+  // crashing. The holder's class initialization (JLS 12.4.2) runs exactly once, under the JVM's
+  // class-init lock, on the thread already holding a GPU ColumnVector.
+  private static final class IdentifierPartTableHolder {
+    static {
+      initIdentifierPartTable(createIdentifierPartValues());
+    }
+    static void ensureInitialized() {}
+  }
 
   // BigDecimal parses UTF-16 code units using the active JVM's digit table. Unicode versions
   // differ across Java releases, so the native decimal conversion must use this same table.
@@ -37,6 +51,18 @@ public class JSONUtils {
       char character = (char) codeUnit;
       values[codeUnit] = (byte) (Character.isDigit(character)
           ? Character.digit(character, 10) : -1);
+    }
+    return values;
+  }
+
+  // Root-level keywords end at a byte that cannot continue a Java identifier. Unicode versions
+  // differ across Java releases, so the native tokenizer must consult the active JVM's
+  // identifier-part table, built here from `Character.isJavaIdentifierPart` over all UTF-16
+  // code units (1 = identifier part, 0 = not) and uploaded once by the holder above.
+  private static byte[] createIdentifierPartValues() {
+    byte[] values = new byte[Character.MAX_VALUE + 1];
+    for (int codeUnit = Character.MIN_VALUE; codeUnit <= Character.MAX_VALUE; ++codeUnit) {
+      values[codeUnit] = (byte) (Character.isJavaIdentifierPart((char) codeUnit) ? 1 : 0);
     }
     return values;
   }
@@ -91,6 +117,7 @@ public class JSONUtils {
    * @return the result of processing the path
    */
   public static ColumnVector getJsonObject(ColumnVector input, PathInstructionJni[] pathInstructions) {
+    IdentifierPartTableHolder.ensureInitialized();
     assert (input.getType().equals(DType.STRING)) : "Input must be of STRING type";
     int numTotalInstructions = pathInstructions.length;
     byte[] typeNums = new byte[numTotalInstructions];
@@ -103,7 +130,8 @@ public class JSONUtils {
       names[i] = current.name;
       indexes[i] = current.index;
     }
-    return new ColumnVector(getJsonObject(input.getNativeView(), typeNums, names, indexes));
+    return new ColumnVector(
+        getJsonObject(input.getNativeView(), typeNums, names, indexes));
   }
 
   /**
@@ -203,6 +231,7 @@ public class JSONUtils {
       long memoryBudgetBytes,
       int parallelOverride,
       NamedFieldMatchPolicy matchPolicy) {
+    IdentifierPartTableHolder.ensureInitialized();
     assert (input.getType().equals(DType.STRING)) : "Input must be of STRING type";
     int[] pathOffsets = new int[paths.size() + 1];
     int offset = 0;
@@ -423,6 +452,8 @@ public class JSONUtils {
   }
 
   private static native int getMaxJSONPathDepth();
+
+  private static native void initIdentifierPartTable(byte[] identifierPartValues);
 
   private static native long getJsonObject(long input,
                                            byte[] typeNums,

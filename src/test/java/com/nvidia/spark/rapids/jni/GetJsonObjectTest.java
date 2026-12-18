@@ -1046,6 +1046,55 @@ public class GetJsonObjectTest {
   }
 
   /**
+   * A field name must be quote-delimited; accepting any byte would parse documents Spark rejects.
+   */
+  @Test
+  void getJsonObjectTest_FieldNameRequiresQuoteDelimiter() {
+    try (ColumnVector input = ColumnVector.fromStrings("{xax:1}", "{aa:1}", "{ xax :1}");
+         ColumnVector expected = ColumnVector.fromStrings(null, null, null);
+         ColumnVector out = JSONUtils.getJsonObject(input, new JSONUtils.PathInstructionJni[0])) {
+      assertColumnsAreEqual(expected, out);
+    }
+    try (ColumnVector input = ColumnVector.fromStrings("{\"a\":1,xbx:2}");
+         ColumnVector expected = ColumnVector.fromStrings((String) null);
+         ColumnVector out = JSONUtils.getJsonObject(input,
+             new JSONUtils.PathInstructionJni[] { namedPath("b") })) {
+      assertColumnsAreEqual(expected, out);
+    }
+  }
+
+  /**
+   * Jackson rejects a root-level scalar followed by junk, so the row is null.
+   */
+  @Test
+  void getJsonObjectTest_RootScalarWithTrailingJunkIsNull() {
+    try (ColumnVector input = ColumnVector.fromStrings(
+             "truex", "trueX", "123abc", "1e5x", "nullx", "1,2", "falsex", "true_", "true0",
+             "true\u007f");
+         ColumnVector expected = ColumnVector.fromStrings(
+             null, null, null, null, null, null, null, null, null, null);
+         ColumnVector out = JSONUtils.getJsonObject(input, new JSONUtils.PathInstructionJni[0])) {
+      assertColumnsAreEqual(expected, out);
+    }
+  }
+
+  /**
+   * A non-ASCII letter continues a Java identifier, so it keeps a root keyword going and nulls the
+   * row, as an ASCII letter does. Currency symbols count too, which is why the euro sign nulls.
+   */
+  @Test
+  void getJsonObjectTest_RootKeywordNonAsciiContinuationIsNull() {
+    try (ColumnVector input = ColumnVector.fromStrings(
+             "true\u00E9", "true\u03C0", "true\u20AC", "true\u00F1",
+             "false\u00E9", "null\u00E9", "true\u00E9x");
+         ColumnVector expected = ColumnVector.fromStrings(
+             null, null, null, null, null, null, null);
+         ColumnVector out = JSONUtils.getJsonObject(input, new JSONUtils.PathInstructionJni[0])) {
+      assertColumnsAreEqual(expected, out);
+    }
+  }
+
+  /**
    * Test select wildcard from array.
    * E.g.: path: '$.a[*]'
    */
