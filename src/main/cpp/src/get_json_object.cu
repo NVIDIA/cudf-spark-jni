@@ -354,6 +354,7 @@ struct context {
  *
  * The extent includes discarded child writes so retry slots cover every touched byte.
  */
+template <bool ValidateRootScalar>
 __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_path(
   json_parser& p,
   cudf::device_span<path_instruction const> path_commands,
@@ -381,6 +382,13 @@ __device__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type> evaluate_pat
 
   p.next_token();
   if (json_token::ERROR == p.get_current_token()) { return parse_failure(json_generator{0}); }
+  if constexpr (ValidateRootScalar) {
+    // Only an empty path (`$`) can emit a root scalar; non-empty paths already return null on any
+    // non-container root without touching `max_path_depth_exceeded`.
+    if (path_is_empty(path_commands.size()) && p.has_invalid_root_scalar_tail()) {
+      return parse_failure(json_generator{0});
+    }
+  }
 
   auto const push_context = [&](evaluation_case_path _case_path,
                                 json_generator _g,
@@ -800,14 +808,14 @@ __launch_bounds__(block_size, min_block_per_sm) JNI_KERNEL
       if (selection.valid && !selection.value.is_null()) {
         json_parser selected_parser{selection.value};
         cuda::std::tie(is_valid, out_size, write_footprint) =
-          evaluate_path(selected_parser,
-                        cudf::device_span<path_instruction const>{},
-                        dst,
-                        max_path_depth_exceeded);
+          evaluate_path<false>(selected_parser,
+                               cudf::device_span<path_instruction const>{},
+                               dst,
+                               max_path_depth_exceeded);
       }
     } else {
       cuda::std::tie(is_valid, out_size, write_footprint) =
-        evaluate_path(p, path.path_commands, dst, max_path_depth_exceeded);
+        evaluate_path<true>(p, path.path_commands, dst, max_path_depth_exceeded);
     }
 
     // The host throws on depth overflow before using any output.

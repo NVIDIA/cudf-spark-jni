@@ -706,64 +706,14 @@ __device__ __forceinline__ int swar_lowest_flag_offset32(uint32_t flags)
   return (__ffs(flags) - 1) / 8;
 }
 
-/**
- * Token-by-token parser with Spark/Jackson's relaxed strings: single quotes and raw controls are
- * accepted, but whitespace is only space, tab, CR or LF. Scans do not validate UTF-8.
- * Valid strings: "\"" , '\'' , '\"' , "\'" and bare ' or "; ASCII control chars [0, 32) are
- * accepted inside strings. Numbers accept -0 and 1e01, but reject 01, +1, 1., 1e and 1e+.
- * Success covers the first root value; trailing bytes after a root string or container are
- * ignored, while trailing junk after a root scalar errors as Spark/Jackson requires. Malformed
- * input reports ERROR, and nesting overflow also sets max_nesting_depth_exceeded for the
- * caller's error policy.
- * CoopSkip=true supports collective skip; only the identical-state merged walk arms it.
- */
-template <bool CoopSkip = false>
-class json_parser_impl {
- public:
-  __device__ inline explicit json_parser_impl(char_range _chars)
-    : chars(_chars), curr_pos(0), current_token(json_token::INIT), max_depth_exceeded(false)
-  {
-  }
+namespace detail {
 
- private:
-  static __device__ inline bool get_bit_value(int64_t number, int bit_index)
-  {
-    return (number >> bit_index) & 1;
-  }
-
-  static __device__ inline void set_bit_value(int64_t& number, int bit_index, bool value)
-  {
-    int64_t const mask = int64_t{1} << bit_index;
-    number             = value ? (number | mask) : (number & ~mask);
-  }
-
-  __device__ inline bool eof(cudf::size_type pos) const { return pos >= chars.size(); }
-  __device__ inline bool eof() const { return curr_pos >= chars.size(); }
-
- public:
-  static __device__ inline bool is_hex_digit(char c)
-  {
-    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
-  }
-
-  // A null destination counts bytes; a non-null destination copies the literal.
-  static __device__ inline int write_lit(char* destination, char const* text, int len)
-  {
-    if (nullptr != destination) {
-      for (int i = 0; i < len; ++i) {
-        *destination++ = text[i];
-      }
-    }
-    return len;
-  }
-
-  static __device__ inline bool is_digit(char c) { return (c >= '0' && c <= '9'); }
-
-  static __device__ inline bool is_whitespace(char c)
-  {
-    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
-  }
-
+// Out-of-line validator for trailing bytes after a root-level scalar, matching Spark/Jackson:
+// a root number ends only at whitespace or end of input, and a root `true`/`false`/`null` only at
+// a byte that cannot continue a Java identifier. Placed in a non-templated detail struct so
+// compilation emits one copy at the tail of `.text` without displacing hot `json_parser_impl`
+// sub-functions or causing duplicate-definition link errors across translation units.
+struct root_tail {
   // Whether the UTF-16 code unit `cu` continues a Java identifier, i.e. matches
   // `Character.isJavaIdentifierPart(char)`. The table ships a link-time default and is
   // overwritten by `initialize_identifier_part_table` from the active JVM, following the decimal
@@ -812,12 +762,92 @@ class json_parser_impl {
     auto const byte = static_cast<unsigned char>(str[0]);
     if (byte < '0' || byte == ']' || byte == '}') { return false; }
     if (byte < 0x80) {
-      return byte == 0x7F || byte == '_' || is_digit(static_cast<char>(byte)) ||
+      return byte == 0x7F || byte == '_' || (byte >= '0' && byte <= '9') ||
              (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z');
     }
 
     auto const code_point = decode_bmp_code_point(str);
     return code_point >= 0 && is_java_identifier_part(static_cast<unsigned int>(code_point));
+  }
+
+  // Returns true when `data[0..size)` invalidates a just-parsed root scalar `token`. Takes scalars
+  // by value so callers neither inline the identifier-table lookup nor spill parser state.
+  static __device__ __noinline__ bool has_invalid_root_scalar_tail(char const* data,
+                                                                   cudf::size_type size,
+                                                                   json_token token)
+  {
+    if (size <= 0) { return false; }
+    char const c = data[0];
+    if (token == json_token::VALUE_NUMBER_INT || token == json_token::VALUE_NUMBER_FLOAT) {
+      return !(c == ' ' || c == '\t' || c == '\n' || c == '\r');
+    }
+    if (token == json_token::VALUE_TRUE || token == json_token::VALUE_FALSE ||
+        token == json_token::VALUE_NULL) {
+      // The whole tail is passed because classifying a non-ASCII character needs its full sequence.
+      return continues_root_keyword(char_range{data, size});
+    }
+    return false;
+  }
+};
+
+}  // namespace detail
+
+/**
+ * Token-by-token parser with Spark/Jackson's relaxed strings: single quotes and raw controls are
+ * accepted, but whitespace is only space, tab, CR or LF. Scans do not validate UTF-8.
+ * Valid strings: "\"" , '\'' , '\"' , "\'" and bare ' or "; ASCII control chars [0, 32) are
+ * accepted inside strings. Numbers accept -0 and 1e01, but reject 01, +1, 1., 1e and 1e+.
+ * Success covers the first root value; trailing bytes after a root string or container are
+ * ignored, while callers that can emit a root scalar enforce Spark/Jackson's root-scalar tail
+ * rules via `has_invalid_root_scalar_tail()`. Malformed input reports ERROR, and nesting overflow
+ * also sets max_nesting_depth_exceeded for the caller's error policy.
+ * CoopSkip=true supports collective skip; only the identical-state merged walk arms it.
+ */
+template <bool CoopSkip = false>
+class json_parser_impl {
+ public:
+  __device__ inline explicit json_parser_impl(char_range _chars)
+    : chars(_chars), curr_pos(0), current_token(json_token::INIT), max_depth_exceeded(false)
+  {
+  }
+
+ private:
+  static __device__ inline bool get_bit_value(int64_t number, int bit_index)
+  {
+    return (number >> bit_index) & 1;
+  }
+
+  static __device__ inline void set_bit_value(int64_t& number, int bit_index, bool value)
+  {
+    int64_t const mask = int64_t{1} << bit_index;
+    number             = value ? (number | mask) : (number & ~mask);
+  }
+
+  __device__ inline bool eof(cudf::size_type pos) const { return pos >= chars.size(); }
+  __device__ inline bool eof() const { return curr_pos >= chars.size(); }
+
+ public:
+  static __device__ inline bool is_hex_digit(char c)
+  {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
+  }
+
+  // A null destination counts bytes; a non-null destination copies the literal.
+  static __device__ inline int write_lit(char* destination, char const* text, int len)
+  {
+    if (nullptr != destination) {
+      for (int i = 0; i < len; ++i) {
+        *destination++ = text[i];
+      }
+    }
+    return len;
+  }
+
+  static __device__ inline bool is_digit(char c) { return (c >= '0' && c <= '9'); }
+
+  static __device__ inline bool is_whitespace(char c)
+  {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
   }
 
   __device__ inline void skip_whitespaces()
@@ -872,27 +902,6 @@ class json_parser_impl {
   __device__ inline bool is_context_stack_empty() const { return stack_size == 0; }
 
   __device__ inline void set_current_error() { current_token = json_token::ERROR; }
-
-  // Out-of-line check for trailing content after a root-level scalar, as Jackson does: a root
-  // number ends only at whitespace or end of input, and a root `true`/`false`/`null` only at a
-  // byte that cannot continue a Java identifier. Takes scalars by value so hot parser loops
-  // neither inline the identifier-table lookup nor spill `this` to local memory.
-  static __device__ __noinline__ bool has_invalid_root_scalar_tail(char const* data,
-                                                                   cudf::size_type size,
-                                                                   json_token token)
-  {
-    if (size <= 0) { return false; }
-    char const c = data[0];
-    if (token == json_token::VALUE_NUMBER_INT || token == json_token::VALUE_NUMBER_FLOAT) {
-      return !is_whitespace(c);
-    }
-    if (token == json_token::VALUE_TRUE || token == json_token::VALUE_FALSE ||
-        token == json_token::VALUE_NULL) {
-      // The whole tail is passed because classifying a non-ASCII character needs its full sequence.
-      return continues_root_keyword(char_range{data, size});
-    }
-    return false;
-  }
 
   __device__ inline void parse_first_token_in_value_and_set_current()
   {
@@ -1750,14 +1759,6 @@ class json_parser_impl {
       if (is_context_stack_empty()) {
         if (current_token == json_token::INIT) {
           parse_first_token_in_value_and_set_current();
-          // An empty stack after parsing means the root value is not a container; a nested scalar
-          // is already bounded by the ',', '}' or ']' its container requires.
-          if (is_context_stack_empty() && !eof() && current_token != json_token::VALUE_STRING &&
-              current_token != json_token::ERROR &&
-              has_invalid_root_scalar_tail(
-                chars.data() + curr_pos, chars.size() - curr_pos, current_token)) {
-            set_current_error();
-          }
         } else {
           // Trailing input after the root value is ignored.
           current_token = json_token::SUCCESS;
@@ -1847,6 +1848,18 @@ class json_parser_impl {
     } else {
       return next_token_impl();
     }
+  }
+
+  // Returns true when trailing bytes invalidate a just-parsed root scalar. Callers that can emit
+  // a root scalar check this once after the initial `next_token()`, keeping `next_token`,
+  // `parse_next_token_with_matching`, `try_skip_children`, and `copy_current_structure` free of
+  // the cold out-of-line ABI call.
+  __device__ inline bool has_invalid_root_scalar_tail() const
+  {
+    return is_context_stack_empty() && !eof() && current_token != json_token::VALUE_STRING &&
+           current_token != json_token::ERROR &&
+           detail::root_tail::has_invalid_root_scalar_tail(
+             chars.data() + curr_pos, chars.size() - curr_pos, current_token);
   }
 
   // The match result is valid only for FIELD_NAME.
