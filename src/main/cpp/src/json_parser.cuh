@@ -708,6 +708,92 @@ __device__ __forceinline__ int swar_lowest_flag_offset32(uint32_t flags)
 
 namespace detail {
 
+// Out-of-line validator for trailing bytes after a root-level scalar, matching Spark/Jackson:
+// a root number ends only at whitespace or end of input, and a root `true`/`false`/`null` only at
+// a byte that cannot continue a Java identifier. Placed in a non-templated detail struct so
+// compilation emits one copy at the tail of `.text` without displacing hot `json_parser_impl`
+// sub-functions or causing duplicate-definition link errors across translation units.
+struct root_tail {
+  // Whether the UTF-16 code unit `cu` continues a Java identifier, i.e. matches
+  // `Character.isJavaIdentifierPart(char)`. The table ships a link-time default and is
+  // overwritten by `initialize_identifier_part_table` from the active JVM, following the decimal
+  // digit table: Unicode versions differ across Java releases, and the predicate accepts
+  // identifier-ignorable controls that no single Unicode category covers.
+  static __device__ inline bool is_java_identifier_part(unsigned int cu)
+  {
+    if (cu >= identifier_part_table_size) { return false; }
+    return (identifier_part_bits_device[cu >> 3] >> (cu & 7)) & 1;
+  }
+
+  // The code point at `str`, or -1 when it is not a well-formed 2- or 3-byte sequence. A
+  // four-byte lead also reports -1: Jackson judges an astral character by its high surrogate,
+  // which never continues an identifier. Answering only "can this be looked up" is what keeps
+  // this independent of how many replacement characters a malformed run would produce.
+  static __device__ inline int decode_bmp_code_point(char_range const& str)
+  {
+    auto const lead = static_cast<unsigned int>(static_cast<unsigned char>(str[0]));
+    // 0xC0 and 0xC1 can only encode a value that fits in one byte, so the JDK decoder rejects them.
+    if (lead >= 0xC2 && lead <= 0xDF) {
+      if (str.size() < 2) { return -1; }
+      auto const trail_1 = static_cast<unsigned int>(static_cast<unsigned char>(str[1]));
+      if ((trail_1 & 0xC0) != 0x80) { return -1; }
+      return static_cast<int>(((lead & 0x1F) << 6) | (trail_1 & 0x3F));
+    }
+    if (lead >= 0xE0 && lead <= 0xEF) {
+      if (str.size() < 3) { return -1; }
+      auto const trail_1 = static_cast<unsigned int>(static_cast<unsigned char>(str[1]));
+      auto const trail_2 = static_cast<unsigned int>(static_cast<unsigned char>(str[2]));
+      if ((trail_1 & 0xC0) != 0x80 || (trail_2 & 0xC0) != 0x80) { return -1; }
+      // A low trail byte after 0xE0 is overlong and a high one after 0xED is a surrogate.
+      if ((lead == 0xE0 && trail_1 < 0xA0) || (lead == 0xED && trail_1 >= 0xA0)) { return -1; }
+      return static_cast<int>(((lead & 0x0F) << 12) | ((trail_1 & 0x3F) << 6) | (trail_2 & 0x3F));
+    }
+    return -1;
+  }
+
+  // Whether the character at `str` continues a root-level `true`/`false`/`null`; continuing one
+  // makes the document invalid. Jackson consults `Character.isJavaIdentifierPart` only for bytes
+  // at or above '0' other than ']' and '}', so every byte below that ends the keyword however
+  // Java would classify it. Jackson also classifies the single UTF-16 code unit it read, so an
+  // astral character is judged by its high surrogate and a malformed run by U+FFFD, neither of
+  // which is an identifier part.
+  static __device__ inline bool continues_root_keyword(char_range const& str)
+  {
+    auto const byte = static_cast<unsigned char>(str[0]);
+    if (byte < '0' || byte == ']' || byte == '}') { return false; }
+    if (byte < 0x80) {
+      return byte == 0x7F || byte == '_' || (byte >= '0' && byte <= '9') ||
+             (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z');
+    }
+
+    auto const code_point = decode_bmp_code_point(str);
+    return code_point >= 0 && is_java_identifier_part(static_cast<unsigned int>(code_point));
+  }
+
+  // Returns true when `data[0..size)` invalidates a just-parsed root scalar `token`. Takes scalars
+  // by value so callers neither inline the identifier-table lookup nor spill parser state.
+  static __device__ __noinline__ bool has_invalid_root_scalar_tail(char const* data,
+                                                                   cudf::size_type size,
+                                                                   json_token token)
+  {
+    if (size <= 0) { return false; }
+    char const c = data[0];
+    if (token == json_token::VALUE_NUMBER_INT || token == json_token::VALUE_NUMBER_FLOAT) {
+      return !(c == ' ' || c == '\t' || c == '\n' || c == '\r');
+    }
+    if (token == json_token::VALUE_TRUE || token == json_token::VALUE_FALSE ||
+        token == json_token::VALUE_NULL) {
+      // The whole tail is passed because classifying a non-ASCII character needs its full sequence.
+      return continues_root_keyword(char_range{data, size});
+    }
+    return false;
+  }
+};
+
+}  // namespace detail
+
+namespace detail {
+
 // Non-templated class with static members so `CoopSkip` instantiations share one copy, in-class
 // definitions retain implicit inline linkage across TUs (avoiding duplicate-symbol link errors),
 // and `ptxas` places these cold helpers after hot parser/evaluator code instead of shifting hot
@@ -2122,6 +2208,18 @@ class json_parser_impl {
     } else {
       return next_token_impl();
     }
+  }
+
+  // Returns true when trailing bytes invalidate a just-parsed root scalar. Callers that can emit
+  // a root scalar check this once after the initial `next_token()`, keeping `next_token`,
+  // `parse_next_token_with_matching`, `try_skip_children`, and `copy_current_structure` free of
+  // the cold out-of-line ABI call.
+  __device__ inline bool has_invalid_root_scalar_tail() const
+  {
+    return is_context_stack_empty() && !eof() && current_token != json_token::VALUE_STRING &&
+           current_token != json_token::ERROR &&
+           detail::root_tail::has_invalid_root_scalar_tail(
+             chars.data() + curr_pos, chars.size() - curr_pos, current_token);
   }
 
   // The match result is valid only for FIELD_NAME.
