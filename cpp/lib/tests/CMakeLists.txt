@@ -51,6 +51,7 @@ function(ConfigureNativeTest CMAKE_TEST_NAME)
   )
 endfunction()
 
+ConfigureNativeTest(CASE_WHEN PUBLIC_HEADERS_ONLY case_when.cpp)
 ConfigureNativeTest(CUDF_SPARK_LIB PUBLIC_HEADERS_ONLY cudf_spark_lib.cpp)
 ConfigureNativeTest(JSON_PATH PUBLIC_HEADERS_ONLY json_path.cpp)
 ConfigureNativeTest(MULTIPLY PUBLIC_HEADERS_ONLY multiply.cpp)

@@ -362,7 +362,6 @@ add_library(
   # Files starting with lowercase
   src/aggregation64_utils.cu
   src/bloom_filter.cu
-  src/case_when.cu
   src/cast_decimal_to_string.cu
   src/cast_float_to_string.cu
   src/cast_long_to_binary_string.cu
