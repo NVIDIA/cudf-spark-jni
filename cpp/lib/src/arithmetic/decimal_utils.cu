@@ -465,12 +465,15 @@ void check_decimal128_binary_inputs(cudf::column_view const& a,
   check_decimal128_scale(target_scale);
 }
 
-void check_add_sub_scale_diff(int a_scale, int b_scale)
+void check_add_sub_scale_diff(int a_scale, int b_scale, int target_scale)
 {
   int64_t const diff = static_cast<int64_t>(a_scale) - static_cast<int64_t>(b_scale);
   JNI_EXPECTS(diff >= -max_pow_ten_exp && diff <= max_pow_ten_exp,
               "The intermediate scale for calculating the result exceeds 256-bit representation",
               std::invalid_argument);
+  if (target_scale > std::max(a_scale, b_scale)) {
+    check_scale_divisor(std::min(a_scale, b_scale), target_scale);
+  }
 }
 
 inline __device__ int precision10(chunked256 value)
@@ -514,6 +517,14 @@ __device__ chunked256 set_scale_and_round(chunked256 data, int old_scale, int ne
   return data;
 }
 
+// A magnitude of 10^76 still fits in signed 256 bits with room for the other 128-bit
+// operand. Keep equality: cancellation followed by dropping 38 digits can bring it in range.
+__device__ bool exceeds_decimal_76(chunked256 value, int raise)
+{
+  if (value.sign() < 0) { value.negate(); }
+  return pow_ten(max_pow_ten_exp - raise).lt_unsigned(value);
+}
+
 // Functor to add two DECIMAL128 columns with rounding and overflow detection.
 struct dec128_add_sub {
   dec128_add_sub(bool* overflows,
@@ -530,28 +541,38 @@ struct dec128_add_sub {
   {
   }
 
-  __device__ void add(chunked256& a, chunked256& b) const { do_add_sub(a, b, false); }
-
-  __device__ void sub(chunked256& a, chunked256& b) const { do_add_sub(a, b, true); }
-
- private:
-  __device__ void do_add_sub(chunked256& a, chunked256& b, bool sub) const
+ protected:
+  __device__ bool do_add_sub(chunked256& a, chunked256& b, bool sub) const
   {
-    int intermediate_scale = min(a_scale, b_scale);
+    if (sub) { b.negate(); }
+    int const intermediate_scale = min(a_scale, b_scale);
+    int const larger_scale       = max(a_scale, b_scale);
+    if (result_scale - intermediate_scale > max_decimal128_scale) {
+      // The larger-scale term is integral at result_scale and the other is < 0.5 ulp.
+      a = set_scale_and_round(a_scale > b_scale ? a : b, larger_scale, result_scale);
+      return is_greater_than_decimal_38(a);
+    }
+
+    int const diff = larger_scale - intermediate_scale;
+    // Above 10^76 the next multiple is at least 10^39 away. Neither cancellation
+    // by a 128-bit operand nor dropping up to 38 digits can rescue the result.
+    if (diff > max_decimal128_scale && exceeds_decimal_76(a_scale > b_scale ? a : b, diff)) {
+      return true;
+    }
     if (a_scale != intermediate_scale) { a = set_scale_and_round(a, a_scale, intermediate_scale); }
     if (b_scale != intermediate_scale) { b = set_scale_and_round(b, b_scale, intermediate_scale); }
-    if (sub) {
-      // Get 2's complement
-      b.negate();
-    }
     a.add(b);
 
+    if (result_scale < intermediate_scale &&
+        exceeds_decimal_76(a, intermediate_scale - result_scale)) {
+      return true;
+    }
     if (result_scale != intermediate_scale) {
       a = set_scale_and_round(a, intermediate_scale, result_scale);
     }
+    return is_greater_than_decimal_38(a);
   }
 
- protected:
   // output column for overflow detected
   bool* const overflows;
 
@@ -579,11 +600,8 @@ struct dec128_add : public dec128_add_sub {
     chunked256 a(a_data[i]);
     chunked256 b(b_data[i]);
 
-    chunked256& sum = a;
-    add(a, b);
-
-    overflows[i]   = is_greater_than_decimal_38(sum);
-    result_data[i] = sum.as_128_bits();
+    overflows[i]   = do_add_sub(a, b, false);
+    result_data[i] = a.as_128_bits();
   }
 };
 
@@ -602,11 +620,8 @@ struct dec128_sub : public dec128_add_sub {
     chunked256 a(a_data[i]);
     chunked256 b(b_data[i]);
 
-    chunked256& res = a;
-    sub(a, b);
-
-    overflows[i]   = is_greater_than_decimal_38(res);
-    result_data[i] = res.as_128_bits();
+    overflows[i]   = do_add_sub(a, b, true);
+    result_data[i] = a.as_128_bits();
   }
 };
 
@@ -1087,9 +1102,8 @@ std::unique_ptr<cudf::table> add_decimal128(cudf::column_view const& a,
 {
   JNI_EXPECTS(a.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
   JNI_EXPECTS(b.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
-  check_add_sub_scale_diff(a.type().scale(), b.type().scale());
+  check_add_sub_scale_diff(a.type().scale(), b.type().scale(), target_scale);
   check_decimal128_binary_inputs(a, b, target_scale);
-  check_scale_divisor(std::min(a.type().scale(), b.type().scale()), target_scale);
   auto const num_rows = a.size();
   auto [result_null_mask, result_null_count] =
     cudf::bitmask_and(cudf::table_view{{a, b}}, stream, mr);
@@ -1126,9 +1140,8 @@ std::unique_ptr<cudf::table> sub_decimal128(cudf::column_view const& a,
 {
   JNI_EXPECTS(a.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
   JNI_EXPECTS(b.type().id() == cudf::type_id::DECIMAL128, "not a DECIMAL128 column");
-  check_add_sub_scale_diff(a.type().scale(), b.type().scale());
+  check_add_sub_scale_diff(a.type().scale(), b.type().scale(), target_scale);
   check_decimal128_binary_inputs(a, b, target_scale);
-  check_scale_divisor(std::min(a.type().scale(), b.type().scale()), target_scale);
   auto const num_rows = a.size();
   auto [result_null_mask, result_null_count] =
     cudf::bitmask_and(cudf::table_view{{a, b}}, stream, mr);

@@ -39,7 +39,8 @@ namespace cudf::jni {
  *   divisor): `product_scale - (a_scale + b_scale) <= 38` for multiply,
  *   `quotient_scale - (a_scale - b_scale) <= 38` for divide / integer_divide,
  *   `remainder_scale - b_scale <= 38` and `max(b_scale, remainder_scale) - a_scale <= 38` for
- *   remainder, and `target_scale - min(a_scale, b_scale) <= 38` for add / sub.
+ *   remainder, and `target_scale - min(a_scale, b_scale) <= 38` for add / sub unless
+ *   `target_scale <= max(a_scale, b_scale)` (no rounding divisor needed for larger gaps).
  */
 std::unique_ptr<cudf::table> multiply_decimal128(
   cudf::column_view const& a,
