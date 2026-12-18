@@ -690,14 +690,15 @@ timestamp_device_views make_timestamp_device_views(cudf::strings_column_view con
 }
 
 // Records `row` in `slot` when `predicate` holds, unless an earlier row is already recorded. The
-// relaxed load skips the predicate and the contended update once an earlier row has won;
-// fetch_min still orders concurrent writers.
+// relaxed load skips the contended update once an earlier row has won; fetch_min still orders
+// concurrent writers. The predicate runs first: most rows that reach the LEGACY probe fail it,
+// and reading the slot before the probe would delay each of them.
 template <typename Predicate>
 __device__ void record_first_row(uint32_t* slot, uint32_t row, Predicate predicate)
 {
-  if (slot == nullptr) { return; }
+  if (slot == nullptr || !predicate()) { return; }
   cuda::atomic_ref<uint32_t, cuda::thread_scope_device> first_row{*slot};
-  if (row < first_row.load(cuda::memory_order_relaxed) && predicate()) {
+  if (row < first_row.load(cuda::memory_order_relaxed)) {
     first_row.fetch_min(row, cuda::memory_order_relaxed);
   }
 }
