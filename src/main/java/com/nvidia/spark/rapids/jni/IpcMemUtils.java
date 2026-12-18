@@ -293,9 +293,12 @@ public final class IpcMemUtils {
   /**
    * {@code cudaPointerGetAttributes(ptr)} as {@code {rc, type, device}}. {@code rc} is the
    * {@code cudaError_t} (0 is success), {@code type} the {@code cudaMemoryType} (0 unregistered,
-   * 1 host, 2 device, 3 managed) and {@code device} the device CUDA reports, -1 for unregistered
-   * memory. A failed lookup is returned in {@code rc}, not thrown, with {@code type} 0 and
-   * {@code device} -2.
+   * 1 host, 2 device, 3 managed) and {@code device} the device CUDA reports. CUDA does not define
+   * {@code device} for unregistered memory: it reports -1 ({@code cudaCpuDeviceId}) where pageable
+   * memory access is supported (HMM or ATS) and -2 ({@code cudaInvalidDeviceId}) where it is not.
+   * A failed lookup is returned in {@code rc}, not thrown, with {@code type} 0 and {@code device}
+   * -2. Because a successful lookup can also return {@code device} -2, check {@code rc} to detect
+   * failure.
    */
   public static native long[] pointerAttributes(long ptr);
 }
