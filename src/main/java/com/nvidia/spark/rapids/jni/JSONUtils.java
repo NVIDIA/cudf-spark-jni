@@ -111,6 +111,41 @@ public class JSONUtils {
   }
 
   /**
+   * Extract a Spark JSONPath, optionally allowing '?' in quoted names (SPARK-46761).
+   * Malformed paths produce nulls. The caller owns the returned column.
+   * @throws CudfException if the path exceeds MAX_PATH_DEPTH
+   */
+  public static ColumnVector getJsonObject(ColumnView input, String path,
+      boolean allowQuotedQuestionMark) {
+    IdentifierPartTableHolder.ensureInitialized();
+    assert input.getType().equals(DType.STRING) : "Input must be of STRING type";
+    return new ColumnVector(getJsonObjectRaw(input.getNativeView(), path, allowQuotedQuestionMark));
+  }
+
+  /**
+   * Extract a nonempty array of Spark JSONPaths in order, with the same syntax and depth
+   * limit as the single-path overload. A positive memoryBudgetBytes limits temporary memory
+   * unless a positive parallelOverride sets the batch size. The caller owns the returned table.
+   * @throws CudfException if any path exceeds MAX_PATH_DEPTH
+   */
+  public static Table getJsonObjectMultiplePaths(ColumnView input, String[] paths,
+      long memoryBudgetBytes, int parallelOverride, boolean allowQuotedQuestionMark) {
+    if (paths.length == 0) {
+      throw new IllegalArgumentException("Expected at least one JSON path");
+    }
+    IdentifierPartTableHolder.ensureInitialized();
+    assert input.getType().equals(DType.STRING) : "Input must be of STRING type";
+    return new Table(getJsonObjectRawPaths(input.getNativeView(), paths,
+        memoryBudgetBytes, parallelOverride, allowQuotedQuestionMark));
+  }
+
+  private static native long getJsonObjectRaw(long input, String path,
+      boolean allowQuotedQuestionMark);
+
+  private static native long[] getJsonObjectRawPaths(long input, String[] paths,
+      long memoryBudgetBytes, int parallelOverride, boolean allowQuotedQuestionMark);
+
+  /**
    * Extract a JSON path from a JSON column. The path is processed in a Spark compatible way.
    * @param input the string column containing JSON
    * @param pathInstructions the instructions for the path processing
