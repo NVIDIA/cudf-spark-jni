@@ -22,12 +22,13 @@ endif()
 # exported CMake config/targets contain no hardcoded install-staging paths.
 file(RENAME "${_stage_dir}" "${_reloc_dir}")
 
-# Verify the exact 7-header public allowlist and confirm private headers were not installed.
+# Verify the exact 8-header public allowlist and confirm private headers were not installed.
 set(_expected_headers
   case_when.hpp
   decimal_utils.hpp
   exception_with_row_index.hpp
   exception_with_row_index_utilities.hpp
+  get_json_object.hpp
   json_path.hpp
   multiply.hpp
   round_float.hpp
@@ -55,6 +56,7 @@ file(WRITE "${_src_dir}/main.cpp" [=[
 #include <cudf_spark/decimal_utils.hpp>
 #include <cudf_spark/exception_with_row_index.hpp>
 #include <cudf_spark/exception_with_row_index_utilities.hpp>
+#include <cudf_spark/get_json_object.hpp>
 #include <cudf_spark/json_path.hpp>
 #include <cudf_spark/multiply.hpp>
 #include <cudf_spark/round_float.hpp>
@@ -64,6 +66,9 @@ file(WRITE "${_src_dir}/main.cpp" [=[
 
 int main()
 {
+  auto empty_json = cudf::make_empty_column(cudf::type_id::STRING);
+  auto json = cudf_spark_jni::get_json_object(cudf::strings_column_view{*empty_json}, "$");
+  if (json->size() != 0 || json->type().id() != cudf::type_id::STRING) { return 7; }
   auto const parsed_path = cudf_spark_jni::parse_json_path("$.store.book[0]");
   if (!parsed_path.has_value() || parsed_path->size() != 3) { return 5; }
   auto empty_dec = cudf::make_empty_column(

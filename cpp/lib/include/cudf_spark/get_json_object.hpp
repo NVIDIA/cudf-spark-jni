@@ -16,17 +16,22 @@
 
 #pragma once
 
+#include <cudf/column/column.hpp>
 #include <cudf/strings/strings_column_view.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 
 #include <cuda/memory_resource>
 #include <cuda/stream>
 
+#include <cudf_spark/json_path.hpp>
+
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
@@ -57,15 +62,6 @@ void set_identifier_part_bits_for_test(std::span<uint8_t const> values, cuda::st
 // bit per UTF-16 code unit), so a test that zeroes the bitmap can restore the default. Must be
 // called while the bitmap still holds the default.
 std::array<uint8_t, identifier_part_table_bytes> default_identifier_part_bits();
-
-/// @brief Maximum JSON path depth
-constexpr int MAX_JSON_PATH_DEPTH = 16;
-
-/// @brief JSON path instruction kind
-enum class path_instruction_type : int8_t { WILDCARD, INDEX, NAMED };
-
-// MAX_JSON_PATH_DEPTH and path_instruction_type temporarily mirror <cudf_spark/json_path.hpp>.
-// Deduplicate both when migrating get_json_object to cpp/lib/ (#5702).
 
 /// @brief Named-field selection policy for Spark `json_tuple`
 enum class named_field_match_policy : int32_t { LAST_NON_NULL = 1 };
@@ -130,5 +126,24 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object_multiple_paths(
   named_field_match_policy match_policy,
   cuda::stream_ref stream          = cudf::get_default_stream(),
   cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
+
+/// See parse_json_path.
+std::unique_ptr<cudf::column> get_json_object(
+  cudf::strings_column_view const& input,
+  std::string_view json_path,
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref(),
+  bool allow_quoted_question_mark  = true);
+
+std::vector<std::unique_ptr<cudf::column>> get_json_object_multiple_paths(
+  cudf::strings_column_view const& input,
+  std::span<std::string_view const> json_paths,
+  int64_t memory_budget_bytes      = -1,
+  int32_t parallel_override        = -1,
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref(),
+  bool allow_quoted_question_mark  = true,
+  // LAST_NON_NULL requires top-level fields.
+  std::optional<named_field_match_policy> match_policy = std::nullopt);
 
 }  // namespace cudf_spark_jni

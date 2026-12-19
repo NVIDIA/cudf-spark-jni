@@ -16,12 +16,12 @@
 
 #pragma once
 
-#include "get_json_object.hpp"
-
 #include <cudf/strings/strings_column_view.hpp>
 
 #include <cuda/memory_resource>
 #include <cuda/stream>
+
+#include <cudf_spark/get_json_object.hpp>
 
 #include <cstdint>
 #include <memory>

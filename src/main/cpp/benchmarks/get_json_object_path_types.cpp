@@ -25,7 +25,7 @@
 #include <cudf/utilities/default_stream.hpp>
 #include <cudf/utilities/error.hpp>
 
-#include <get_json_object.hpp>
+#include <cudf_spark/get_json_object.hpp>
 #include <nvbench/nvbench.cuh>
 
 #include <algorithm>

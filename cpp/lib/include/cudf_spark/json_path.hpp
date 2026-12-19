@@ -15,9 +15,6 @@
 
 namespace cudf_spark_jni {
 
-// MAX_JSON_PATH_DEPTH and path_instruction_type also exist in src/main/cpp/src/get_json_object.hpp.
-// Deduplicate these temporary mirrors when migrating get_json_object to cpp/lib/ (#5702).
-
 /// @brief Maximum supported Spark JSON path depth on GPU
 inline constexpr int MAX_JSON_PATH_DEPTH = 16;
 
