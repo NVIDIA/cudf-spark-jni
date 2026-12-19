@@ -22,10 +22,11 @@ endif()
 # exported CMake config/targets contain no hardcoded install-staging paths.
 file(RENAME "${_stage_dir}" "${_reloc_dir}")
 
-# Verify the exact 7-header public allowlist and confirm private headers were not installed.
+# Verify the exact 8-header public allowlist and confirm private headers were not installed.
 set(_expected_headers
   case_when.hpp
   decimal_utils.hpp
+  dictionary_strings.hpp
   exception_with_row_index.hpp
   exception_with_row_index_utilities.hpp
   json_path.hpp
@@ -53,6 +54,7 @@ endforeach()
 file(WRITE "${_src_dir}/main.cpp" [=[
 #include <cudf_spark/case_when.hpp>
 #include <cudf_spark/decimal_utils.hpp>
+#include <cudf_spark/dictionary_strings.hpp>
 #include <cudf_spark/exception_with_row_index.hpp>
 #include <cudf_spark/exception_with_row_index_utilities.hpp>
 #include <cudf_spark/json_path.hpp>
@@ -64,6 +66,9 @@ file(WRITE "${_src_dir}/main.cpp" [=[
 
 int main()
 {
+  auto dict = cudf::make_empty_column(cudf::type_id::DICTIONARY32);
+  auto upper = cudf_spark_jni::dictionary_to_upper(dict->view(), 0);
+  if (upper.output.type().id() != cudf::type_id::STRING) { return 7; }
   auto const parsed_path = cudf_spark_jni::parse_json_path("$.store.book[0]");
   if (!parsed_path.has_value() || parsed_path->size() != 3) { return 5; }
   auto empty_dec = cudf::make_empty_column(
