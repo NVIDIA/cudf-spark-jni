@@ -59,6 +59,7 @@ ConfigureNativeTest(EXCEPTION_WITH_ROW_INDEX PUBLIC_HEADERS_ONLY exception_with_
 ConfigureNativeTest(DEFINITIONS definitions.cu)
 ConfigureNativeTest(UTILITIES utilities.cpp)
 ConfigureNativeTest(DECIMAL_UTILS PUBLIC_HEADERS_ONLY decimal_utils.cpp)
+ConfigureNativeTest(OOM_FAULT_INJECTION PUBLIC_HEADERS_ONLY oom_fault_injection.cpp)
 
 if(CUDF_SPARK_LIB_INSTALL)
   add_test(
