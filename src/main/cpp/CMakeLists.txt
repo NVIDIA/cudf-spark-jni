@@ -369,13 +369,11 @@ add_library(
   src/cast_string_to_datetime.cu
   src/cast_string_to_float.cu
   src/charset_decode.cu
-  src/cuda_memcpy.cu
   src/datetime_rebase.cu
   src/datetime_truncate.cu
   src/format_float.cu
   src/from_json_to_raw_map.cu
   src/from_json_to_structs.cu
-  src/get_json_object.cu
   src/hex.cu
   src/hash/HashJni.cpp
   src/hash/hive_hash.cu

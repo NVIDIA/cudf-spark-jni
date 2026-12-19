@@ -14,8 +14,6 @@
  * limitations under the License.
  */
 
-#include "get_json_object.hpp"
-
 #include "definitions.hpp"
 #include "get_json_object_detail.hpp"
 
@@ -29,14 +27,18 @@
 #include <cudf/copying.hpp>
 #include <cudf/strings/strings_column_view.hpp>
 #include <cudf/types.hpp>
+#include <cudf/unary.hpp>
 #include <cudf/utilities/default_stream.hpp>
 #include <cudf/utilities/error.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 
 #include <rmm/cuda_stream.hpp>
+#include <rmm/mr/callback_memory_resource.hpp>
 #include <rmm/mr/statistics_resource_adaptor.hpp>
 
 #include <cuda_runtime_api.h>
+
+#include <cudf_spark/get_json_object.hpp>
 
 #include <algorithm>
 #include <array>
@@ -45,8 +47,11 @@
 #include <cstring>
 #include <initializer_list>
 #include <memory>
+#include <new>
 #include <span>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -1124,7 +1129,11 @@ TEST_F(GetJsonObjectTest, MultiBatchTailNonDefaultStreamAndResources)
       cudf::strings_column_view{col}, paths, -1, 4, stream, output_mr);
     stream.synchronize();
   }
-  EXPECT_GT(output_mr.get_bytes_counter().value, 0);
+  std::size_t bytes = 0;
+  for (auto const& result : out) {
+    bytes += result->alloc_size();
+  }
+  EXPECT_EQ(output_mr.get_bytes_counter().value, bytes);
   EXPECT_GT(temporary_mr.get_bytes_counter().total, 0);
   EXPECT_EQ(temporary_mr.get_bytes_counter().value, 0);
   std::array<std::string, 4> const healthy{"A", "B", "C", "D"};
@@ -1607,11 +1616,22 @@ TEST_F(GetJsonObjectTest, MergedRouteExactScanCountsMaskedBytes)
     // One extra budget byte permits four paths only with slice-relative scratch sizing.
     auto const out = routed(
       input, multi_paths(4, named({"k"})), std::vector<char>(4, route), scan, 3 * 74 * bytes + 1);
+    auto const offsets64 = cudf::cast(
+      input.offsets(), cudf::data_type{cudf::type_id::INT64}, cudf::get_default_stream());
+    auto const& v = input.parent();
+    cudf::column_view const slice{
+      v.type(), v.size(), v.head(), v.null_mask(), v.null_count(), v.offset(), {offsets64->view()}};
+    cudf::strings_column_view const wide{slice};
+    auto const wide_out = routed(
+      wide, multi_paths(4, named({"k"})), std::vector<char>(4, route), scan, 3 * 74 * bytes + 1);
     auto const expected =
       poison < 0 ? col_from(same_rows(64, "ok"))
                  : expected_column(same_rows(64, "ok"),
                                    std::vector<bool>(valid.begin() + 1, valid.end() - 1));
     for (auto const& result : out) {
+      CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *result);
+    }
+    for (auto const& result : wide_out) {
       CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *result);
     }
   }
@@ -2344,4 +2364,96 @@ TEST_F(GetJsonObjectTest, MalformedUtf8TruncatedBraceParityAndCompletedMergedWal
   expect_fused(cudf::strings_column_view{hex_rows(padded_hex, 64)},
                {a_hex, b_hex, c_hex, ff_hex},
                std::vector<bool>(64, true));
+}
+
+TEST_F(GetJsonObjectTest, StringPaths)
+{
+  using namespace cudf_spark_jni;
+  cudf::test::strings_column_wrapper const rows{
+    "{}", R"({"a":"first","a":"second"})", R"({"a?b":1})"};
+  auto const input = cudf::strings_column_view{cudf::slice(rows, {1, 3}).front()};
+  auto const first = expected_column({"first", ""}, {true, false});
+  auto const nulls = expected_column({"", ""}, {false, false});
+  rmm::cuda_stream stream{rmm::cuda_stream::flags::non_blocking};
+  // The padded second row keeps retry scratch larger than the serialized output.
+  auto const bomb        = col_from({quote_bomb(61), "  {}"});
+  auto upstream          = mr();
+  std::size_t fail_bytes = 0;
+  rmm::mr::callback_memory_resource checked{
+    [&](cuda::stream_ref s, auto bytes, auto alignment, auto) {
+      EXPECT_EQ(s.get(), stream.value());
+      if (bytes == fail_bytes) { throw std::bad_alloc{}; }
+      return upstream.allocate(s, bytes, alignment);
+    },
+    [&](cuda::stream_ref s, auto ptr, auto bytes, auto alignment, auto) {
+      upstream.deallocate(s, ptr, bytes, alignment);
+    }};
+  auto output_mr = rmm::mr::statistics_resource_adaptor{checked};
+  cudf::get_default_stream().sync();
+  {
+    auto temp    = rmm::mr::statistics_resource_adaptor{upstream};
+    auto current = cudf::test::scoped_current_device_resource{temp};
+    cudf::strings_column_view const empty{cudf::slice(rows, {1, 1}).front()};
+    auto col = get_json_object_from_path(empty, "$[", stream, output_mr);
+    EXPECT_EQ(col->type().id(), cudf::type_id::STRING);
+    EXPECT_EQ(col->size(), 0);
+    EXPECT_EQ(output_mr.get_bytes_counter().total, 0);
+    col = get_json_object_from_path(input, "$[", stream, output_mr);
+    EXPECT_EQ(temp.get_bytes_counter().total, 0);
+    EXPECT_EQ(output_mr.get_bytes_counter().total, col->alloc_size());
+  }
+  std::string_view const quoted = R"($['a?b'])";
+  auto const hit                = expected_column({"", "1"}, {false, true});
+  std::array<std::string_view, 5> const paths{"$[", "$.a", "$.*", quoted, "$"};
+  std::array<cudf::column_view, 5> const expected{nulls, first, nulls, hit, input.parent()};
+  auto results = get_json_object_from_paths(input, paths, -1, 2, stream, output_mr);
+  ASSERT_EQ(results.size(), paths.size());
+  std::size_t bytes = 0;
+  for (std::size_t i = 0; i < paths.size(); ++i) {
+    auto const before = output_mr.get_bytes_counter().value;
+    auto col          = get_json_object_from_path(input, paths[i], stream, output_mr);
+    stream.synchronize();
+    EXPECT_EQ(output_mr.get_bytes_counter().value - before, col->alloc_size());
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected[i], *col);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected[i], *results[i]);
+    bytes += results[i]->alloc_size();
+  }
+  EXPECT_EQ(output_mr.get_bytes_counter().value, bytes);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(cudf::column_view{nulls}.child(0), results[0]->view().child(0));
+  auto denied = get_json_object_from_path(input, quoted, stream, upstream, false);
+  using enum named_field_match_policy;
+  auto last = get_json_object_from_paths(
+    input, std::span{paths}.first(4), -1, 2, stream, upstream, false, LAST_NON_NULL);
+  stream.synchronize();
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(nulls, *denied);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected_column({"second", ""}, {true, false}), *last.at(1));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(nulls, *last.at(3));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*get_json_object(input, {}), *results.back());
+  results.clear();
+  // Width-one flags, retry offsets, expanded root scratch, then $.a in the next batch.
+  for (std::size_t bytes :
+       std::array<std::size_t, 4>{2, 3 * sizeof(int64_t), quote_bomb(61, true).size() + 4, 61}) {
+    auto current = cudf::test::scoped_current_device_resource{output_mr};
+    fail_bytes   = bytes;
+    EXPECT_THROW(
+      get_json_object_from_paths(cudf::strings_column_view{bomb}, paths, 1, -1, stream, output_mr),
+      std::bad_alloc);
+    stream.synchronize();
+    EXPECT_EQ(output_mr.get_bytes_counter().value, 0);
+  }
+  std::string_view const deep = "$.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a";
+  EXPECT_THROW(get_json_object_from_path(input, deep), std::invalid_argument);
+  std::array<std::string_view, 2> const invalid{"$.a", deep};
+  EXPECT_THROW(get_json_object_from_paths(input, invalid), std::invalid_argument);
+  EXPECT_TRUE(get_json_object_from_paths(input, {}).empty());
+}
+
+TEST_F(GetJsonObjectTest, FloatNormalization)
+{
+  auto const result = run(
+    {"-0.0", "5e-324", "1.25E+2", "-1e309", "1e9999999999", "12345678900000000000.0", "3.5e-1000"},
+    {});
+  auto const expected = col_from(
+    {"-0.0", "4.9E-324", "125.0", R"("-Infinity")", R"("Infinity")", "1.23456789E19", "0.0"});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *result);
 }
