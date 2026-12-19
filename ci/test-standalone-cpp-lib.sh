@@ -108,6 +108,7 @@ fi
 public_headers=(
   case_when.hpp
   decimal_utils.hpp
+  dictionary_strings.hpp
   exception_with_row_index.hpp
   exception_with_row_index_utilities.hpp
   get_json_object.hpp
@@ -143,6 +144,7 @@ EOF
   cat > "$src_dir/main.cpp" <<'EOF'
 #include <cudf_spark/case_when.hpp>
 #include <cudf_spark/decimal_utils.hpp>
+#include <cudf_spark/dictionary_strings.hpp>
 #include <cudf_spark/exception_with_row_index.hpp>
 #include <cudf_spark/exception_with_row_index_utilities.hpp>
 #include <cudf_spark/get_json_object.hpp>
