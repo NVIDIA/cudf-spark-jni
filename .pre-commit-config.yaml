@@ -68,8 +68,8 @@ repos:
         files: '^(cpp|src/main/cpp)/'
         exclude: |
           (?x)^(
-            src/main/cpp/src/cuda_memcpy\.cu|
-            src/main/cpp/src/cuda_memcpy\.hpp|
+            cpp/lib/src/utilities/cuda_memcpy\.cu|
+            cpp/lib/internal/support/cuda_memcpy\.hpp|
             cpp/lib/internal/support/definitions\.hpp|
             cpp/lib/tests/definitions\.cu|
             cpp/lib/tests/utilities\.cpp

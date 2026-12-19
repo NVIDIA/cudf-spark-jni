@@ -110,6 +110,7 @@ public_headers=(
   decimal_utils.hpp
   exception_with_row_index.hpp
   exception_with_row_index_utilities.hpp
+  get_json_object.hpp
   json_path.hpp
   multiply.hpp
   round_float.hpp
@@ -144,6 +145,7 @@ EOF
 #include <cudf_spark/decimal_utils.hpp>
 #include <cudf_spark/exception_with_row_index.hpp>
 #include <cudf_spark/exception_with_row_index_utilities.hpp>
+#include <cudf_spark/get_json_object.hpp>
 #include <cudf_spark/json_path.hpp>
 #include <cudf_spark/multiply.hpp>
 #include <cudf_spark/round_float.hpp>
@@ -165,6 +167,10 @@ int main()
   auto const parsed = cudf_spark_jni::parse_json_path("$.store['book'][0]");
   if (!parsed.has_value() || parsed->size() != 3) { return 9; }
   auto const stream = cudf::get_default_stream();
+  auto json = cudf::make_column_from_scalar(cudf::string_scalar{R"({"a":42})", true, stream}, 1, stream);
+  auto value = cudf_spark_jni::get_json_object_from_path(cudf::strings_column_view{*json}, "$.a", stream);
+  auto scalar = cudf::get_element(*value, 0, stream);
+  if (static_cast<cudf::string_scalar const&>(*scalar).to_string(stream) != "42") { return 19; }
 
   // 1. Non-empty GPU multiply + ANSI overflow row-index check (no assert; runs in Release/-DNDEBUG)
   std::vector<int32_t> const lhs_host{6, std::numeric_limits<int32_t>::max()};

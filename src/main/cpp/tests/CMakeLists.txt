@@ -78,14 +78,7 @@ endfunction(ConfigureTest)
 ### test sources ##################################################################################
 ###################################################################################################
 
-set(_cuda_memcpy_extra_srcs)
-if(NOT TARGET cudf_spark_jni)
-  set(_cuda_memcpy_extra_srcs ../src/cuda_memcpy.cu)
-endif()
-
-ConfigureTest(CUDA_MEMCPY
-    cuda_memcpy_test.cu
-    ${_cuda_memcpy_extra_srcs})
+ConfigureTest(CUDA_MEMCPY cuda_memcpy_test.cu)
 
 ConfigureTest(INTEGER_UTILS
     integer_utils.cpp)
@@ -166,6 +159,3 @@ ConfigureTest(FROM_JSON
 
 ConfigureTest(PAGEABLE_POOL
     pageable_pool.cpp)
-
-ConfigureTest(GET_JSON_OBJECT
-    get_json_object.cpp)
