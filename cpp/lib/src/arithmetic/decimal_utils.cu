@@ -22,6 +22,7 @@
 #include <cudf/null_mask.hpp>
 #include <cudf/table/table_view.hpp>
 #include <cudf/transform.hpp>
+#include <cudf/utilities/bit.hpp>
 #include <cudf/utilities/error.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 #include <cudf/utilities/span.hpp>
@@ -30,6 +31,7 @@
 #include <rmm/device_scalar.hpp>
 #include <rmm/exec_policy.hpp>
 
+#include <cuda/atomic>
 #include <cuda/memory_resource>
 #include <cuda/std/algorithm>
 #include <cuda/std/cmath>
@@ -40,6 +42,7 @@
 #include <thrust/tabulate.h>
 
 #include <cudf_spark/decimal_utils.hpp>
+#include <cudf_spark/exception_with_row_index.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -943,6 +946,101 @@ struct dec128_remainder {
 }  // anonymous namespace
 
 namespace cudf::jni {
+
+template <typename Rep>
+JNI_KERNEL void make_decimal_kernel(int64_t const* input,
+                                    bitmask_type const* mask,
+                                    size_type offset,
+                                    size_type size,
+                                    int64_t bound,
+                                    Rep* output,
+                                    bitmask_type* validity,
+                                    bool null_on_overflow,
+                                    uint32_t* status)
+{
+  size_type const row = blockIdx.x * blockDim.x + threadIdx.x;
+  bool valid          = row < size && (!mask || bit_is_set(mask, offset + row));
+  auto const value    = valid ? input[row] : 0;
+  if constexpr (sizeof(Rep) <= sizeof(int64_t)) {
+    if (value <= -bound || value >= bound) {
+      valid = false;
+      if (!null_on_overflow) {
+        cuda::atomic_ref<uint32_t> first{*status};
+        auto const index = static_cast<uint32_t>(row);
+        if (index < first.load(cuda::memory_order_relaxed)) {
+          first.fetch_min(index, cuda::memory_order_relaxed);
+        }
+      }
+    }
+  }
+  if (row < size) { output[row] = static_cast<Rep>(value); }
+
+  // Each warp writes one mask word. Exclude the unused lanes of the final word from the count.
+  if (validity) {
+    auto const nulls = __ballot_sync(0xffffffff, row < size && !valid);
+    if (row < size && row % warpSize == 0) {
+      validity[row / warpSize] = ~nulls;
+      if (null_on_overflow && nulls) { atomicAdd(status, __popc(nulls)); }
+    }
+  }
+}
+
+std::unique_ptr<column> make_decimal(column_view const& input,
+                                     int32_t precision,
+                                     int32_t scale,
+                                     bool null_on_overflow,
+                                     cuda::stream_ref stream,
+                                     cuda::mr::device_resource_ref mr)
+{
+  JNI_EXPECTS(input.type().id() == type_id::INT64, "Expected INT64 input", std::invalid_argument);
+  JNI_EXPECTS(precision >= 1 && precision <= 38, "Invalid precision", std::invalid_argument);
+  JNI_EXPECTS(scale >= -38 && scale <= precision, "Invalid Spark scale", std::invalid_argument);
+
+  auto const id = precision <= 9    ? type_id::DECIMAL32
+                  : precision <= 18 ? type_id::DECIMAL64
+                                    : type_id::DECIMAL128;
+  data_type const type{id, numeric::scale_type{-scale}};
+  if (input.is_empty()) { return make_empty_column(type); }
+
+  auto const state =
+    input.has_nulls() || null_on_overflow ? mask_state::UNINITIALIZED : mask_state::UNALLOCATED;
+  auto result = make_fixed_point_column(type, input.size(), state, stream, mr);
+  auto out    = result->mutable_view();
+  // The same word holds the null count (initially zero) or the first ANSI error (UINT32_MAX).
+  rmm::device_scalar<uint32_t> d_status(stream, cudf::get_current_device_resource_ref());
+  JNI_CUDA_TRY(
+    cudaMemsetAsync(d_status.data(), null_on_overflow ? 0 : 0xff, sizeof(uint32_t), stream.get()));
+  int64_t bound = 1;
+  // Every INT64 fits at precision 19 or higher.
+  for (int i = 0; i < precision && i < 18; ++i) {
+    bound *= 10;
+  }
+  auto launch = [&](auto* data) {
+    constexpr int threads = 256;
+    auto const blocks     = 1 + (input.size() - 1) / threads;
+    make_decimal_kernel<<<blocks, threads, 0, stream.get()>>>(input.data<int64_t>(),
+                                                              input.null_mask(),
+                                                              input.offset(),
+                                                              input.size(),
+                                                              bound,
+                                                              data,
+                                                              out.null_mask(),
+                                                              null_on_overflow,
+                                                              d_status.data());
+    JNI_CHECK_CUDA(stream.get());
+  };
+  switch (id) {
+    case type_id::DECIMAL32: launch(out.data<int32_t>()); break;
+    case type_id::DECIMAL64: launch(out.data<int64_t>()); break;
+    default: launch(out.data<__int128_t>()); break;
+  }
+  auto const count_or_row = d_status.value(stream);
+  if (!null_on_overflow && count_or_row != UINT32_MAX) {
+    throw cudf_spark_jni::exception_with_row_index(count_or_row);
+  }
+  result->set_null_count(null_on_overflow ? count_or_row : input.null_count());
+  return result;
+}
 
 std::unique_ptr<cudf::table> multiply_decimal128(cudf::column_view const& a,
                                                  cudf::column_view const& b,

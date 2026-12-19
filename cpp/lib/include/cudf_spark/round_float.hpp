@@ -104,4 +104,26 @@ std::unique_ptr<cudf::column> round(
   cuda::stream_ref stream          = cudf::get_default_stream(),
   cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
+/**
+ * @brief Round with optional ANSI overflow checks and Spark floating-point zero normalization.
+ *
+ * @param input Column to round
+ * @param decimal_places Number of decimal places, negative to round left of the decimal point
+ * @param method HALF_UP or HALF_EVEN
+ * @param is_ansi_mode Throw on integral overflow
+ * @param stream CUDA stream for allocations and computation
+ * @param mr Device memory resource for the returned column
+ * @param normalize_negative_zero Return positive zero for floating-point results equal to zero.
+ *        The other overloads preserve the sign.
+ * @return Rounded values
+ * @throws exception_with_row_index on integral overflow in ANSI mode
+ */
+std::unique_ptr<cudf::column> round(cudf::column_view const& input,
+                                    int32_t decimal_places,
+                                    cudf::rounding_method method,
+                                    bool is_ansi_mode,
+                                    cuda::stream_ref stream,
+                                    cuda::mr::device_resource_ref mr,
+                                    bool normalize_negative_zero);
+
 }  // namespace cudf_spark_jni
