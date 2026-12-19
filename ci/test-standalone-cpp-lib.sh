@@ -168,7 +168,7 @@ int main()
   if (!parsed.has_value() || parsed->size() != 3) { return 9; }
   auto const stream = cudf::get_default_stream();
   auto json = cudf::make_column_from_scalar(cudf::string_scalar{R"({"a":42})", true, stream}, 1, stream);
-  auto value = cudf_spark_jni::get_json_object(cudf::strings_column_view{*json}, "$.a", stream);
+  auto value = cudf_spark_jni::get_json_object_from_path(cudf::strings_column_view{*json}, "$.a", stream);
   auto scalar = cudf::get_element(*value, 0, stream);
   if (static_cast<cudf::string_scalar const&>(*scalar).to_string(stream) != "42") { return 19; }
 

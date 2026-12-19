@@ -23,6 +23,7 @@
 #include <cudf/utilities/traits.hpp>
 
 #include <cudf_spark/get_json_object.hpp>
+#include <cudf_spark/json_path.hpp>
 
 #include <algorithm>
 #include <bit>

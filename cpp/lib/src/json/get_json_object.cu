@@ -32,6 +32,7 @@
 #include <cudf/utilities/pinned_memory.hpp>
 #include <cudf/utilities/span.hpp>
 
+#include <rmm/cuda_stream_pool.hpp>
 #include <rmm/device_uvector.hpp>
 
 #include <cub/block/block_reduce.cuh>
@@ -61,6 +62,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <map>
+#include <mutex>
 #include <numeric>
 #include <optional>
 #include <span>
@@ -848,15 +851,11 @@ __device__ named_path_selection select_last_non_null(json_parser& p,
   }
 }
 
-// Input slices use absolute offsets. Retry buffers always start at zero.
 struct input_offsets {
   int32_t const* narrow{};
   int64_t const* wide{};
 
-  __device__ int64_t operator[](cudf::size_type row) const
-  {
-    return wide ? wide[row] : narrow[row];
-  }
+  __device__ int64_t operator[](int i) const { return wide ? wide[i] : narrow[i]; }
 };
 
 // One path's borrowed instructions, row-slot offsets, output views, scratch and retry marker.
@@ -2306,6 +2305,17 @@ struct grouped_upload {
   cuda::device_buffer<std::byte> device;
 };
 
+cuda::stream_ref borrow_fork_stream(cuda::device_ref device)
+{
+  // Keep pools alive through driver teardown, like libcudf's stream pool registry.
+  static auto* pools = new std::map<int, rmm::cuda_stream_pool>;
+  static std::mutex mutex;
+  std::lock_guard lock{mutex};
+  auto const [it, inserted] = pools->try_emplace(
+    device.get(), rmm::cuda_stream_pool::default_size, rmm::cuda_stream::flags::non_blocking);
+  return it->second.get_stream();
+}
+
 std::optional<grouped_upload> launch_grouped(
   cudf::column_device_view const& input,
   path_batch const& paths,
@@ -2329,10 +2339,8 @@ std::optional<grouped_upload> launch_grouped(
   auto const mr                   = cudf::get_current_device_resource_ref();
   if (routes.merged.empty()) {
     rmm::device_uvector<json_path_processing_data> data(host_paths.size(), stream, mr);
-    JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(data.data(),
-                                              host_paths.data(),
-                                              host_paths.size() * sizeof(json_path_processing_data),
-                                              stream));
+    JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
+      data.data(), host_paths.data(), std::span{host_paths}.size_bytes(), stream));
     kernel_launcher::exec(
       input, data, depth_error, use_last_non_null, general_has_wildcard, stream);
     return std::nullopt;
@@ -2366,7 +2374,7 @@ std::optional<grouped_upload> launch_grouped(
       launch_merged_named(
         input, merged, plan, max_row_size, depth_error, rows_per_warp_out, stream);
     } else {
-      cuda::stream fork{stream.device()};
+      auto const fork = borrow_fork_stream(stream.device());
       fork.wait(stream);
       // The fork stream is not drained by the enclosing guard, so it needs its own.
       cudf_spark_jni::sync_on_throw(fork, [&] {
@@ -2538,10 +2546,6 @@ struct batch_workspace {
   });
   if (routes_out != nullptr) { *routes_out = routes.codes; }
   std::vector<std::unique_ptr<cudf::column>> out(count);
-  auto const temp_mr     = cudf::get_current_device_resource_ref();
-  auto const stream_prop = cuda::std::execution::prop{cuda::get_stream_t{}, stream};
-  auto const mr_prop     = cuda::std::execution::prop{cuda::mr::get_memory_resource_t{}, temp_mr};
-  auto const env         = cuda::std::execution::env{stream_prop, mr_prop};
   // Materialize only checked pairs; flagged scratch may contain overlapping writes.
   auto const gather = [&](std::vector<std::size_t> const& ids) {
     if (ids.empty()) { return; }
@@ -2554,10 +2558,11 @@ struct batch_workspace {
       out[i]          = std::move(cudf::make_strings_column_batch({view}, stream, mr).front());
       return;
     }
-    auto const n     = static_cast<int64_t>(ids.size());
-    auto& host       = workspace.segment_host;
-    auto& d          = workspace.segment_device;
-    auto const bytes = static_cast<std::size_t>(n) * sizeof(output_segment);
+    auto const n       = static_cast<int64_t>(ids.size());
+    auto const temp_mr = cudf::get_current_device_resource_ref();
+    auto& host         = workspace.segment_host;
+    auto& d            = workspace.segment_device;
+    auto const bytes   = static_cast<std::size_t>(n) * sizeof(output_segment);
     std::vector<cuda::device_buffer<cudf::bitmask_type>> masks;
     masks.reserve(n);
     for (int64_t p = 0; p < n; ++p) {
@@ -2624,7 +2629,10 @@ struct batch_workspace {
           put(reinterpret_cast<int32_t*>(col.offsets));
         }
       };
-      auto const target = cuda::tabulate_output_iterator(store);
+      auto const stream_prop = cuda::std::execution::prop{cuda::get_stream_t{}, stream};
+      auto const mr_prop = cuda::std::execution::prop{cuda::mr::get_memory_resource_t{}, temp_mr};
+      auto const env     = cuda::std::execution::env{stream_prop, mr_prop};
+      auto const target  = cuda::tabulate_output_iterator(store);
       JNI_CUDA_TRY(cub::DeviceScan::InclusiveScanByKey(
         keys, sizes, target, cuda::std::plus<int64_t>{}, n * rows, cuda::std::equal_to<>{}, env));
       if (end != host.begin()) {
@@ -2650,6 +2658,9 @@ struct batch_workspace {
   if (flagged.empty()) { return out; }
   workspace.scratch.clear();  // Device frees follow the accepted gather on this stream.
 
+  auto const temp_mr = cudf::get_current_device_resource_ref();
+  auto const mr_prop = cuda::std::execution::prop{cuda::mr::get_memory_resource_t{}, temp_mr};
+  auto const env     = cuda::std::execution::env{stream, mr_prop};
   path_batch retry_paths;
   grouped_routes retry_routes;
   std::vector<rmm::device_uvector<int64_t>> retry_offsets;
@@ -2960,19 +2971,18 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object_multiple_paths(
     input, json_paths, memory_budget_bytes, parallel_override, true, stream, mr);
 }
 
-std::unique_ptr<cudf::column> get_json_object(cudf::strings_column_view const& input,
-                                              std::string_view json_path,
-                                              cuda::stream_ref stream,
-                                              cuda::mr::device_resource_ref mr,
-                                              bool allow_quoted_question_mark)
+std::unique_ptr<cudf::column> get_json_object_from_path(cudf::strings_column_view const& input,
+                                                        std::string_view json_path,
+                                                        cuda::stream_ref stream,
+                                                        cuda::mr::device_resource_ref mr,
+                                                        bool allow_quoted_question_mark)
 {
-  return std::move(
-    get_json_object_multiple_paths(
-      input, std::span{&json_path, 1}, -1, -1, stream, mr, allow_quoted_question_mark)
-      .front());
+  auto result = get_json_object_from_paths(
+    input, {&json_path, 1}, -1, -1, stream, mr, allow_quoted_question_mark);
+  return std::move(result.front());
 }
 
-std::vector<std::unique_ptr<cudf::column>> get_json_object_multiple_paths(
+std::vector<std::unique_ptr<cudf::column>> get_json_object_from_paths(
   cudf::strings_column_view const& input,
   std::span<std::string_view const> json_paths,
   int64_t memory_budget_bytes,

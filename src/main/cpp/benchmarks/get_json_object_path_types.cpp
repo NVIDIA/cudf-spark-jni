@@ -64,7 +64,7 @@ namespace {
 //   mix 3 NAMED + WILDCARD : s0 / all root elements / s1 / s0 / s2+s3
 //   mix 4 INDEX + WILDCARD : all root elements / 7+8+9 / root[2][0] / root[2][2]
 //   mix 5 all three        : s0 / s1 / s1 / s2+s3 / all root elements / 1 / s0 / s3
-// Hit semantics follow the engine (src/main/cpp/src/get_json_object.cu): WILDCARD matches
+// Hit semantics follow the engine (cpp/lib/src/json/get_json_object.cu): WILDCARD matches
 // ARRAY children only — a wildcard reaching an object value returns null; a NAMED-led path
 // cannot hit the array root, and an INDEX segment cannot descend into an object, so such
 // paths are adapted with a `$[0]`/`$[*]` prefix (why mixes 2/3/5 carry INDEX segments);
