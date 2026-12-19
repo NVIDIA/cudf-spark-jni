@@ -127,23 +127,41 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object_multiple_paths(
   cuda::stream_ref stream          = cudf::get_default_stream(),
   cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
-/// See parse_json_path.
-std::unique_ptr<cudf::column> get_json_object(
+/// @brief Extracts a Spark JSONPath from each input row.
+/// @param[in] input JSON strings
+/// @param[in] json_path Spark JSONPath string
+/// @param[in] stream CUDA stream
+/// @param[in] mr Output memory resource
+/// @param[in] allow_quoted_question_mark Accept `?` in quoted names (default true)
+/// @return Strings in row order, all null for malformed or always-null paths
+/// @throws std::invalid_argument If path depth exceeds `MAX_JSON_PATH_DEPTH`
+std::unique_ptr<cudf::column> get_json_object_from_path(
   cudf::strings_column_view const& input,
   std::string_view json_path,
   cuda::stream_ref stream          = cudf::get_default_stream(),
   cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref(),
   bool allow_quoted_question_mark  = true);
 
-std::vector<std::unique_ptr<cudf::column>> get_json_object_multiple_paths(
+/// @brief Extracts a batch of Spark JSONPaths from each input row.
+/// @param[in] input JSON strings
+/// @param[in] json_paths Spark JSONPath strings
+/// @param[in] memory_budget_bytes Soft scratch budget in bytes (-1 for unlimited)
+/// @param[in] parallel_override Positive batch width overrides the budget (-1 for automatic)
+/// @param[in] stream CUDA stream
+/// @param[in] mr Output memory resource
+/// @param[in] allow_quoted_question_mark Accept `?` in quoted names (default true)
+/// @param[in] match_policy `LAST_NON_NULL` requires top-level named fields for parsed paths
+/// @return One strings column per request in order, all null for malformed or always-null paths
+/// @throws std::invalid_argument If any path depth exceeds `MAX_JSON_PATH_DEPTH`
+/// @throws cudf::logic_error For an unsupported policy or incompatible parsed path
+std::vector<std::unique_ptr<cudf::column>> get_json_object_from_paths(
   cudf::strings_column_view const& input,
   std::span<std::string_view const> json_paths,
-  int64_t memory_budget_bytes      = -1,
-  int32_t parallel_override        = -1,
-  cuda::stream_ref stream          = cudf::get_default_stream(),
-  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref(),
-  bool allow_quoted_question_mark  = true,
-  // LAST_NON_NULL requires top-level fields.
+  int64_t memory_budget_bytes                          = -1,
+  int32_t parallel_override                            = -1,
+  cuda::stream_ref stream                              = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr                     = cudf::get_current_device_resource_ref(),
+  bool allow_quoted_question_mark                      = true,
   std::optional<named_field_match_policy> match_policy = std::nullopt);
 
 }  // namespace cudf_spark_jni

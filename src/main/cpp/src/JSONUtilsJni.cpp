@@ -25,6 +25,7 @@
 #include <cudf/utilities/traits.hpp>
 
 #include <cudf_spark/get_json_object.hpp>
+#include <cudf_spark/json_path.hpp>
 
 #include <algorithm>
 #include <bit>
@@ -179,11 +180,11 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_JSONUtils_getJsonObject
     cudf::jni::auto_set_device(env);
     auto const column = std::bit_cast<cudf::column_view const*>(input);
     return cudf::jni::release_as_jlong(
-      cudf_spark_jni::get_json_object(cudf::strings_column_view{*column},
-                                      cudf::jni::native_jstring(env, path),
-                                      cudf::get_default_stream(),
-                                      cudf::get_current_device_resource_ref(),
-                                      allow_quoted_question_mark));
+      cudf_spark_jni::get_json_object_from_path(cudf::strings_column_view{*column},
+                                                cudf::jni::native_jstring(env, path),
+                                                cudf::get_default_stream(),
+                                                cudf::get_current_device_resource_ref(),
+                                                allow_quoted_question_mark));
   }
   JNI_CATCH(env, 0);
 }
@@ -212,13 +213,13 @@ JNIEXPORT jlongArray JNICALL Java_com_nvidia_spark_rapids_jni_JSONUtils_getJsonO
     }
     return release_columns(
       env,
-      cudf_spark_jni::get_json_object_multiple_paths(cudf::strings_column_view{*column},
-                                                     views,
-                                                     memory_budget_bytes,
-                                                     parallel_override,
-                                                     cudf::get_default_stream(),
-                                                     cudf::get_current_device_resource_ref(),
-                                                     allow_quoted_question_mark));
+      cudf_spark_jni::get_json_object_from_paths(cudf::strings_column_view{*column},
+                                                 views,
+                                                 memory_budget_bytes,
+                                                 parallel_override,
+                                                 cudf::get_default_stream(),
+                                                 cudf::get_current_device_resource_ref(),
+                                                 allow_quoted_question_mark));
   }
   JNI_CATCH(env, nullptr);
 }

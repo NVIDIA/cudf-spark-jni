@@ -67,7 +67,7 @@ file(WRITE "${_src_dir}/main.cpp" [=[
 int main()
 {
   auto empty_json = cudf::make_empty_column(cudf::type_id::STRING);
-  auto json = cudf_spark_jni::get_json_object(cudf::strings_column_view{*empty_json}, "$");
+  auto json = cudf_spark_jni::get_json_object_from_path(cudf::strings_column_view{*empty_json}, "$");
   if (json->size() != 0 || json->type().id() != cudf::type_id::STRING) { return 7; }
   auto const parsed_path = cudf_spark_jni::parse_json_path("$.store.book[0]");
   if (!parsed_path.has_value() || parsed_path->size() != 3) { return 5; }
