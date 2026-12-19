@@ -28,6 +28,7 @@
 
 #include <cudf_spark/decimal_utils.hpp>
 
+#include <array>
 #include <initializer_list>
 
 namespace {
@@ -80,6 +81,46 @@ TEST_F(DecimalUtilsTest, AlignmentOverflow)
     check(op, lhs, rhs, 0, overflow);
     check(op, rhs, lhs, 0, overflow);
   }
+}
+
+TEST_F(DecimalUtilsTest, SlicedNullableResults)
+{
+  // Eight rows use just one word of the padded mask. Run with initcheck to catch padding reads.
+  constexpr auto scale = scale_type{0};
+  decimal a({0, 8, 10, 12, 14, 16, 18, 20, 22}, {1, 1, 0, 1, 1, 1, 1, 1, 1}, scale);
+  decimal b({0, 0, 2, 2, 3, 2, 4, 3, 5, 2}, {1, 1, 1, 1, 1, 1, 1, 1, 0, 1}, scale);
+  auto const lhs = cudf::slice(a, {1, 9}).front();
+  auto const rhs = cudf::slice(b, {2, 10}).front();
+  std::initializer_list<bool> const valid{1, 0, 1, 1, 1, 1, 0, 1};
+  flags overflow({0, 0, 0, 0, 0, 0, 0, 0}, valid);
+  auto const check_result = [&](auto const& result, cudf::column_view expected) {
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->get_column(0), overflow);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->get_column(1), expected);
+  };
+
+  check_result(add_decimal128(lhs, rhs, 0), decimal({10, 0, 15, 16, 20, 21, 0, 24}, valid, scale));
+  check_result(sub_decimal128(lhs, rhs, 0), decimal({6, 0, 9, 12, 12, 15, 0, 20}, valid, scale));
+  check_result(cudf::jni::multiply_decimal128(lhs, rhs, 0, false),
+               decimal({16, 0, 36, 28, 64, 54, 0, 44}, valid, scale));
+  check_result(cudf::jni::divide_decimal128(lhs, rhs, 0),
+               decimal({4, 0, 4, 7, 4, 6, 0, 11}, valid, scale));
+  check_result(cudf::jni::integer_divide_decimal128(lhs, rhs, 0),
+               cudf::test::fixed_width_column_wrapper<int64_t>({4, 0, 4, 7, 4, 6, 0, 11}, valid));
+  check_result(cudf::jni::remainder_decimal128(lhs, rhs, 0),
+               decimal({0, 0, 0, 0, 0, 0, 0, 0}, valid, scale));
+}
+
+TEST_F(DecimalUtilsTest, PartialSecondMaskWord)
+{
+  std::array<__int128_t, 33> zeros{};
+  std::array<bool, 33> valid;
+  valid.fill(true);
+  valid[31] = false;
+  decimal lhs(zeros.begin(), zeros.end(), valid.begin(), scale_type{0});
+  decimal rhs(zeros.begin(), zeros.end(), scale_type{0});
+  flags overflow(zeros.begin(), zeros.end(), valid.begin());
+  check(add_decimal128, lhs, rhs, 0, overflow);
+  check(sub_decimal128, lhs, rhs, 0, overflow);
 }
 
 TEST_F(DecimalUtilsTest, WideScaleGap)

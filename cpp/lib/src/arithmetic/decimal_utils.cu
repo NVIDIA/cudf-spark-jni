@@ -30,6 +30,7 @@
 #include <rmm/device_scalar.hpp>
 #include <rmm/exec_policy.hpp>
 
+#include <cuda/buffer>
 #include <cuda/memory_resource>
 #include <cuda/std/algorithm>
 #include <cuda/std/cmath>
@@ -37,6 +38,7 @@
 #include <cuda/std/functional>
 #include <cuda/std/limits>
 #include <cuda/stream>
+#include <thrust/copy.h>
 #include <thrust/tabulate.h>
 
 #include <cudf_spark/decimal_utils.hpp>
@@ -940,6 +942,23 @@ struct dec128_remainder {
   int const rem_scale;
 };
 
+cuda::device_buffer<cudf::bitmask_type> copy_null_mask_for_overflow(
+  cuda::device_buffer<cudf::bitmask_type> const& mask,
+  cudf::size_type num_rows,
+  cuda::stream_ref stream,
+  cuda::mr::device_resource_ref mr)
+{
+  if (mask.empty()) { return cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED, stream, mr); }
+
+  // bitmask_and leaves the padding after the last logical word uninitialized.
+  auto copy = cudf::create_null_mask(num_rows, cudf::mask_state::UNINITIALIZED, stream, mr);
+  thrust::copy_n(rmm::exec_policy_nosync(stream, mr),
+                 mask.data(),
+                 cudf::num_bitmask_words(num_rows),
+                 copy.data());
+  return copy;
+}
+
 }  // anonymous namespace
 
 namespace cudf::jni {
@@ -957,11 +976,10 @@ std::unique_ptr<cudf::table> multiply_decimal128(cudf::column_view const& a,
   auto [result_null_mask, result_null_count] =
     cudf::bitmask_and(cudf::table_view{{a, b}}, stream, mr);
   std::vector<std::unique_ptr<cudf::column>> columns;
-  // copy the null mask here, as it will be used again later
   columns.push_back(cudf::make_fixed_width_column(
     cudf::data_type{cudf::type_id::BOOL8},
     num_rows,
-    cuda::device_buffer<cudf::bitmask_type>{stream, mr, result_null_mask},
+    copy_null_mask_for_overflow(result_null_mask, num_rows, stream, mr),
     result_null_count,
     stream,
     mr));
@@ -994,11 +1012,10 @@ std::unique_ptr<cudf::table> divide_decimal128(cudf::column_view const& a,
   auto [result_null_mask, result_null_count] =
     cudf::bitmask_and(cudf::table_view{{a, b}}, stream, mr);
   std::vector<std::unique_ptr<cudf::column>> columns;
-  // copy the null mask here, as it will be used again later
   columns.push_back(cudf::make_fixed_width_column(
     cudf::data_type{cudf::type_id::BOOL8},
     num_rows,
-    cuda::device_buffer<cudf::bitmask_type>{stream, mr, result_null_mask},
+    copy_null_mask_for_overflow(result_null_mask, num_rows, stream, mr),
     result_null_count,
     stream,
     mr));
@@ -1034,11 +1051,10 @@ std::unique_ptr<cudf::table> integer_divide_decimal128(cudf::column_view const& 
   auto [result_null_mask, result_null_count] =
     cudf::bitmask_and(cudf::table_view{{a, b}}, stream, mr);
   std::vector<std::unique_ptr<cudf::column>> columns;
-  // copy the null mask here, as it will be used again later
   columns.push_back(cudf::make_fixed_width_column(
     cudf::data_type{cudf::type_id::BOOL8},
     num_rows,
-    cuda::device_buffer<cudf::bitmask_type>{stream, mr, result_null_mask},
+    copy_null_mask_for_overflow(result_null_mask, num_rows, stream, mr),
     result_null_count,
     stream,
     mr));
@@ -1071,11 +1087,10 @@ std::unique_ptr<cudf::table> remainder_decimal128(cudf::column_view const& a,
   auto [result_null_mask, result_null_count] =
     cudf::bitmask_and(cudf::table_view{{a, b}}, stream, mr);
   std::vector<std::unique_ptr<cudf::column>> columns;
-  // copy the null mask here, as it will be used again later
   columns.push_back(cudf::make_fixed_width_column(
     cudf::data_type{cudf::type_id::BOOL8},
     num_rows,
-    cuda::device_buffer<cudf::bitmask_type>{stream, mr, result_null_mask},
+    copy_null_mask_for_overflow(result_null_mask, num_rows, stream, mr),
     result_null_count,
     stream,
     mr));
@@ -1109,11 +1124,10 @@ std::unique_ptr<cudf::table> add_decimal128(cudf::column_view const& a,
   auto [result_null_mask, result_null_count] =
     cudf::bitmask_and(cudf::table_view{{a, b}}, stream, mr);
   std::vector<std::unique_ptr<cudf::column>> columns;
-  // copy the null mask here, as it will be used again later
   columns.push_back(cudf::make_fixed_width_column(
     cudf::data_type{cudf::type_id::BOOL8},
     num_rows,
-    cuda::device_buffer<cudf::bitmask_type>{stream, mr, result_null_mask},
+    copy_null_mask_for_overflow(result_null_mask, num_rows, stream, mr),
     result_null_count,
     stream,
     mr));
@@ -1147,11 +1161,10 @@ std::unique_ptr<cudf::table> sub_decimal128(cudf::column_view const& a,
   auto [result_null_mask, result_null_count] =
     cudf::bitmask_and(cudf::table_view{{a, b}}, stream, mr);
   std::vector<std::unique_ptr<cudf::column>> columns;
-  // copy the null mask here, as it will be used again later
   columns.push_back(cudf::make_fixed_width_column(
     cudf::data_type{cudf::type_id::BOOL8},
     num_rows,
-    cuda::device_buffer<cudf::bitmask_type>{stream, mr, result_null_mask},
+    copy_null_mask_for_overflow(result_null_mask, num_rows, stream, mr),
     result_null_count,
     stream,
     mr));
