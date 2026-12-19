@@ -27,8 +27,12 @@
 #include <cuda/stream>
 
 #include <cudf_spark/decimal_utils.hpp>
+#include <cudf_spark/exception_with_row_index.hpp>
 
+#include <algorithm>
 #include <initializer_list>
+#include <stdexcept>
+#include <vector>
 
 namespace {
 using decimal = cudf::test::fixed_point_column_wrapper<__int128_t>;
@@ -65,6 +69,84 @@ struct DecimalUtilsTest : cudf::test::BaseFixture {
     EXPECT_EQ(output_mr.get_bytes_counter().value, 0);
   }
 };
+
+using longs = cudf::test::fixed_width_column_wrapper<int64_t>;
+using cudf::jni::make_decimal;
+
+TEST_F(DecimalUtilsTest, MakeDecimalValidation)
+{
+  longs empty{};
+  EXPECT_THROW(make_decimal(flags{}, 1, 0, true), std::invalid_argument);
+  EXPECT_THROW(make_decimal(empty, 0, 0, true), std::invalid_argument);
+  EXPECT_THROW(make_decimal(empty, 39, 0, true), std::invalid_argument);
+  EXPECT_THROW(make_decimal(empty, 9, -39, true), std::invalid_argument);
+  EXPECT_THROW(make_decimal(empty, 9, 10, true), std::invalid_argument);
+  for (auto p : {1, 9, 10, 18, 19, 38}) {
+    auto const id = p <= 9    ? cudf::type_id::DECIMAL32
+                    : p <= 18 ? cudf::type_id::DECIMAL64
+                              : cudf::type_id::DECIMAL128;
+    auto result   = make_decimal(empty, p, p, false);
+    EXPECT_EQ(result->size(), 0);
+    EXPECT_EQ(result->type().id(), id);
+    EXPECT_EQ(result->type().scale(), -p);
+  }
+}
+
+TEST_F(DecimalUtilsTest, MakeDecimalLimits)
+{
+  auto stream    = cuda::stream{cuda::device_ref{rmm::get_current_cuda_device().value()}};
+  auto output_mr = rmm::mr::statistics_resource_adaptor{mr()};
+  auto check     = [&](auto p, auto bound) {
+    using rep      = decltype(bound);
+    using decimals = cudf::test::fixed_point_column_wrapper<rep>;
+    longs input(
+      std::initializer_list<int64_t>{
+        0, 1, INT64_MIN, bound - 1, 1 - bound, bound, -bound, INT64_MIN, INT64_MAX},
+      std::initializer_list<bool>{1, 1, 0, 1, 1, 1, 1, 1, 1});
+    auto slice = cudf::slice(input, {2, 9}).front();
+    decimals expected({0, bound - 1, 1 - bound, 0, 0, 0, 0}, {0, 1, 1, 0, 0, 0, 0}, scale_type{1});
+    cudf::get_default_stream().sync();
+    auto result = make_decimal(slice, p, -1, true, stream, output_mr);
+    stream.sync();
+    EXPECT_EQ(output_mr.get_bytes_counter().value, result->alloc_size());
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*result, expected);
+    auto valid = make_decimal(cudf::slice(input, {2, 5}).front(), p, -1, false);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*valid, cudf::slice(expected, {0, 3}).front());
+  };
+  check(1, 10);
+  check(9, 1000000000);
+  check(10, int64_t{10000000000});
+  check(18, int64_t{1000000000000000000});
+  EXPECT_EQ(output_mr.get_bytes_counter().value, 0);
+
+  longs wide({int64_t{1}, INT64_MIN, INT64_MAX});
+  auto narrow = make_decimal(wide, 18, 2, true);
+  cudf::test::fixed_point_column_wrapper<int64_t> expected({1, 0, 0}, {1, 0, 0}, scale_type{-2});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*narrow, expected);
+  EXPECT_THROW(make_decimal(wide, 18, 2, false), cudf_spark_jni::exception_with_row_index);
+  for (auto p : {19, 38}) {
+    auto result = make_decimal(cudf::slice(wide, {1, 3}).front(), p, -38, false);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*result, decimal({INT64_MIN, INT64_MAX}, scale_type{38}));
+  }
+}
+
+TEST_F(DecimalUtilsTest, MakeDecimalFirstOverflow)
+{
+  std::vector<int64_t> values(523, 10);
+  std::vector<bool> valid(523, true);
+  valid[3] = false;
+  std::fill(values.begin() + 4, values.begin() + 36, -9);
+  values[36] = -10;
+  longs input(values.begin(), values.end(), valid.begin());
+  auto slice = cudf::slice(input, {3, 522}).front();
+  try {
+    make_decimal(slice, 1, 0, false);
+    FAIL() << "Expected overflow";
+  } catch (cudf_spark_jni::exception_with_row_index const& e) {
+    EXPECT_EQ(e.get_row_index(), 33);
+  }
+  EXPECT_EQ(make_decimal(slice, 1, 0, true)->null_count(), slice.size() - 32);
+}
 
 TEST_F(DecimalUtilsTest, AlignmentOverflow)
 {
