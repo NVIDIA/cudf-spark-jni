@@ -682,6 +682,70 @@ TEST_F(GetJsonObjectTest, PathEval_IndexPastInnerArrayEndKeepsOtherElements)
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from({"7"}), *into_object);
 }
 
+TEST_F(GetJsonObjectTest, PathEval_SingleWildcardSurrogateRawValueParity)
+{
+  // Spark's single-wildcard leaf goes through StringWriter and writeRawValue: a
+  // lone surrogate throws there and nulls the row, a valid pair stays raw
+  // 4-byte UTF-8, and a nested two-wildcard leaf is re-serialized through the
+  // escaping writer with the surrogate kept escaped.
+  auto const lone = run({"['\\uD800','ok']", "['\\uD83D\\uDE00','ok']"}, {wildcard_path()});
+  auto const expected_lone =
+    expected_column({std::string(), "[\"\xF0\x9F\x98\x80\",\"ok\"]"}, {false, true});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected_lone, *lone);
+
+  auto const nested = run({"[['\\uD800','ok']]"}, {wildcard_path(), wildcard_path()});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from({R"(["\uD800","ok"])"}), *nested);
+
+  // Quotes, backslashes, and control bytes re-escape inside the StringWriter
+  // buffer.
+  auto const escapes = run({"['a\"b','c\\\\d','e\\nf','g\\u0010h']"}, {wildcard_path()});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from({R"(["a\"b","c\\d","e\nf","g\u0010h"])"}), *escapes);
+
+  // Separators resume after a buffered leaf; a single match stays unwrapped but
+  // keeps quotes (writeRawValue writes the buffered text as-is).
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(col_from({R"(["a","b"])", R"("hello")"}),
+                                 *run({"['a','b']", "['hello']"}, {wildcard_path()}));
+
+  // $[0][*] routes through the quoted branch with the outer generator: no
+  // StringWriter, so a lone surrogate re-escapes instead of nulling the row and
+  // a pair re-escapes too.
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(
+    col_from({R"(["\uD800","ok"])", R"(["\uD83D\uDE00","ok"])"}),
+    *run({"[['\\uD800','ok']]", "[['\\uD83D\\uDE00','ok']]"}, {index_path(0), wildcard_path()}));
+
+  // Case 6's StringWriter scope covers container descendants: a lone surrogate
+  // in a value or a field name nulls the row, a valid pair stays raw.
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(
+    expected_column({std::string(), "[{\"a\":\"\xF0\x9F\x98\x80\"},{\"a\":\"ok\"}]"},
+                    {false, true}),
+    *run({"[{\"a\":\"\\uD800\"},{\"a\":\"ok\"}]", "[{\"a\":\"\\uD83D\\uDE00\"},{\"a\":\"ok\"}]"},
+         {wildcard_path()}));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(
+    expected_column({std::string(), "[{\"\xF0\x9F\x98\x80\":1},{\"b\":2}]"}, {false, true}),
+    *run({"[{\"\\uD800\":1},{\"b\":2}]", "[{\"\\uD83D\\uDE00\":1},{\"b\":2}]"}, {wildcard_path()}));
+
+  // Wildcard and index paths nested under Case 6 inherit the StringWriter scope: a lone
+  // surrogate in a nested string nulls the row, a valid pair stays raw ($[*].a[*]).
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(
+    expected_column({std::string(), R"([["😀"],["ok"]])"}, {false, true}),
+    *run({"[{\"a\":[\"\\uD800\"]},{\"a\":[\"ok\"]}]",
+          "[{\"a\":[\"\\uD83D\\uDE00\"]},{\"a\":[\"ok\"]}]"},
+         {wildcard_path(), named_path("a"), wildcard_path()}));
+
+  // An index path under Case 6 ($[*][0] on a 2D array) keeps the scope too: the lone surrogate
+  // nulls, a valid pair stays raw.
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(
+    expected_column({std::string(), R"(["😀","ok"])"}, {false, true}),
+    *run({"[[\"\\uD800\"],[\"ok\"]]", "[[\"\\uD83D\\uDE00\"],[\"ok\"]]"},
+         {wildcard_path(), index_path(0)}));
+
+  // FLATTEN entered inside Case 6 keeps the raw-value scope for its own descendants.
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(
+    expected_column({std::string(), R"([["😀","ok"]])"}, {false, true}),
+    *run({"[[{\"a\":[\"\\uD800\",\"ok\"]}]]", "[[{\"a\":[\"\\uD83D\\uDE00\",\"ok\"]}]]"},
+         {wildcard_path(), wildcard_path(), wildcard_path(), named_path("a"), wildcard_path()}));
+}
+
 TEST_F(GetJsonObjectTest, PathEval_IndexAndWildcardPastInnerArrayEnd)
 {
   // $[*][1][*]: the quoted branch after an index. Element [1] has no index 1 and must fail
@@ -1407,8 +1471,9 @@ TEST_F(GetJsonObjectTest, MergedRouteEdgeCaseParity)
 
 TEST_F(GetJsonObjectTest, MergedRouteCompactContainerRawEligibility)
 {
-  // certify_raw_subtree's fallback branches: -0, floats, unicode/slash escapes, unquoted keys
-  // and control bytes fall back to the writer; compact canonical containers borrow raw bytes.
+  // certify_raw_subtree's fallback branches: -0, floats, unicode/slash escapes, unquoted keys,
+  // control bytes and astral characters fall back to the writer; compact canonical containers
+  // borrow raw bytes.
   // Sample rows stay healthy so the container rows actually execute the merged route.
   using container_case = std::pair<char const*, std::string>;
   std::array const cases{
@@ -1416,8 +1481,9 @@ TEST_F(GetJsonObjectTest, MergedRouteCompactContainerRawEligibility)
     container_case{R"({"w":{"f":1.50}})", R"({"f":1.5})"},
     container_case{R"({"w":{"s":"a\/b"}})", R"({"s":"a/b"})"},
     container_case{R"({'w':{'q':1}})", R"({"q":1})"},
-    container_case{R"({"w":["\u0001"]})", std::string(R"([")") + '\x01' + R"("])"},
-    container_case{R"({"w":{"s":"q\"\\\n","u":"é"}})", R"({"s":"q\"\\\n","u":"é"})"}};
+    container_case{R"({"w":["\u0001"]})", R"(["\u0001"])"},
+    container_case{R"({"w":{"s":"q\"\\\n","u":"é"}})", R"({"s":"q\"\\\n","u":"é"})"},
+    container_case{R"({"w":["😀"]})", R"(["\uD83D\uDE00"])"}};
   auto const healthy = R"({"w":{"v":1},"pad":")" + std::string(200, 'p') + "\"}";
   multi_paths const paths(8, named({"w"}));
   for (auto const& [row, expected] : cases) {
@@ -1441,6 +1507,46 @@ TEST_F(GetJsonObjectTest, MergedRouteCompactContainerRawEligibility)
     }
     CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(expected_column(values, valid), *merged[0]);
   }
+}
+
+TEST_F(GetJsonObjectTest, MergedRouteLoneSurrogateLeafNullsRow)
+{
+  // A lone surrogate in a named leaf string nulls its row on the merged route exactly like the
+  // general route: Spark's raw write throws on the split surrogate. Clean 4-ASCII bodies in the
+  // same compact containers certify raw (the scan's StopOnHighBit run is ASCII-only by
+  // construction). Lone-surrogate rows are never sampled rows, so the scan's admission stays
+  // healthy and the merged walk actually executes.
+  auto const healthy = R"({"w":"clean","pad":")" + std::string(200, 'p') + "\"}";
+  auto const lone    = R"({"w":"\uD800"})";
+  auto const ascii4  = R"({"w":"abcd"})";
+  std::vector<std::string> rows;
+  std::vector<std::string> values;
+  std::vector<bool> valid;
+  rows.reserve(64);
+  values.reserve(64);
+  valid.reserve(64);
+  for (int r = 0; r < 64; ++r) {
+    if (r % 9 == 0) {
+      rows.push_back(healthy);
+      values.push_back("clean");
+      valid.push_back(true);
+    } else if (r % 2 == 0) {
+      rows.push_back(lone + std::string(healthy.size() - std::strlen(lone), ' '));
+      values.emplace_back();
+      valid.push_back(false);
+    } else {
+      rows.push_back(ascii4 + std::string(healthy.size() - std::strlen(ascii4), ' '));
+      values.push_back("abcd");
+      valid.push_back(true);
+    }
+  }
+  auto const col   = col_from(rows);
+  auto const input = cudf::strings_column_view{col};
+  multi_paths const paths(8, named({"w"}));
+  auto const merged = routed(input, paths, std::vector<char>(8, 1));
+  auto const oracle = cudf_spark_jni::get_json_object(input, paths.front());
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*oracle, *merged[0]);
+  CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(expected_column(values, valid), *merged[0]);
 }
 
 TEST_F(GetJsonObjectTest, MergedRouteDeepPairRowsParity)

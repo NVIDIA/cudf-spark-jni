@@ -34,8 +34,15 @@ namespace cudf_spark_jni {
 enum class escape_style {
   // Omits quotes and decodes escapes, e.g. \r becomes one carriage-return byte.
   UNESCAPED,
-  // Adds quotes and re-escapes: a lone double quote becomes four bytes; Unicode stays decoded.
-  ESCAPED
+  // Adds quotes and re-escapes: a lone double quote becomes four bytes, a control char takes its
+  // short or \u00XX form, and a surrogate code unit re-emits as an uppercase \uXXXX escape, while
+  // other Unicode stays decoded.
+  ESCAPED,
+  // Jackson's StringWriter buffer: identical escaping to ESCAPED (quotes plus `"`/`\`/control
+  // re-escapes) except surrogates and astral UTF-8, where a valid surrogate pair encodes as raw
+  // 4-byte UTF-8 and write_string_quoted_checked rejects any lone surrogate on the cold escape
+  // tail, matching UTF8JsonGenerator throwing on writeRawValue and Spark nulling the row.
+  RAW
 };
 
 // Increasing this limit requires widening context_stack.
@@ -1027,6 +1034,11 @@ struct utf8 {
   }
 };
 
+struct cold_fmt;
+template <bool>
+struct cold_fmt_resolver {
+  using type = cold_fmt;
+};
 }  // namespace detail
 
 /**
@@ -1034,6 +1046,9 @@ struct utf8 {
  * accepted, but whitespace is only space, tab, CR or LF. Scans accept bytes at or above 0x80
  * without UTF-8 validation; the writer rewrites a malformed run to U+FFFD and field-name
  * matching compares it as U+FFFD, mirroring the JDK decoder Spark reads every document through.
+ * The escaped writer additionally re-emits astral characters and every surrogate code unit as
+ * uppercase \uXXXX escapes, while the raw write gates reject lone `\uXXXX` surrogates for row
+ * nulling without taxing tokenization.
  * Valid strings: "\"" , '\'' , '\"' , "\'" and bare ' or "; ASCII control chars [0, 32) are
  * accepted inside strings. Numbers accept -0 and 1e01, but reject 01, +1, 1., 1e and 1e+.
  * Success covers the first root value; trailing bytes after a root string or container are
@@ -1044,6 +1059,8 @@ struct utf8 {
  */
 template <bool CoopSkip = false>
 class json_parser_impl {
+  friend struct detail::cold_fmt;
+
  public:
   __device__ inline explicit json_parser_impl(char_range _chars)
     : chars(_chars), curr_pos(0), current_token(json_token::INIT), max_depth_exceeded(false)
@@ -1087,6 +1104,50 @@ class json_parser_impl {
   static __device__ inline bool is_whitespace(char c)
   {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+  }
+
+  // Computes an uppercase hex digit without a local lookup table, avoiding per-call local-memory
+  // array initialization stores in device SASS.
+  static __device__ __forceinline__ char uppercase_hex_digit(unsigned int nibble)
+  {
+    return static_cast<char>(nibble < 10u ? ('0' + nibble) : ('A' + (nibble - 10u)));
+  }
+
+  // Writes one UTF-16 code unit as an uppercase \uXXXX escape; Jackson's hex digits are uppercase
+  // by default. Always six bytes, so sizing and writing agree without a destination.
+  static __device__ inline int write_unicode_escape(uint16_t code_unit, char* output)
+  {
+    if (output != nullptr) {
+      output[0] = '\\';
+      output[1] = 'u';
+      output[2] = uppercase_hex_digit((code_unit >> 12) & 0x0Fu);
+      output[3] = uppercase_hex_digit((code_unit >> 8) & 0x0Fu);
+      output[4] = uppercase_hex_digit((code_unit >> 4) & 0x0Fu);
+      output[5] = uppercase_hex_digit(code_unit & 0x0Fu);
+    }
+    return 6;
+  }
+
+  // Write the sequence `str` starts on, advancing both `str` and `copy_destination`; `str` must
+  // not be empty. A null `copy_destination` sizes without writing, so the sizing and writing
+  // passes return the same count. A sequence the decoder accepts copies through unchanged when
+  // unquoted or under `raw_mode`; a malformed one emits the three replacement bytes in every mode,
+  // so one input byte can become three. Under quoted non-raw output (ESCAPED) a valid astral
+  // character re-emits as its surrogate-pair escape, turning four input bytes into twelve.
+  template <bool Quoted, bool AllowRaw = false>
+  static __device__ inline int write_utf8_sequence(char_range_reader& str,
+                                                   char*& copy_destination,
+                                                   [[maybe_unused]] bool raw_mode = false)
+  {
+    using cold         = typename detail::cold_fmt_resolver<CoopSkip>::type;
+    uint64_t const res = cold::template write_utf8_sequence_cold<Quoted, AllowRaw>(
+      str.data(), str.size(), copy_destination, raw_mode);
+    int const consumed = static_cast<int>(res >> 32);
+    int const written  = static_cast<int>(res & 0xFFFFFFFFu);
+    // Advance unconditionally so the sizing and writing passes stay in lock step.
+    str.advance(consumed);
+    if (copy_destination != nullptr) { copy_destination += written; }
+    return written;
   }
 
   __device__ inline void skip_whitespaces()
@@ -1216,34 +1277,6 @@ class json_parser_impl {
     }
   }
 
-  // Requires a control byte below 32: NUL becomes \u0000; a null output only counts bytes.
-  static __device__ inline int escape_char(unsigned char c, char* output)
-  {
-    char letter = 0;
-    switch (c) {
-      case 8: letter = 'b'; break;
-      case 9: letter = 't'; break;
-      case 10: letter = 'n'; break;
-      case 12: letter = 'f'; break;
-      case 13: letter = 'r'; break;
-      default: break;
-    }
-    if (output != nullptr) {
-      output[0] = '\\';
-      if (letter != 0) {
-        output[1] = letter;
-      } else {
-        constexpr char hex[] = "0123456789ABCDEF";
-        output[1]            = 'u';
-        output[2]            = '0';
-        output[3]            = '0';
-        output[4]            = hex[c >> 4];
-        output[5]            = hex[c & 0x0F];
-      }
-    }
-    return letter != 0 ? 2 : 6;
-  }
-
   /**
    * Advances to the first quote/backslash without consuming it; aligned loads skip ordinary runs.
    * The aligned head word must be readable, including bytes before the cursor; tails stay in range.
@@ -1359,21 +1392,30 @@ class json_parser_impl {
 
   /**
    * Decodes a previously validated quoted token and consumes its closing quote in the local reader.
-   * A null destination only counts bytes. UNESCAPED omits quotes; ESCAPED emits double quotes and
-   * re-escapes controls and simple escapes. Unicode escapes decode in either style.
+   * A null destination only counts bytes. UNESCAPED omits quotes; ESCAPED and RAW emit double
+   * quotes and re-escape controls, simple escapes, and decoded quotes and backslashes. Unicode
+   * escapes decode in either style, except that under ESCAPED every surrogate code unit re-emits
+   * as its own uppercase escape and a decoded quote, backslash, or control re-escapes. RAW matches
+   * ESCAPED except for surrogates: a valid pair or raw 4-byte astral sequence writes raw UTF-8,
+   * and write_string_quoted_checked / write_string_raw_checked reject any lone surrogate on the
+   * cold tail so the row nulls before expanding further bytes.
    * Every sequence the JDK UTF-8 decoder accepts copies through unchanged; a malformed run
    * rewrites to the three U+FFFD bytes in both styles, so the output can outgrow the token.
    * Invalid input can return a partial byte count; callers must validate before using this writer.
    */
-  static __device__ inline int write_string(char_range_reader& str,
-                                            char* copy_destination,
-                                            escape_style w_style)
+  // `Quoted` folds all quote and ASCII/control escape decisions at compile time; `AllowRaw`
+  // enables runtime suppression of surrogate/astral re-escaping only on cold non-ASCII/unicode
+  // branches so the ASCII fast path stays branch-free and shared between ESCAPED and RAW.
+  template <bool Quoted, bool AllowRaw = false>
+  static __device__ inline int write_string_impl(char_range_reader& str,
+                                                 char* copy_destination,
+                                                 bool raw_mode = false)
   {
     if (str.is_empty()) { return 0; }
     char const quote_char = str.current_char();
     int output_size_bytes = 0;
 
-    if (escape_style::ESCAPED == w_style) {
+    if constexpr (Quoted) {
       output_size_bytes++;
       if (nullptr != copy_destination) { *copy_destination++ = '"'; }
     }
@@ -1382,9 +1424,7 @@ class json_parser_impl {
 
     // A double quote inside single quotes must stop the copy so quoted output can escape it.
     {
-      bool const stop_on_plain_quote = (escape_style::ESCAPED == w_style);
-      int const copied =
-        swar_safe_run<true, true>(str, copy_destination, quote_char, stop_on_plain_quote);
+      int const copied = swar_safe_run<true, true>(str, copy_destination, quote_char, Quoted);
       output_size_bytes += copied;
       if (copy_destination != nullptr) { copy_destination += copied; }
     }
@@ -1395,18 +1435,21 @@ class json_parser_impl {
       if (c == quote_char) {
         str.next();
 
-        if (escape_style::ESCAPED == w_style) {
+        if constexpr (Quoted) {
           output_size_bytes++;
           if (nullptr != copy_destination) { *copy_destination++ = '"'; }
         }
 
         return output_size_bytes;
       } else if (v >= 0 && v < 32) {
-        if (escape_style::UNESCAPED == w_style) {
+        if constexpr (!Quoted) {
+          // UNESCAPED copies the raw control byte; the re-serialized forms escape it.
           output_size_bytes++;
           if (copy_destination != nullptr) { *copy_destination++ = str.current_char(); }
         } else {
-          int const escape_chars = escape_char(str.current_char(), copy_destination);
+          using cold = typename detail::cold_fmt_resolver<CoopSkip>::type;
+          int const escape_chars =
+            cold::escape_char(static_cast<unsigned char>(str.current_char()), copy_destination);
           if (copy_destination != nullptr) { copy_destination += escape_chars; }
           output_size_bytes += escape_chars;
         }
@@ -1416,23 +1459,19 @@ class json_parser_impl {
         str.next();
         char_range_reader to_match(char_range::null());
         bool matched_field_name{false};
-        if (!try_skip_escape_part(
-              str, to_match, copy_destination, w_style, output_size_bytes, matched_field_name)) {
+        if (!try_skip_escape_part<Quoted, AllowRaw>(
+              str, to_match, copy_destination, output_size_bytes, matched_field_name, raw_mode)) {
           return output_size_bytes;
         }
       } else if (static_cast<unsigned char>(c) >= 0x80) {
-        auto const packed =
-          detail::utf8::write_utf8_sequence_packed(str.data(), str.size(), copy_destination);
-        int const consumed = static_cast<int>(packed >> 8);
-        int const written  = static_cast<int>(packed & 0xFFu);
-        if (copy_destination != nullptr) { copy_destination += written; }
-        str.advance(consumed);
-        output_size_bytes += written;
+        output_size_bytes += write_utf8_sequence<Quoted, AllowRaw>(str, copy_destination, raw_mode);
       } else {
         // Quoted output escapes a double quote inside single quotes: 'A"' becomes "A\"".
-        if ('\"' == c && escape_style::ESCAPED == w_style) {
-          if (copy_destination != nullptr) { *copy_destination++ = '\\'; }
-          output_size_bytes++;
+        if constexpr (Quoted) {
+          if ('\"' == c) {
+            if (copy_destination != nullptr) { *copy_destination++ = '\\'; }
+            output_size_bytes++;
+          }
         }
 
         if (copy_destination != nullptr) { *copy_destination++ = c; }
@@ -1442,6 +1481,73 @@ class json_parser_impl {
     }
 
     return output_size_bytes;
+  }
+
+  template <escape_style Style>
+  static __device__ inline int write_string(char_range_reader& str, char* copy_destination)
+  {
+    return write_string_impl < Style != escape_style::UNESCAPED,
+           Style == escape_style::RAW > (str, copy_destination, Style == escape_style::RAW);
+  }
+
+  // Decodes a validated quoted string (ESCAPED, or RAW when AllowRaw && raw_mode) in one SWAR
+  // pass on the pure-ASCII fast path with zero raw_mode branching. Any escape, control, non-ASCII
+  // byte, or plain double quote inside single quotes routes to detail::cold_fmt's out-of-line
+  // tail, which under AllowRaw && raw_mode rejects an unpaired `\uXXXX` surrogate before
+  // expanding further bytes and returns {false, bytes_written} so callers keep the exact written
+  // extent for OOB retry sizing.
+  template <bool AllowRaw = false>
+  static __device__ inline cuda::std::pair<bool, int> write_string_quoted_checked(
+    char_range_reader& str, char* copy_destination, [[maybe_unused]] bool raw_mode = false)
+  {
+    if (str.is_empty()) { return {true, 0}; }
+    char const quote_char = str.current_char();
+    int output_size_bytes = 1;
+    if (nullptr != copy_destination) { *copy_destination++ = '"'; }
+    str.next();
+
+    int const copied = swar_safe_run<true, true>(str, copy_destination, quote_char, true);
+    output_size_bytes += copied;
+    if (copy_destination != nullptr) { copy_destination += copied; }
+
+    if (!str.is_empty() && str.current_char() == quote_char) {
+      str.next();
+      output_size_bytes++;
+      if (nullptr != copy_destination) { *copy_destination++ = '"'; }
+      return {true, output_size_bytes};
+    }
+
+    using cold     = typename detail::cold_fmt_resolver<CoopSkip>::type;
+    int const tail = cold::template write_quoted_string_tail<AllowRaw>(
+      str.data(), str.size(), quote_char, copy_destination, raw_mode);
+    if constexpr (AllowRaw) {
+      if (tail < 0) { return {false, output_size_bytes}; }
+    }
+    return {true, output_size_bytes + tail};
+  }
+
+  // Decodes a validated raw string leaf (UNESCAPED) in one pass on the pure-ASCII fast path and
+  // rejects any `\uXXXX` lone surrogate on the cold tail before expanding non-ASCII or escapes.
+  // Because `swar_safe_run<true, true>` copies only 1:1 ASCII bytes strictly shorter than the
+  // input row's slot, an early rejection leaves output_len unchanged (0-byte failure footprint)
+  // without risking out-of-bounds writes into adjacent rows.
+  static __device__ inline cuda::std::pair<bool, int> write_string_raw_checked(
+    char_range_reader& str, char* copy_destination)
+  {
+    if (str.is_empty()) { return {true, 0}; }
+    char const quote_char = str.current_char();
+    str.next();
+    int const copied = swar_safe_run<true, true>(str, copy_destination, quote_char, false);
+    if (!str.is_empty() && str.current_char() == quote_char) {
+      str.next();
+      return {true, copied};
+    }
+    using cold           = typename detail::cold_fmt_resolver<CoopSkip>::type;
+    char* const tail_dst = copy_destination != nullptr ? copy_destination + copied : nullptr;
+    int const tail =
+      cold::write_unescaped_string_tail(str.data(), str.size(), quote_char, tail_dst);
+    if (tail < 0) { return {false, 0}; }
+    return {true, copied + tail};
   }
 
   /**
@@ -1507,12 +1613,8 @@ class json_parser_impl {
 
         char* copy_dest_nullptr = nullptr;
         int output_size_bytes   = 0;
-        if (!try_skip_escape_part(str,
-                                  to_match,
-                                  copy_dest_nullptr,
-                                  escape_style::UNESCAPED,
-                                  output_size_bytes,
-                                  matched_field_name)) {
+        if (!try_skip_escape_part<false>(
+              str, to_match, copy_dest_nullptr, output_size_bytes, matched_field_name)) {
           return cuda::std::make_tuple(false, false, nullptr);
         }
       } else if (static_cast<unsigned char>(c) < 0x80) {
@@ -1556,19 +1658,21 @@ class json_parser_impl {
   }
 
   // Starts after a backslash; accepts escaped apostrophes/slashes and advances past the escape.
+  template <bool Quoted, bool AllowRaw = false>
   static __device__ inline bool try_skip_escape_part(char_range_reader& str,
                                                      char_range_reader& to_match,
                                                      char*& copy_dest,
-                                                     escape_style w_style,
                                                      int& output_size_bytes,
-                                                     bool& matched_field_name)
+                                                     bool& matched_field_name,
+                                                     bool raw_mode = false)
   {
     if (!str.is_empty()) {
       char const c = str.current_char();
       switch (c) {
         case '\"':
-          if (nullptr != copy_dest && escape_style::UNESCAPED == w_style) { *copy_dest++ = c; }
-          if (escape_style::ESCAPED == w_style) {
+          if constexpr (!Quoted) {
+            if (nullptr != copy_dest) { *copy_dest++ = c; }
+          } else {
             if (copy_dest != nullptr) {
               *copy_dest++ = '\\';
               *copy_dest++ = '"';
@@ -1587,8 +1691,9 @@ class json_parser_impl {
           matched_field_name = matched_field_name && try_match_char(to_match, c);
           return true;
         case '\\':
-          if (nullptr != copy_dest && escape_style::UNESCAPED == w_style) { *copy_dest++ = c; }
-          if (escape_style::ESCAPED == w_style) {
+          if constexpr (!Quoted) {
+            if (nullptr != copy_dest) { *copy_dest++ = c; }
+          } else {
             if (copy_dest != nullptr) {
               *copy_dest++ = '\\';
               *copy_dest++ = '\\';
@@ -1606,8 +1711,9 @@ class json_parser_impl {
           matched_field_name = matched_field_name && try_match_char(to_match, c);
           return true;
         case 'b':
-          if (nullptr != copy_dest && escape_style::UNESCAPED == w_style) { *copy_dest++ = '\b'; }
-          if (escape_style::ESCAPED == w_style) {
+          if constexpr (!Quoted) {
+            if (nullptr != copy_dest) { *copy_dest++ = '\b'; }
+          } else {
             if (copy_dest != nullptr) {
               *copy_dest++ = '\\';
               *copy_dest++ = 'b';
@@ -1619,8 +1725,9 @@ class json_parser_impl {
           matched_field_name = matched_field_name && try_match_char(to_match, '\b');
           return true;
         case 'f':
-          if (nullptr != copy_dest && escape_style::UNESCAPED == w_style) { *copy_dest++ = '\f'; }
-          if (escape_style::ESCAPED == w_style) {
+          if constexpr (!Quoted) {
+            if (nullptr != copy_dest) { *copy_dest++ = '\f'; }
+          } else {
             if (copy_dest != nullptr) {
               *copy_dest++ = '\\';
               *copy_dest++ = 'f';
@@ -1632,8 +1739,9 @@ class json_parser_impl {
           matched_field_name = matched_field_name && try_match_char(to_match, '\f');
           return true;
         case 'n':
-          if (nullptr != copy_dest && escape_style::UNESCAPED == w_style) { *copy_dest++ = '\n'; }
-          if (escape_style::ESCAPED == w_style) {
+          if constexpr (!Quoted) {
+            if (nullptr != copy_dest) { *copy_dest++ = '\n'; }
+          } else {
             if (copy_dest != nullptr) {
               *copy_dest++ = '\\';
               *copy_dest++ = 'n';
@@ -1645,8 +1753,9 @@ class json_parser_impl {
           matched_field_name = matched_field_name && try_match_char(to_match, '\n');
           return true;
         case 'r':
-          if (nullptr != copy_dest && escape_style::UNESCAPED == w_style) { *copy_dest++ = '\r'; }
-          if (escape_style::ESCAPED == w_style) {
+          if constexpr (!Quoted) {
+            if (nullptr != copy_dest) { *copy_dest++ = '\r'; }
+          } else {
             if (copy_dest != nullptr) {
               *copy_dest++ = '\\';
               *copy_dest++ = 'r';
@@ -1658,8 +1767,9 @@ class json_parser_impl {
           matched_field_name = matched_field_name && try_match_char(to_match, '\r');
           return true;
         case 't':
-          if (nullptr != copy_dest && escape_style::UNESCAPED == w_style) { *copy_dest++ = '\t'; }
-          if (escape_style::ESCAPED == w_style) {
+          if constexpr (!Quoted) {
+            if (nullptr != copy_dest) { *copy_dest++ = '\t'; }
+          } else {
             if (copy_dest != nullptr) {
               *copy_dest++ = '\\';
               *copy_dest++ = 't';
@@ -1672,7 +1782,21 @@ class json_parser_impl {
           return true;
         case 'u':
           str.next();
-          return try_skip_unicode(str, to_match, copy_dest, output_size_bytes, matched_field_name);
+          if constexpr (Quoted) {
+            using cold        = typename detail::cold_fmt_resolver<CoopSkip>::type;
+            int64_t const res = cold::template try_skip_unicode_write_cold<AllowRaw>(
+              str.data(), str.size(), copy_dest, raw_mode);
+            if (res < 0) { return false; }
+            int const consumed = static_cast<int>(static_cast<uint64_t>(res) >> 32);
+            int const written  = static_cast<int>(static_cast<uint64_t>(res) & 0xFFFFFFFFu);
+            str.advance(consumed);
+            if (copy_dest != nullptr) { copy_dest += written; }
+            output_size_bytes += written;
+            return true;
+          } else {
+            return try_skip_unicode<false>(
+              str, to_match, copy_dest, output_size_bytes, matched_field_name);
+          }
         default: return false;
       }
     } else {
@@ -1794,13 +1918,23 @@ class json_parser_impl {
   /**
    * Starts after \u; reads four hex digits.
    * Pairs a high surrogate only with an immediately following \u low surrogate.
-   * E.g. \uD83E\uDD66 becomes U+1F966; unpaired surrogates are encoded directly.
+   * E.g. \uD83E\uDD66 becomes U+1F966. Under UNESCAPED and RAW an unpaired surrogate is rejected
+   * by callers (write_string_raw_checked, write_string_quoted_checked, or
+   * raw_string_has_lone_surrogate) so Spark nulls the row instead of writing invalid UTF-8. Under
+   * ESCAPED every surrogate code unit, valid pair or not, re-emits as its own uppercase \uXXXX
+   * escape, and a decoded quote, backslash, or control re-escapes, so the re-serialized output is
+   * valid JSON. Under RAW a valid pair writes the same four UTF-8 bytes as UNESCAPED. A lone
+   * surrogate also matches no field name: Spark compares names as UTF-16 code unit sequences, and
+   * the decoded character this writer would emit cannot round-trip through UTF-8, so no query key
+   * can contain it.
    */
+  template <bool Quoted, bool AllowRaw = false>
   static __device__ bool try_skip_unicode(char_range_reader& str,
                                           char_range_reader& to_match,
                                           char*& copy_dest,
                                           int& output_size_bytes,
-                                          bool& matched_field_name)
+                                          bool& matched_field_name,
+                                          [[maybe_unused]] bool raw_mode = false)
   {
     cudf::char_utf8 code_point = 0;
     for (size_t i = 0; i < 4; i++) {
@@ -1810,6 +1944,10 @@ class json_parser_impl {
       if (!is_hex_digit(c)) { return false; }
       code_point = (code_point * 16) + hex_value(c);
     }
+
+    uint16_t const first_code_unit = Quoted ? static_cast<uint16_t>(code_point) : uint16_t{0};
+    bool has_surrogate_pair        = false;
+    uint16_t low_code_unit         = 0;
 
     if (code_point >= 0xD800 && code_point <= 0xDBFF) {
       if (str.size() >= 6) {
@@ -1821,6 +1959,10 @@ class json_parser_impl {
             low_surrogate = (low_surrogate * 16) + hex_value(c);
           }
           if (low_surrogate >= 0xDC00 && low_surrogate <= 0xDFFF) {
+            if constexpr (Quoted) {
+              low_code_unit      = static_cast<uint16_t>(low_surrogate);
+              has_surrogate_pair = true;
+            }
             code_point = 0x10000 + ((code_point - 0xD800) << 10) + (low_surrogate - 0xDC00);
             str.next();
             str.next();
@@ -1833,13 +1975,46 @@ class json_parser_impl {
       }
     }
 
+    // Jackson escapes every surrogate code unit, pair or not, so re-emit the units rather than
+    // the decoded character. Twelve bytes for a pair is this writer's largest expansion.
+    if constexpr (Quoted) {
+      if ((!AllowRaw || !raw_mode) &&
+          (has_surrogate_pair || (first_code_unit >= 0xD800 && first_code_unit <= 0xDFFF))) {
+        auto const first_size = write_unicode_escape(first_code_unit, copy_dest);
+        if (copy_dest != nullptr) { copy_dest += first_size; }
+        output_size_bytes += first_size;
+        if (has_surrogate_pair) {
+          auto const second_size = write_unicode_escape(low_code_unit, copy_dest);
+          if (copy_dest != nullptr) { copy_dest += second_size; }
+          output_size_bytes += second_size;
+        }
+        return true;
+      }
+      if (code_point == '"' || code_point == '\\') {
+        output_size_bytes += 2;
+        if (copy_dest != nullptr) {
+          *copy_dest++ = '\\';
+          *copy_dest++ = static_cast<char>(code_point);
+        }
+        return true;
+      }
+      if (code_point < 32) {
+        using cold = typename detail::cold_fmt_resolver<CoopSkip>::type;
+        auto const escaped_size =
+          cold::escape_char(static_cast<unsigned char>(code_point), copy_dest);
+        output_size_bytes += escaped_size;
+        if (copy_dest != nullptr) { copy_dest += escaped_size; }
+        return true;
+      }
+    }
+
     auto utf_char = codepoint_to_utf8(code_point);
     // One decoded code point, including a combined surrogate pair, needs at most four UTF-8 bytes.
     char buff[4];
     cudf::size_type const bytes = from_char_utf8(utf_char, buff);
     output_size_bytes += bytes;
 
-    // Decoded bytes are not re-escaped, even for quotes, backslashes or controls.
+    // Decoded bytes are not re-escaped further.
     if (nullptr != copy_dest) {
       for (cudf::size_type i = 0; i < bytes; i++) {
         *copy_dest++ = buff[i];
@@ -2196,72 +2371,78 @@ class json_parser_impl {
   /**
    * Returns bytes written or counted for the current token without advancing parser state.
    * A null destination only counts bytes; strings follow style, numbers normalize in either style.
-   * UNESCAPED omits quotes; ESCAPED emits double quotes and re-escapes controls and simple escapes.
+   * UNESCAPED omits quotes; ESCAPED and RAW emit double quotes and re-escape controls, simple
+   * escapes, and decoded quotes and backslashes; under ESCAPED every surrogate code unit re-emits
+   * as its own escape while RAW writes a valid pair or raw astral sequence as raw UTF-8.
    * Unicode escapes decode in either style.
    * E.g. \u4E2D\u56FD becomes six bytes: E4 B8 AD E5 9B BD; quoted output adds two bytes.
    * ESCAPED: a lone double quote becomes four bytes (quote, backslash, quote, quote).
    * Integer -0 becomes 0; floats normalize through double, e.g. 200.000 becomes 200.0.
    * Other integers retain their spelling; INIT, ERROR and SUCCESS produce zero bytes.
    */
-  __device__ cudf::size_type write_token_text(char* destination, escape_style style) const
+  template <bool AllowRaw = false>
+  __device__ cuda::std::pair<bool, cudf::size_type> write_token_text(char* destination,
+                                                                     bool raw_mode = false) const
   {
     switch (current_token) {
-      case json_token::VALUE_TRUE: return write_lit(destination, "true", 4);
-      case json_token::VALUE_FALSE: return write_lit(destination, "false", 5);
-      case json_token::VALUE_NULL: return write_lit(destination, "null", 4);
+      case json_token::VALUE_TRUE: return {true, write_lit(destination, "true", 4)};
+      case json_token::VALUE_FALSE: return {true, write_lit(destination, "false", 5)};
+      case json_token::VALUE_NULL: return {true, write_lit(destination, "null", 4)};
       case json_token::VALUE_NUMBER_INT:
         if (number_len() == 2 && chars[current_token_start_pos] == '-' &&
             chars[current_token_start_pos + 1] == '0') {
           if (nullptr != destination) *destination++ = '0';
-          return 1;
+          return {true, 1};
         }
         if (nullptr != destination) {
           for (cudf::size_type i = 0; i < number_len(); ++i) {
             *destination++ = chars[current_token_start_pos + i];
           }
         }
-        return number_len();
+        return {true, number_len()};
       case json_token::VALUE_NUMBER_FLOAT: {
-        // Floats can expand: 1E308 becomes 1.0E308; 0.003 stays 0.003, but 0.0003 becomes 3.0E-4.
-        // Trailing zeros drop: 351.980 becomes 351.98; 0.0000000000003 becomes 3.0E-13.
-        // Large finite values also normalize: 12345678900000000000.0 becomes 1.23456789E19.
-        // Even raw output quotes overflow: 1.0E309 becomes "Infinity", -1E309 becomes "-Infinity".
-        double d_value =
-          cudf::strings::detail::stod(chars.slice_sv(current_token_start_pos, number_len()));
-        return cudf_spark_jni::ftos_converter::double_normalization(d_value, destination);
+        using cold = typename detail::cold_fmt_resolver<CoopSkip>::type;
+        return {true,
+                cold::write_float_token(
+                  chars.data() + current_token_start_pos, number_len(), destination)};
       }
       case json_token::VALUE_STRING:
       case json_token::FIELD_NAME: {
         char_range_reader reader(current_range());
-        return write_string(reader, destination, style);
+        return write_string_quoted_checked<AllowRaw>(reader, destination, raw_mode);
       }
       case json_token::START_ARRAY:
         if (nullptr != destination) { *destination++ = '['; }
-        return 1;
+        return {true, 1};
       case json_token::END_ARRAY:
         if (nullptr != destination) { *destination++ = ']'; }
-        return 1;
+        return {true, 1};
       case json_token::START_OBJECT:
         if (nullptr != destination) { *destination++ = '{'; }
-        return 1;
+        return {true, 1};
       case json_token::END_OBJECT:
         if (nullptr != destination) { *destination++ = '}'; }
-        return 1;
+        return {true, 1};
       case json_token::SUCCESS:
       case json_token::ERROR:
-      case json_token::INIT: return 0;
+      case json_token::INIT: return {true, 0};
     }
-    return 0;
+    return {true, 0};
   }
 
   /**
    * Serializes one value with normalized tokens and separators, not a verbatim source copy.
    * A null destination counts bytes; containers advance to their matching close token.
+   * When AllowRaw is true and raw_mode is set (Case 6's StringWriter scope), a lone surrogate in
+   * any string leaf or field name fails the copy the way Spark's writeRawValue does; when AllowRaw
+   * is false (ESCAPED-only routes), the lone-surrogate gates compile out completely.
    * Returns {false, sum_copy_len} when the copy itself fails midway through a container — the
    * count covers the bytes written before the error and must reach the out-of-bound check —
    * and {false, 0} for invalid tokens or malformed children; partial writes are invalid.
    */
-  __device__ cuda::std::pair<bool, size_t> copy_current_structure(char* copy_to)
+  template <bool AllowRaw = false>
+  __device__ cuda::std::pair<bool, size_t> copy_current_structure(char* copy_to,
+                                                                  bool raw_mode = false)
   {
     switch (current_token) {
       case json_token::INIT:
@@ -2276,18 +2457,17 @@ class json_parser_impl {
       case json_token::VALUE_TRUE:
       case json_token::VALUE_FALSE:
       case json_token::VALUE_NULL: {
-        size_t copy_len = write_token_text(copy_to, escape_style::ESCAPED);
-        return {true, copy_len};
+        auto const [ok, copy_len] = write_token_text<AllowRaw>(copy_to, raw_mode);
+        return {ok, static_cast<size_t>(copy_len)};
       }
       case json_token::START_ARRAY:
       case json_token::START_OBJECT: {
         // The matching end token lowers stack_size by one from this saved depth.
-        size_t sum_copy_len   = 0;
+        size_t sum_copy_len   = 1;
         int backup_stack_size = stack_size;
-
-        int len = write_token_text(copy_to, escape_style::ESCAPED);
-        sum_copy_len += len;
-        if (nullptr != copy_to) { copy_to += len; }
+        if (nullptr != copy_to) {
+          *copy_to++ = (current_token == json_token::START_ARRAY) ? '[' : '{';
+        }
 
         while (true) {
           char separator = 0;
@@ -2304,8 +2484,11 @@ class json_parser_impl {
             sum_copy_len++;
             if (nullptr != copy_to) { *copy_to++ = separator; }
           }
-          len = write_token_text(copy_to, escape_style::ESCAPED);
+          auto const [ok, len] = write_token_text<AllowRaw>(copy_to, raw_mode);
           sum_copy_len += len;
+          if constexpr (AllowRaw) {
+            if (!ok) { return {false, sum_copy_len}; }
+          }
           if (nullptr != copy_to) { copy_to += len; }
 
           if (backup_stack_size - 1 == stack_size) { return {true, sum_copy_len}; }
@@ -2382,5 +2565,284 @@ class json_parser_impl {
 
 // General evaluation uses the serial specialization.
 using json_parser = json_parser_impl<>;
+
+namespace detail {
+
+// Out-of-line cold formatters and lone-surrogate scanners kept in a non-templated struct whose
+// mangled prefix sorts after json_parser_impl, evaluate_path, and json_generator in ptxas `.text`
+// layout, preventing cold code from interleaving between hot parser subfunctions and causing
+// L1/L1.5 I-cache set conflicts. In-class definitions carry implicit COMDAT linkage across TUs
+// without writing `inline`, and scalar/pointer by-value parameters avoid local-memory escapes.
+struct cold_fmt {
+  // Requires a control byte below 32: NUL becomes \u0000; a null output only counts bytes.
+  static __device__ __noinline__ int escape_char(unsigned char c, char* output)
+  {
+    char letter = 0;
+    switch (c) {
+      case 8: letter = 'b'; break;
+      case 9: letter = 't'; break;
+      case 10: letter = 'n'; break;
+      case 12: letter = 'f'; break;
+      case 13: letter = 'r'; break;
+      default: break;
+    }
+    if (output != nullptr) {
+      output[0] = '\\';
+      if (letter != 0) {
+        output[1] = letter;
+      } else {
+        output[1] = 'u';
+        output[2] = '0';
+        output[3] = '0';
+        output[4] = json_parser::uppercase_hex_digit((c >> 4) & 0x0Fu);
+        output[5] = json_parser::uppercase_hex_digit(c & 0x0Fu);
+      }
+    }
+    return letter != 0 ? 2 : 6;
+  }
+
+  static __device__ __noinline__ cudf::size_type write_float_token(char const* data,
+                                                                   cudf::size_type len,
+                                                                   char* destination)
+  {
+    // Floats can expand: 1E308 becomes 1.0E308; 0.003 stays 0.003, but 0.0003 becomes 3.0E-4.
+    // Trailing zeros drop: 351.980 becomes 351.98; 0.0000000000003 becomes 3.0E-13.
+    // Large finite values also normalize: 12345678900000000000.0 becomes 1.23456789E19.
+    // Even raw output quotes overflow: 1.0E309 becomes "Infinity", -1E309 becomes "-Infinity".
+    double const d_value = cudf::strings::detail::stod(cudf::string_view{data, len});
+    return cudf_spark_jni::ftos_converter::double_normalization(d_value, destination);
+  }
+
+  // Returns packed (consumed << 32) | written in a scalar register.
+  template <bool Quoted, bool AllowRaw = false>
+  static __device__ __noinline__ uint64_t write_utf8_sequence_cold(char const* data,
+                                                                   cudf::size_type size,
+                                                                   char* copy_destination,
+                                                                   [[maybe_unused]] bool raw_mode)
+  {
+    char_range_reader str{char_range{data, size}};
+    auto const lead = static_cast<unsigned char>(str.current_char());
+
+    if (detail::utf8::is_plain_two_byte(str, lead)) {
+      if (copy_destination != nullptr) {
+        copy_destination[0] = str[0];
+        copy_destination[1] = str[1];
+      }
+      return (uint64_t{2} << 32) | uint64_t{2};
+    }
+    if (detail::utf8::is_plain_three_byte(str, lead)) {
+      if (copy_destination != nullptr) {
+        copy_destination[0] = str[0];
+        copy_destination[1] = str[1];
+        copy_destination[2] = str[2];
+      }
+      return (uint64_t{3} << 32) | uint64_t{3};
+    }
+
+    auto const sequence = detail::utf8::classify_utf8_sequence(str);
+    uint32_t written    = 0;
+    if (sequence.malformed) {
+      if (copy_destination != nullptr) {
+        copy_destination[0] = detail::utf8::replacement_b0;
+        copy_destination[1] = detail::utf8::replacement_b1;
+        copy_destination[2] = detail::utf8::replacement_b2;
+      }
+      written = 3;
+    } else {
+      if constexpr (Quoted) {
+        if ((!AllowRaw || !raw_mode) && sequence.length == 4) {
+          // A valid four-byte sequence is exactly an astral character; write its surrogate pair
+          // the way Jackson re-emits one.
+          uint32_t const code_point =
+            (static_cast<uint32_t>(static_cast<unsigned char>(str[0]) & 0x07) << 18) |
+            (static_cast<uint32_t>(static_cast<unsigned char>(str[1]) & 0x3F) << 12) |
+            (static_cast<uint32_t>(static_cast<unsigned char>(str[2]) & 0x3F) << 6) |
+            (static_cast<uint32_t>(static_cast<unsigned char>(str[3]) & 0x3F));
+          uint32_t const surrogate_offset = code_point - 0x0001'0000u;
+          auto const high_size            = json_parser::write_unicode_escape(
+            static_cast<uint16_t>(0xD800u + (surrogate_offset >> 10)), copy_destination);
+          char* next_dst = copy_destination != nullptr ? copy_destination + high_size : nullptr;
+          auto const low_size = json_parser::write_unicode_escape(
+            static_cast<uint16_t>(0xDC00u + (surrogate_offset & 0x3FFu)), next_dst);
+          return (static_cast<uint64_t>(static_cast<uint32_t>(sequence.length)) << 32) |
+                 static_cast<uint32_t>(high_size + low_size);
+        }
+      }
+      if (copy_destination != nullptr) {
+        for (cudf::size_type i = 0; i < sequence.length; ++i) {
+          copy_destination[i] = str[i];
+        }
+      }
+      written = static_cast<uint32_t>(sequence.length);
+    }
+
+    return (static_cast<uint64_t>(static_cast<uint32_t>(sequence.length)) << 32) | written;
+  }
+
+  // Out-of-line quoted \uXXXX writer (to_match is always null). Returns packed
+  // (consumed << 32) | written, or -1 on a malformed escape.
+  template <bool AllowRaw = false>
+  static __device__ __noinline__ int64_t try_skip_unicode_write_cold(char const* data,
+                                                                     cudf::size_type size,
+                                                                     char* copy_dest,
+                                                                     [[maybe_unused]] bool raw_mode)
+  {
+    char_range_reader str{char_range{data, size}};
+    char_range_reader to_match{char_range::null()};
+    char* dest_cur          = copy_dest;
+    int output_size_bytes   = 0;
+    bool matched_field_name = false;
+    if (!json_parser::try_skip_unicode<true, AllowRaw>(
+          str, to_match, dest_cur, output_size_bytes, matched_field_name, raw_mode)) {
+      return -1;
+    }
+    uint32_t const consumed = static_cast<uint32_t>(str.data() - data);
+    return static_cast<int64_t>((static_cast<uint64_t>(consumed) << 32) |
+                                static_cast<uint32_t>(output_size_bytes));
+  }
+
+  // Scans a validated JSON string slice (inside the opening quote, stopping at `quote_char`) and
+  // returns true iff any `\uXXXX` escape decodes to an unpaired UTF-16 surrogate.
+  static __device__ __noinline__ bool raw_string_has_lone_surrogate(char const* data,
+                                                                    cudf::size_type size,
+                                                                    char quote_char)
+  {
+    auto const parse_hex4 = [](char const* p) -> uint16_t {
+      return static_cast<uint16_t>((static_cast<uint32_t>(json_parser::hex_value(p[0])) << 12) |
+                                   (static_cast<uint32_t>(json_parser::hex_value(p[1])) << 8) |
+                                   (static_cast<uint32_t>(json_parser::hex_value(p[2])) << 4) |
+                                   static_cast<uint32_t>(json_parser::hex_value(p[3])));
+    };
+    cudf::size_type i = 0;
+    while (i < size) {
+      char const c = data[i];
+      if (c == quote_char) { return false; }
+      if (c != '\\') {
+        ++i;
+        continue;
+      }
+      if (i + 1 >= size) { return false; }
+      if (data[i + 1] != 'u') {
+        // Consume both bytes of a simple escape so `\\uD800` is never mistaken for `\uD800`.
+        i += 2;
+        continue;
+      }
+      if (i + 6 > size) { return false; }
+      uint16_t const cu = parse_hex4(data + i + 2);
+      i += 6;
+      if (cu >= 0xD800u && cu <= 0xDBFFu) {
+        if (i + 6 <= size && data[i] == '\\' && data[i + 1] == 'u' &&
+            json_parser::is_hex_digit(data[i + 2]) && json_parser::is_hex_digit(data[i + 3]) &&
+            json_parser::is_hex_digit(data[i + 4]) && json_parser::is_hex_digit(data[i + 5])) {
+          uint16_t const low = parse_hex4(data + i + 2);
+          if (low >= 0xDC00u && low <= 0xDFFFu) {
+            i += 6;
+            continue;
+          }
+        }
+        return true;
+      }
+      if (cu >= 0xDC00u && cu <= 0xDFFFu) { return true; }
+    }
+    return false;
+  }
+
+  // Decodes the remainder of a validated UNESCAPED string starting at the first non-safe byte.
+  // Rejects any `\uXXXX` lone surrogate with -1 before writing further bytes.
+  static __device__ __noinline__ int write_unescaped_string_tail(char const* data,
+                                                                 cudf::size_type size,
+                                                                 char quote_char,
+                                                                 char* copy_destination)
+  {
+    if (raw_string_has_lone_surrogate(data, size, quote_char)) { return -1; }
+    char_range_reader str{char_range{data, size}};
+    int output_size_bytes = 0;
+    while (!str.is_empty()) {
+      char const c = str.current_char();
+      int const v  = static_cast<int>(c);
+      if (c == quote_char) {
+        str.next();
+        return output_size_bytes;
+      } else if (v >= 0 && v < 32) {
+        output_size_bytes++;
+        if (copy_destination != nullptr) { *copy_destination++ = c; }
+        str.next();
+      } else if ('\\' == c) {
+        str.next();
+        char_range_reader to_match(char_range::null());
+        bool matched_field_name{false};
+        if (!json_parser::try_skip_escape_part<false>(
+              str, to_match, copy_destination, output_size_bytes, matched_field_name)) {
+          return output_size_bytes;
+        }
+      } else if (static_cast<unsigned char>(c) >= 0x80) {
+        output_size_bytes += json_parser::write_utf8_sequence<false>(str, copy_destination);
+      } else {
+        if (copy_destination != nullptr) { *copy_destination++ = c; }
+        output_size_bytes++;
+        str.next();
+      }
+    }
+    return output_size_bytes;
+  }
+
+  // Decodes the remainder of a validated quoted string (ESCAPED, or RAW when AllowRaw &&
+  // raw_mode) starting at the first non-safe byte. Under AllowRaw && raw_mode, rejects any
+  // unpaired `\uXXXX` surrogate with -1 before expanding further bytes.
+  template <bool AllowRaw = false>
+  static __device__ __noinline__ int write_quoted_string_tail(char const* data,
+                                                              cudf::size_type size,
+                                                              char quote_char,
+                                                              char* copy_destination,
+                                                              [[maybe_unused]] bool raw_mode)
+  {
+    if constexpr (AllowRaw) {
+      // Shortest remaining slice that can hold a lone surrogate is `\uD800"` (7 bytes).
+      if (raw_mode && size >= 7 && raw_string_has_lone_surrogate(data, size, quote_char)) {
+        return -1;
+      }
+    }
+    char_range_reader str{char_range{data, size}};
+    int output_size_bytes = 0;
+    while (!str.is_empty()) {
+      char const c = str.current_char();
+      int const v  = static_cast<int>(c);
+      if (c == quote_char) {
+        str.next();
+        output_size_bytes++;
+        if (copy_destination != nullptr) { *copy_destination++ = '"'; }
+        return output_size_bytes;
+      } else if (v >= 0 && v < 32) {
+        int const escape_chars = escape_char(static_cast<unsigned char>(c), copy_destination);
+        if (copy_destination != nullptr) { copy_destination += escape_chars; }
+        output_size_bytes += escape_chars;
+        str.next();
+      } else if ('\\' == c) {
+        str.next();
+        char_range_reader to_match(char_range::null());
+        bool matched_field_name{false};
+        if (!json_parser::try_skip_escape_part<true, AllowRaw>(
+              str, to_match, copy_destination, output_size_bytes, matched_field_name, raw_mode)) {
+          return output_size_bytes;
+        }
+      } else if (static_cast<unsigned char>(c) >= 0x80) {
+        output_size_bytes +=
+          json_parser::write_utf8_sequence<true, AllowRaw>(str, copy_destination, raw_mode);
+      } else {
+        // Quoted output escapes a double quote inside single quotes: 'A"' becomes "A\"".
+        if ('\"' == c) {
+          if (copy_destination != nullptr) { *copy_destination++ = '\\'; }
+          output_size_bytes++;
+        }
+        if (copy_destination != nullptr) { *copy_destination++ = c; }
+        str.next();
+        output_size_bytes++;
+      }
+    }
+    return output_size_bytes;
+  }
+};
+
+}  // namespace detail
 
 }  // namespace cudf_spark_jni
