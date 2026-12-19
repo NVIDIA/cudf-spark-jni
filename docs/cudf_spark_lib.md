@@ -44,7 +44,7 @@ cmake --install target/native-lib-build
 |---|---|---|
 | `CUDF_SPARK_LIB_BUILD_SHARED` | `AUTO` | Library type for `cudf_spark_lib`: `AUTO` (matches `BUILD_SHARED_LIBS` if set, otherwise matches whether `cudf::cudf` is shared or static), `ON`/`TRUE`/`YES`/`1` (`SHARED`, requires shared `cudf::cudf`), or `OFF`/`FALSE`/`NO`/`0` (`STATIC`). |
 | `CUDF_USE_PER_THREAD_DEFAULT_STREAM` | Inherited from `cudf::cudf` | Per-thread default stream (PTDS) mode (`CUDA_API_PER_THREAD_DEFAULT_STREAM` and `CUDF_USE_PER_THREAD_DEFAULT_STREAM`) is inherited directly from `cudf::cudf`. Explicitly passing a value that disagrees with the installed `cudf::cudf` target fails CMake configuration (pass `-UCUDF_USE_PER_THREAD_DEFAULT_STREAM` to clear any cached value). |
-| `BUILD_TESTS` | `OFF` | Build standalone GoogleTest binaries (`CASE_WHEN`, `CUDF_SPARK_LIB`, `JSON_PATH`, `MULTIPLY`, `EXCEPTION_WITH_ROW_INDEX`, `DEFINITIONS`, `UTILITIES`) and the relocated-install external C++ consumer smoke test (`CUDF_SPARK_LIB_CONSUMER_SMOKE`). |
+| `BUILD_TESTS` | `OFF` | Build standalone GoogleTest binaries (`CASE_WHEN`, `CUDF_SPARK_LIB`, `JSON_PATH`, `MULTIPLY`, `EXCEPTION_WITH_ROW_INDEX`, `DEFINITIONS`, `UTILITIES`, `DECIMAL_UTILS`, `OOM_FAULT_INJECTION`) and the relocated-install external C++ consumer smoke test (`CUDF_SPARK_LIB_CONSUMER_SMOKE`). |
 | `CUDF_SPARK_LIB_INSTALL` | `ON` (standalone) | Install `cudf_spark_lib`, the 7-header `FILE_SET HEADERS` allowlist under `<cudf_spark/...>`, and `cudf_spark_lib-config.cmake` (`find_dependency(cudf <X.Y.Z> EXACT CONFIG)`). |
 
 ### Known Limitations
