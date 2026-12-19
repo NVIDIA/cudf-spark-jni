@@ -2169,3 +2169,73 @@ TEST_F(GetJsonObjectTest, RootKeywordAsciiContinuationNeedsNoTable)
   auto const non_ascii_expected = cudf::test::strings_column_wrapper({"true"});
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(non_ascii_expected, *non_ascii_result);
 }
+
+// A truncated outer brace (the Java fixture built one `7D` short) must null every path with
+// Spark, and the completed doc must produce the replaced outputs on every evaluator the batch
+// can select: unpadded rows deny the sampled request (general evaluator) and padded rows admit
+// it (merged walk), so the malformed key cannot poison sibling paths on either route.
+TEST_F(GetJsonObjectTest, MalformedUtf8TruncatedBraceParityAndCompletedMergedWalk)
+{
+  // {"a":"a1","b":"b\xFF1","c":"c1","a\xFFb":{"d":"v\xFF"}} raw bytes.
+  std::string const doc_hex =
+    "7B2261223A226131222C2262223A2262FF31222C2263223A226331222C"
+    "2261FF62223A7B2264223A2276FF227D";
+  // Same doc completed with the outer closing brace.
+  std::string const fixed_hex = doc_hex + "7D";
+  auto const hex_col          = [](std::string const& hex) {
+    std::string bytes;
+    bytes.reserve(hex.size() / 2);
+    for (std::size_t j = 0; j < hex.size(); j += 2) {
+      bytes += static_cast<char>(std::stoi(hex.substr(j, 2), nullptr, 16));
+    }
+    return bytes;
+  };
+  auto const hex_rows = [&](std::string const& hex, int rows) {
+    auto const body = hex_col(hex);
+    std::vector<std::string_view> sv;
+    sv.reserve(rows);
+    for (int i = 0; i < rows; ++i) {
+      sv.emplace_back(body.data(), body.size());
+    }
+    return cudf::test::strings_column_wrapper(sv.begin(), sv.end());
+  };
+  auto const expect_fused = [&](cudf::strings_column_view const& in,
+                                std::array<std::string, 4> const& exp_hex,
+                                std::vector<bool> const& valid) {
+    multi_paths const ps{
+      named({"a"}), named({"b"}), named({"c"}), named({std::string("a") + "\xEF\xBF\xBD" + "b"})};
+    auto const out = run_fused(in, ps);
+    for (int i = 0; i < 4; ++i) {
+      auto const body = hex_col(exp_hex[i]);
+      std::vector<std::string_view> sv(valid.size(), {body.data(), body.size()});
+      CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(
+        cudf::test::strings_column_wrapper(sv.begin(), sv.end(), valid.begin()), *out[i]);
+    }
+  };
+
+  // Truncated: the outer brace never closes, so every path nulls with Spark.
+  expect_fused(cudf::strings_column_view{hex_rows(doc_hex, 64)},
+               {"", "", "", ""},
+               std::vector<bool>(64, false));
+
+  // Completed but unpadded: five dense members deny the sampled request, so the general
+  // evaluator runs; the malformed key must not poison the sibling paths.
+  std::string const a_hex  = "6131";                      // a1
+  std::string const b_hex  = "62EFBFBD31";                // b<U+FFFD>1
+  std::string const c_hex  = "6331";                      // c1
+  std::string const ff_hex = "7B2264223A2276EFBFBD227D";  // {"d":"v<U+FFFD>"}
+  expect_fused(cudf::strings_column_view{hex_rows(fixed_hex, 64)},
+               {a_hex, b_hex, c_hex, ff_hex},
+               std::vector<bool>(64, true));
+
+  // Completed and padded: a large member lifts the average so the sampled request admits
+  // merged; the merged walk must agree per path with the general evaluator. The pad member
+  // sits inside the outer object: the doc keeps its final closing brace and stays balanced.
+  std::string padded_hex = fixed_hex.substr(0, fixed_hex.size() - 2);
+  padded_hex += "2C22706164223A22";
+  padded_hex.append(6000, '7');
+  padded_hex += "227D227D";
+  expect_fused(cudf::strings_column_view{hex_rows(padded_hex, 64)},
+               {a_hex, b_hex, c_hex, ff_hex},
+               std::vector<bool>(64, true));
+}

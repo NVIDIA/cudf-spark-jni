@@ -790,11 +790,250 @@ struct root_tail {
   }
 };
 
+// Non-templated class with static members so `CoopSkip` instantiations share one copy, in-class
+// definitions retain implicit inline linkage across TUs (avoiding duplicate-symbol link errors),
+// and `ptxas` places these cold helpers after hot parser/evaluator code instead of shifting hot
+// loops into L1/L1.5 instruction-cache set conflicts.
+struct utf8 {
+  // One UTF-8 sequence as the JDK UTF-8 decoder classifies it: bytes consumed, and whether the
+  // decoder emits one U+FFFD instead of a code point.
+  struct utf8_sequence {
+    cudf::size_type length;  // input bytes consumed
+    bool malformed;          // decoder emits one U+FFFD instead of a code point
+  };
+
+  // Shared by the write path and the field-name match path so the two cannot act on different
+  // bytes: Jackson writes U+FFFD unescaped in both styles, and names are matched post-decode.
+  static constexpr char replacement_b0 = static_cast<char>(0xEF);
+  static constexpr char replacement_b1 = static_cast<char>(0xBF);
+  static constexpr char replacement_b2 = static_cast<char>(0xBD);
+
+  static __device__ inline bool is_utf8_continuation(unsigned char byte)
+  {
+    return (byte & 0xC0) == 0x80;
+  }
+
+  // Whether `str` starts on a 2-byte sequence the decoder accepts unchanged. Shared with
+  // `classify_utf8_sequence`, which must decide this case identically.
+  static __device__ inline bool is_plain_two_byte(char_range const& str, unsigned char lead)
+  {
+    return lead >= 0xC2 && lead <= 0xDF && str.size() >= 2 &&
+           is_utf8_continuation(static_cast<unsigned char>(str[1]));
+  }
+
+  // Whether `str` starts on a 3-byte sequence the decoder accepts unchanged. 0xE0 and 0xED are
+  // excluded because they still need the overlong and surrogate checks.
+  static __device__ inline bool is_plain_three_byte(char_range const& str, unsigned char lead)
+  {
+    return lead >= 0xE1 && lead <= 0xEF && lead != 0xED && str.size() >= 3 &&
+           is_utf8_continuation(static_cast<unsigned char>(str[1])) &&
+           is_utf8_continuation(static_cast<unsigned char>(str[2]));
+  }
+
+  // Bytes the JDK decoder consumes for a malformed sequence led by 0xF0..0xF4. An overlong 0xF0
+  // or out-of-range 0xF4 is rejected together with its lead, so only one byte is consumed then.
+  static __device__ inline cudf::size_type malformed_four_byte_length(char_range const& str,
+                                                                      unsigned char lead)
+  {
+    if (str.size() < 2) { return 1; }
+    auto const b2 = static_cast<unsigned char>(str[1]);
+    if ((lead == 0xF0 && (b2 < 0x90 || b2 > 0xBF)) || (lead == 0xF4 && (b2 & 0xF0) != 0x80) ||
+        !is_utf8_continuation(b2)) {
+      return 1;
+    }
+    if (str.size() < 3 || !is_utf8_continuation(static_cast<unsigned char>(str[2]))) { return 2; }
+    return 3;
+  }
+
+  // Classify the sequence starting at `str`, which must not be empty, as the JDK decoder does.
+  // Spark decodes the whole document before Jackson tokenizes it, so a malformed run has already
+  // collapsed to one U+FFFD by the time anything reads it, and matching the decoder's run
+  // lengths is what keeps the output identical: `ED A0 80` fails only the surrogate check, so
+  // all three bytes become one U+FFFD, while the overlong `E0 80 80` fails after the lead and
+  // yields three. The size of `str` bounds the lookahead.
+  static __device__ inline utf8_sequence classify_utf8_sequence(char_range const& str)
+  {
+    auto const remaining = str.size();
+    auto const lead      = static_cast<unsigned char>(str[0]);
+
+    if (lead <= 0x7F) { return {1, false}; }
+
+    // Bare continuation byte, an overlong 2-byte lead, or a lead beyond the Unicode range.
+    if (lead <= 0xBF || lead == 0xC0 || lead == 0xC1 || lead >= 0xF5) { return {1, true}; }
+
+    if (lead <= 0xDF) {
+      if (is_plain_two_byte(str, lead)) { return {2, false}; }
+      if (remaining < 2) { return {remaining, true}; }
+      return {1, true};
+    }
+
+    if (lead <= 0xEF) {
+      if (is_plain_three_byte(str, lead)) { return {3, false}; }
+      if (remaining < 2) { return {remaining, true}; }
+      auto const b2 = static_cast<unsigned char>(str[1]);
+      // A 0xE0 lead with a 0x80..0x9F second byte is overlong; the decoder drops the lead alone.
+      if ((lead == 0xE0 && (b2 & 0xE0) == 0x80) || !is_utf8_continuation(b2)) { return {1, true}; }
+      if (remaining < 3) { return {remaining, true}; }
+      if (!is_utf8_continuation(static_cast<unsigned char>(str[2]))) { return {2, true}; }
+      // A 0xED lead with a second byte at or above 0xA0 encodes a surrogate, which is
+      // structurally valid, so the whole 3-byte run is replaced.
+      if (lead == 0xED && b2 >= 0xA0) { return {3, true}; }
+      return {3, false};
+    }
+
+    // Length 3 means the first three bytes satisfy the four-byte rules, which already exclude
+    // the overlong 0xF0 and out-of-range 0xF4 forms, so a fourth continuation byte completes
+    // the point.
+    auto const bad_length = malformed_four_byte_length(str, lead);
+    if (remaining < 4) { return {cuda::std::min(bad_length, remaining), true}; }
+    if (bad_length != 3 || !is_utf8_continuation(static_cast<unsigned char>(str[3]))) {
+      return {bad_length, true};
+    }
+    return {4, false};
+  }
+
+  // Returns the byte length of the valid UTF-8 sequence at `data`, or 0 if malformed.
+  static __device__ __noinline__ cudf::size_type valid_utf8_sequence_len(char const* data,
+                                                                         cudf::size_type remaining)
+  {
+    auto const sequence = classify_utf8_sequence(char_range(data, remaining));
+    return sequence.malformed ? 0 : sequence.length;
+  }
+
+  // Write the sequence starting at `data` (`remaining > 0`). A null `copy_destination` sizes
+  // without writing, so sizing and writing return the same counts.
+  // Returns `(consumed << 8) | written`, where both counts are in [1, 4].
+  static __device__ __noinline__ uint32_t write_utf8_sequence_packed(char const* data,
+                                                                     cudf::size_type remaining,
+                                                                     char* copy_destination)
+  {
+    char_range const str(data, remaining);
+    auto const lead = static_cast<unsigned char>(data[0]);
+
+    if (is_plain_two_byte(str, lead)) {
+      if (copy_destination != nullptr) {
+        copy_destination[0] = data[0];
+        copy_destination[1] = data[1];
+      }
+      return (2u << 8) | 2u;
+    }
+    if (is_plain_three_byte(str, lead)) {
+      if (copy_destination != nullptr) {
+        copy_destination[0] = data[0];
+        copy_destination[1] = data[1];
+        copy_destination[2] = data[2];
+      }
+      return (3u << 8) | 3u;
+    }
+
+    auto const sequence = classify_utf8_sequence(str);
+    uint32_t written    = 0;
+    if (sequence.malformed) {
+      if (copy_destination != nullptr) {
+        copy_destination[0] = replacement_b0;
+        copy_destination[1] = replacement_b1;
+        copy_destination[2] = replacement_b2;
+      }
+      written = 3u;
+    } else {
+      if (copy_destination != nullptr) {
+        for (cudf::size_type i = 0; i < sequence.length; ++i) {
+          copy_destination[i] = data[i];
+        }
+      }
+      written = static_cast<uint32_t>(sequence.length);
+    }
+
+    return (static_cast<uint32_t>(sequence.length) << 8) | written;
+  }
+
+  // Match the high-bit UTF-8 sequence starting at `data` against `match_data`, collapsing a
+  // malformed run to U+FFFD as the JDK decoder does.
+  // Returns `(consumed << 16) | (match_consumed << 8) | static_cast<uint32_t>(matched)`.
+  static __device__ __noinline__ uint32_t
+  match_utf8_sequence_packed(char const* data,
+                             cudf::size_type remaining,
+                             char const* match_data,
+                             cudf::size_type match_remaining,
+                             bool matched)
+  {
+    auto const sequence     = classify_utf8_sequence(char_range(data, remaining));
+    uint32_t match_consumed = 0;
+    if (matched) {
+      auto const match_byte = [&](char b) {
+        if (static_cast<cudf::size_type>(match_consumed) < match_remaining &&
+            match_data[match_consumed] == b) {
+          ++match_consumed;
+          return true;
+        }
+        matched = false;
+        return false;
+      };
+      if (sequence.malformed) {
+        (void)(match_byte(replacement_b0) && match_byte(replacement_b1) &&
+               match_byte(replacement_b2));
+      } else {
+        for (cudf::size_type i = 0; i < sequence.length; ++i) {
+          if (!match_byte(data[i])) { break; }
+        }
+      }
+    }
+    return (static_cast<uint32_t>(sequence.length) << 16) | (match_consumed << 8) |
+           static_cast<uint32_t>(matched);
+  }
+
+  // Whether any sequence in `[data, data + n)` is one the decoder replaces.
+  static __device__ __noinline__ bool contains_malformed_utf8(char const* data, cudf::size_type n)
+  {
+    char_range const str(data, n);
+    cudf::size_type i = 0;
+    if (n >= 8) {
+      // The aligned word holding the cursor is readable, bytes before it included (the same
+      // assumption swar_masked_head64 makes). Its pre-cursor bytes are masked out rather than
+      // filled: this is a direct high-bit test, so a filled prefix's 0xFF bytes would read as
+      // in-range high-bit bytes.
+      auto const misalign        = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(data) & 7);
+      uint64_t const prefix_mask = (uint64_t{1} << (misalign * 8)) - 1;
+      uint64_t const stop = swar_load64(data - misalign) & ~prefix_mask & 0x8080808080808080ULL;
+      if (stop != 0) {
+        i = swar_lowest_flag_offset64(stop) - misalign;
+      } else {
+        i = 8 - misalign;
+        while (i + 8 <= n) {
+          uint64_t const flags = swar_load64(data + i) & 0x8080808080808080ULL;
+          if (flags != 0) {
+            i += swar_lowest_flag_offset64(flags);
+            break;
+          }
+          i += 8;
+        }
+      }
+    }
+    while (i < n) {
+      if (static_cast<unsigned char>(data[i]) < 0x80) {
+        ++i;
+        continue;
+      }
+      auto const sequence = classify_utf8_sequence(str.slice(i, n - i));
+      if (sequence.malformed) { return true; }
+      i += sequence.length;
+    }
+    return false;
+  }
+
+  static __device__ inline bool contains_malformed_utf8(char_range const& str)
+  {
+    return contains_malformed_utf8(str.data(), str.size());
+  }
+};
+
 }  // namespace detail
 
 /**
  * Token-by-token parser with Spark/Jackson's relaxed strings: single quotes and raw controls are
- * accepted, but whitespace is only space, tab, CR or LF. Scans do not validate UTF-8.
+ * accepted, but whitespace is only space, tab, CR or LF. Scans accept bytes at or above 0x80
+ * without UTF-8 validation; the writer rewrites a malformed run to U+FFFD and field-name
+ * matching compares it as U+FFFD, mirroring the JDK decoder Spark reads every document through.
  * Valid strings: "\"" , '\'' , '\"' , "\'" and bare ' or "; ASCII control chars [0, 32) are
  * accepted inside strings. Numbers accept -0 and 1e01, but reject 01, +1, 1., 1e and 1e+.
  * Success covers the first root value; trailing bytes after a root string or container are
@@ -1010,8 +1249,11 @@ class json_parser_impl {
    * The aligned head word must be readable, including bytes before the cursor; tails stay in range.
    * Copy=true returns bytes copied/counted and also stops at controls or a requested double quote.
    * Copy=false accepts raw controls and returns true at a stop, false if the range is exhausted.
+   * StopOnHighBit=true (the UTF-8-rewriting writer) also stops at the first byte at or above
+   * 0x80, since such bytes may be rewritten; a caller that borrows or counts raw bytes keeps
+   * the default and copies high-bit bytes through.
    */
-  template <bool Copy>
+  template <bool Copy, bool StopOnHighBit = false>
   static __device__ inline int swar_safe_run(char_range_reader& str,
                                              char* copy_dest,
                                              char quote_char,
@@ -1023,6 +1265,8 @@ class json_parser_impl {
     uint64_t const ctl_mask = 0xE0E0E0E0E0E0E0E0ULL;
     uint64_t const plain_quote_w =
       stop_on_plain_quote ? static_cast<uint8_t>('"') * 0x0101010101010101ULL : 0ULL;
+    // Among the flagged high-bit positions the lowest one is the first high-bit byte.
+    uint64_t const high_mask = StopOnHighBit ? 0x8080808080808080ULL : 0ULL;
 
     int copied = 0;
     auto take  = [&](int n) {
@@ -1035,21 +1279,26 @@ class json_parser_impl {
         copied += n;
       }
     };
-    auto stop64 = [&](uint64_t w) {
+    // The masked head fills bytes before the cursor with 0xFF to keep borrow artifacts out of
+    // the zero-byte flags. The plain high-bit term below must not see that fill, so each call
+    // passes the mask of prefix bytes to exclude from it; aligned words pass an empty mask.
+    auto stop64 = [&](uint64_t w, uint64_t prefix_fill) {
       // Combine stop flags; combining byte values before detecting zeros can hide matches.
       if constexpr (Copy) {
         return swar_zero_byte_flags64(w ^ quote_w) | swar_zero_byte_flags64(w ^ bs_w) |
                swar_zero_byte_flags64(w & ctl_mask) |
-               (stop_on_plain_quote ? swar_zero_byte_flags64(w ^ plain_quote_w) : 0ULL);
+               (stop_on_plain_quote ? swar_zero_byte_flags64(w ^ plain_quote_w) : 0ULL) |
+               (w & ~prefix_fill & high_mask);
       } else {
         return swar_zero_byte_flags64(w ^ quote_w) | swar_zero_byte_flags64(w ^ bs_w);
       }
     };
-    auto stop32 = [&](uint32_t w) {
+    auto stop32 = [&](uint32_t w, uint32_t prefix_fill) {
       if constexpr (Copy) {
         return swar_zero_byte_flags32(w ^ (static_cast<uint8_t>(quote_char) * 0x01010101u)) |
                swar_zero_byte_flags32(w ^ 0x5C5C5C5Cu) | swar_zero_byte_flags32(w & 0xE0E0E0E0u) |
-               (stop_on_plain_quote ? swar_zero_byte_flags32(w ^ 0x22222222u) : 0u);
+               (stop_on_plain_quote ? swar_zero_byte_flags32(w ^ 0x22222222u) : 0u) |
+               (w & ~prefix_fill & static_cast<uint32_t>(high_mask));
       } else {
         return swar_zero_byte_flags32(w ^ (static_cast<uint8_t>(quote_char) * 0x01010101u)) |
                swar_zero_byte_flags32(w ^ 0x5C5C5C5Cu);
@@ -1058,14 +1307,14 @@ class json_parser_impl {
     if (str.size() >= 8) {
       int const misalign  = static_cast<int>(reinterpret_cast<uintptr_t>(str.data()) & 7);
       uint64_t const w    = swar_masked_head64(str.data());
-      uint64_t const stop = stop64(w);
+      uint64_t const stop = stop64(w, (uint64_t{1} << (misalign * 8)) - 1);
       int const run       = (stop == 0 ? 8 : swar_lowest_flag_offset64(stop)) - misalign;
       if (run > 0) { take(run); }
       if (stop != 0) { return Copy ? copied : true; }
     } else if (str.size() >= 4) {
       int const misalign  = static_cast<int>(reinterpret_cast<uintptr_t>(str.data()) & 3);
       uint32_t const w    = swar_masked_head32(str.data());
-      uint32_t const stop = stop32(w);
+      uint32_t const stop = stop32(w, (uint32_t{1} << (misalign * 8)) - 1);
       int const run       = (stop == 0 ? 4 : swar_lowest_flag_offset32(stop)) - misalign;
       if (run > 0) { take(run); }
       if (stop != 0) { return Copy ? copied : true; }
@@ -1073,7 +1322,7 @@ class json_parser_impl {
     while (str.size() >= 8 && (reinterpret_cast<uintptr_t>(str.data()) & 7) == 0 &&
            (copy_dest == nullptr || (reinterpret_cast<uintptr_t>(copy_dest) & 7) == 0)) {
       uint64_t const w    = swar_load64(str.data());
-      uint64_t const stop = stop64(w);
+      uint64_t const stop = stop64(w, 0ULL);
       if (stop != 0) {
         int const run = swar_lowest_flag_offset64(stop);
         if (run > 0) { take(run); }
@@ -1084,7 +1333,7 @@ class json_parser_impl {
     while (str.size() >= 4 && (reinterpret_cast<uintptr_t>(str.data()) & 3) == 0 &&
            (copy_dest == nullptr || (reinterpret_cast<uintptr_t>(copy_dest) & 3) == 0)) {
       uint32_t const w    = swar_load32(str.data());
-      uint32_t const stop = stop32(w);
+      uint32_t const stop = stop32(w, 0u);
       if (stop != 0) {
         int const run = swar_lowest_flag_offset32(stop);
         if (run > 0) { take(run); }
@@ -1097,6 +1346,9 @@ class json_parser_impl {
       if (c == quote_char || c == '\\') { return Copy ? copied : true; }
       if constexpr (Copy) {
         if ((stop_on_plain_quote && c == '"') || static_cast<uint8_t>(c) < 0x20) { return copied; }
+        if constexpr (StopOnHighBit) {
+          if (static_cast<uint8_t>(c) >= 0x80) { return copied; }
+        }
         if (copy_dest != nullptr) { *copy_dest++ = c; }
       }
       str.next();
@@ -1109,6 +1361,8 @@ class json_parser_impl {
    * Decodes a previously validated quoted token and consumes its closing quote in the local reader.
    * A null destination only counts bytes. UNESCAPED omits quotes; ESCAPED emits double quotes and
    * re-escapes controls and simple escapes. Unicode escapes decode in either style.
+   * Every sequence the JDK UTF-8 decoder accepts copies through unchanged; a malformed run
+   * rewrites to the three U+FFFD bytes in both styles, so the output can outgrow the token.
    * Invalid input can return a partial byte count; callers must validate before using this writer.
    */
   static __device__ inline int write_string(char_range_reader& str,
@@ -1130,7 +1384,7 @@ class json_parser_impl {
     {
       bool const stop_on_plain_quote = (escape_style::ESCAPED == w_style);
       int const copied =
-        swar_safe_run<true>(str, copy_destination, quote_char, stop_on_plain_quote);
+        swar_safe_run<true, true>(str, copy_destination, quote_char, stop_on_plain_quote);
       output_size_bytes += copied;
       if (copy_destination != nullptr) { copy_destination += copied; }
     }
@@ -1166,6 +1420,14 @@ class json_parser_impl {
               str, to_match, copy_destination, w_style, output_size_bytes, matched_field_name)) {
           return output_size_bytes;
         }
+      } else if (static_cast<unsigned char>(c) >= 0x80) {
+        auto const packed =
+          detail::utf8::write_utf8_sequence_packed(str.data(), str.size(), copy_destination);
+        int const consumed = static_cast<int>(packed >> 8);
+        int const written  = static_cast<int>(packed & 0xFFu);
+        if (copy_destination != nullptr) { copy_destination += written; }
+        str.advance(consumed);
+        output_size_bytes += written;
       } else {
         // Quoted output escapes a double quote inside single quotes: 'A"' becomes "A\"".
         if ('\"' == c && escape_style::ESCAPED == w_style) {
@@ -1253,9 +1515,26 @@ class json_parser_impl {
                                   matched_field_name)) {
           return cuda::std::make_tuple(false, false, nullptr);
         }
-      } else {
+      } else if (static_cast<unsigned char>(c) < 0x80) {
         str.next();
         matched_field_name = matched_field_name && try_match_char(to_match, c);
+      } else {
+        if (!to_match.is_null()) {
+          // Spark decodes the whole document before Jackson tokenizes it, so a malformed run
+          // inside a name has already collapsed to one U+FFFD by the time a path is compared
+          // against it. Comparing the raw bytes instead would leave such a name unreachable
+          // from any path.
+          auto const packed = detail::utf8::match_utf8_sequence_packed(
+            str.data(), str.size(), to_match.data(), to_match.size(), matched_field_name);
+          str.advance(static_cast<int>(packed >> 16));
+          to_match.advance(static_cast<int>((packed >> 8) & 0xFFu));
+          matched_field_name = (packed & 1u) != 0u;
+        } else {
+          // With no name to match, consuming byte by byte accepts the same input: every byte of
+          // a sequence has its high bit set and the delimiter is ASCII, so none of them can
+          // close the string.
+          str.next();
+        }
       }
     }
 
@@ -1583,24 +1862,22 @@ class json_parser_impl {
   /**
    * Compares a validated quoted field name with decoded candidate bytes, without moving parser
    * state. `raw` must be the whole raw token including both quotes, as current_range returns for
-   * a FIELD_NAME token; `candidate` holds already-decoded bytes. Escape-free names decode to
-   * their own bytes and match by plain byte compare that returns at the first mismatch; names
-   * containing an escape delegate to try_parse_string — the single decoder for simple escapes
-   * and \u including surrogate pairs — whose decoded bytes are never re-escaped. Returns false
-   * when the raw name ends before the candidate is consumed, when an escape is invalid, or when
-   * bytes follow the closing quote.
+   * a FIELD_NAME token; `candidate` holds already-decoded bytes. Escape-free pure-ASCII names
+   * match by plain byte compare that returns at the first mismatch — their decoded bytes are
+   * exactly the raw ones. Names containing an escape or any byte >= 0x80 (which may carry a
+   * malformed UTF-8 run that collapses to U+FFFD as the JDK decoder decodes the document before
+   * Jackson tokenizes it) delegate to try_parse_string — the single decoder for simple escapes,
+   * \u including surrogate pairs, and the malformed-run collapse. Returns false when the raw name
+   * ends before the candidate is consumed, when an escape is invalid, or when bytes follow the
+   * closing quote.
    */
   static __device__ bool match_decoded_name(char_range raw, cudf::string_view candidate)
   {
     if (raw.is_empty()) { return false; }
-    // Failed probes dominate the multi-child name scan, so compare escape-free names byte by
-    // byte and return at the first mismatch instead of decoding the whole token. Engagement
-    // requires a same-quote wrapped token whose content holds neither a backslash nor the
-    // quote byte: then the decoded content is exactly the raw content, and a byte compare
-    // decides the match without the decoder. Coupling: this compare must mirror whatever
-    // equivalence try_parse_string applies to escape-free content; if matching gains a
-    // normalization step (e.g. malformed UTF-8 mapped to a replacement character), the
-    // escape-free branch must adopt it too or it will disagree with the delegated result.
+    // Failed probes dominate the multi-child name scan, so compare escape-free ASCII names byte
+    // by byte and return at the first mismatch instead of decoding the whole token. Any escape,
+    // stray delimiter, or high-bit byte breaks to try_parse_string below so malformed UTF-8
+    // normalization stays single-sourced there.
     if (raw.size() >= 2 && raw.data()[0] == raw.data()[raw.size() - 1]) {
       char const quote_char       = raw.data()[0];
       cudf::size_type const clen  = raw.size() - 2;
@@ -1609,8 +1886,9 @@ class json_parser_impl {
       cudf::size_type ci          = 0;
       for (; ci < limit; ++ci) {
         char const c = content[ci];
-        // Escapes and stray delimiters need the decoder's semantics; hand the token over.
-        if (c == '\\' || c == quote_char) { break; }
+        // Escapes, stray delimiters, and high-bit bytes (which may collapse malformed UTF-8 to
+        // U+FFFD) need the decoder's semantics; hand the token over.
+        if (c == '\\' || c == quote_char || static_cast<unsigned char>(c) >= 0x80) { break; }
         if (c != candidate.data()[ci]) { return false; }
       }
       if (ci == clen) { return ci == candidate.size_bytes(); }
@@ -1908,28 +2186,11 @@ class json_parser_impl {
    */
   __device__ bool try_skip_children()
   {
-    if (current_token == json_token::ERROR || current_token == json_token::INIT ||
-        current_token == json_token::SUCCESS) {
-      return false;
-    }
-
-    if (current_token != json_token::START_OBJECT && current_token != json_token::START_ARRAY) {
-      return true;
-    }
-
-    json_token t;
-    int open = 1;
-    do {
-      t = next_token();
-      if (t == json_token::START_OBJECT || t == json_token::START_ARRAY) {
-        ++open;
-      } else if (t == json_token::END_OBJECT || t == json_token::END_ARRAY) {
-        if (--open == 0) { return true; }
-      } else if (t == json_token::ERROR) {
-        return false;
-      }
-    } while (t != json_token::SUCCESS);
-    return false;
+    // Out-of-line on the cooperative merged walk so container skips stay out of its hot I-cache
+    // working set and preserve half-warp reconvergence across paired rows, without altering the
+    // general/last_non_null kernels.
+    if constexpr (CoopSkip) { return try_skip_children_noinline(); }
+    return try_skip_children_impl();
   }
 
   /**
@@ -2068,6 +2329,34 @@ class json_parser_impl {
   }
 
   __device__ __noinline__ json_token next_token_noinline() { return next_token_impl(); }
+
+  __device__ bool try_skip_children_impl()
+  {
+    if (current_token == json_token::ERROR || current_token == json_token::INIT ||
+        current_token == json_token::SUCCESS) {
+      return false;
+    }
+
+    if (current_token != json_token::START_OBJECT && current_token != json_token::START_ARRAY) {
+      return true;
+    }
+
+    json_token t;
+    int open = 1;
+    do {
+      t = next_token();
+      if (t == json_token::START_OBJECT || t == json_token::START_ARRAY) {
+        ++open;
+      } else if (t == json_token::END_OBJECT || t == json_token::END_ARRAY) {
+        if (--open == 0) { return true; }
+      } else if (t == json_token::ERROR) {
+        return false;
+      }
+    } while (t != json_token::SUCCESS);
+    return false;
+  }
+
+  __device__ __noinline__ bool try_skip_children_noinline() { return try_skip_children_impl(); }
 
   struct coop_state {
     // Tracks raw backslashes in the last string token; populated only with CoopSkip=true.
