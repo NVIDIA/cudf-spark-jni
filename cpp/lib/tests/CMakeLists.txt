@@ -53,15 +53,16 @@ endfunction()
 
 ConfigureNativeTest(CASE_WHEN PUBLIC_HEADERS_ONLY case_when.cpp)
 ConfigureNativeTest(CUDF_SPARK_LIB PUBLIC_HEADERS_ONLY cudf_spark_lib.cpp)
+ConfigureNativeTest(DECIMAL_UTILS PUBLIC_HEADERS_ONLY decimal_utils.cpp)
+ConfigureNativeTest(DEFINITIONS definitions.cu)
+ConfigureNativeTest(EXCEPTION_WITH_ROW_INDEX PUBLIC_HEADERS_ONLY exception_with_row_index.cpp)
 ConfigureNativeTest(GET_JSON_OBJECT PUBLIC_HEADERS_ONLY get_json_object.cpp)
 # Tests use internal route observers and CUDA error checks.
 target_link_libraries(GET_JSON_OBJECT PRIVATE cudf_spark::internal_support)
 ConfigureNativeTest(JSON_PATH PUBLIC_HEADERS_ONLY json_path.cpp)
 ConfigureNativeTest(MULTIPLY PUBLIC_HEADERS_ONLY multiply.cpp)
-ConfigureNativeTest(EXCEPTION_WITH_ROW_INDEX PUBLIC_HEADERS_ONLY exception_with_row_index.cpp)
-ConfigureNativeTest(DEFINITIONS definitions.cu)
+ConfigureNativeTest(OOM_FAULT_INJECTION PUBLIC_HEADERS_ONLY oom_fault_injection.cpp)
 ConfigureNativeTest(UTILITIES utilities.cpp)
-ConfigureNativeTest(DECIMAL_UTILS PUBLIC_HEADERS_ONLY decimal_utils.cpp)
 
 if(CUDF_SPARK_LIB_INSTALL)
   add_test(
