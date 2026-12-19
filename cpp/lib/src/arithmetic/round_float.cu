@@ -103,6 +103,7 @@ struct half_even_negative {
 template <typename T, template <typename> typename RoundFunctor>
 std::unique_ptr<cudf::column> round_with(cudf::column_view const& input,
                                          int32_t decimal_places,
+                                         bool normalize,
                                          cuda::stream_ref stream,
                                          cuda::mr::device_resource_ref mr)
   requires(std::is_floating_point_v<T>)
@@ -123,7 +124,10 @@ std::unique_ptr<cudf::column> round_with(cudf::column_view const& input,
                     input.begin<T>(),
                     input.end<T>(),
                     out_view.begin<T>(),
-                    Functor{n});
+                    [n, normalize] __device__(T value) {
+                      auto const rounded = Functor{n}(value);
+                      return normalize && rounded == T{0} ? T{0} : rounded;
+                    });
 
   result->set_null_count(input.null_count());
 
@@ -131,6 +135,8 @@ std::unique_ptr<cudf::column> round_with(cudf::column_view const& input,
 }
 
 struct round_type_dispatcher {
+  bool normalize;
+
   template <typename T, typename... Args>
   std::unique_ptr<cudf::column> operator()(Args&&...)
     requires(!std::is_floating_point_v<T>)
@@ -149,24 +155,25 @@ struct round_type_dispatcher {
     // clang-format off
     switch (method) {
       case cudf::rounding_method::HALF_UP:
-        if      (decimal_places == 0) return round_with<T, half_up_zero      >(input, decimal_places, stream, mr);
-        else if (decimal_places >  0) return round_with<T, half_up_positive  >(input, decimal_places, stream, mr);
-        else                          return round_with<T, half_up_negative  >(input, decimal_places, stream, mr);
+        if      (decimal_places == 0) return round_with<T, half_up_zero      >(input, decimal_places, normalize, stream, mr);
+        else if (decimal_places >  0) return round_with<T, half_up_positive  >(input, decimal_places, normalize, stream, mr);
+        else                          return round_with<T, half_up_negative  >(input, decimal_places, normalize, stream, mr);
       case cudf::rounding_method::HALF_EVEN:
-        if      (decimal_places == 0) return round_with<T, half_even_zero    >(input, decimal_places, stream, mr);
-        else if (decimal_places >  0) return round_with<T, half_even_positive>(input, decimal_places, stream, mr);
-        else                          return round_with<T, half_even_negative>(input, decimal_places, stream, mr);
+        if      (decimal_places == 0) return round_with<T, half_even_zero    >(input, decimal_places, normalize, stream, mr);
+        else if (decimal_places >  0) return round_with<T, half_even_positive>(input, decimal_places, normalize, stream, mr);
+        else                          return round_with<T, half_even_negative>(input, decimal_places, normalize, stream, mr);
       default: JNI_FAIL("Undefined rounding method");
     }
     // clang-format on
   }
 };
 
-std::unique_ptr<cudf::column> round(cudf::column_view const& input,
-                                    int32_t decimal_places,
-                                    cudf::rounding_method method,
-                                    cuda::stream_ref stream,
-                                    cuda::mr::device_resource_ref mr)
+static std::unique_ptr<cudf::column> round_impl(cudf::column_view const& input,
+                                                int32_t decimal_places,
+                                                cudf::rounding_method method,
+                                                bool normalize_negative_zero,
+                                                cuda::stream_ref stream,
+                                                cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   JNI_EXPECTS(cudf::is_numeric(input.type()) || cudf::is_fixed_point(input.type()),
@@ -177,8 +184,17 @@ std::unique_ptr<cudf::column> round(cudf::column_view const& input,
   }
   if (input.is_empty()) { return cudf::empty_like(input); }
 
-  return cudf::type_dispatcher(
-    input.type(), round_type_dispatcher{}, input, decimal_places, method, stream, mr);
+  auto dispatch = round_type_dispatcher{normalize_negative_zero};
+  return cudf::type_dispatcher(input.type(), dispatch, input, decimal_places, method, stream, mr);
+}
+
+std::unique_ptr<cudf::column> round(cudf::column_view const& input,
+                                    int32_t decimal_places,
+                                    cudf::rounding_method method,
+                                    cuda::stream_ref stream,
+                                    cuda::mr::device_resource_ref mr)
+{
+  return round_impl(input, decimal_places, method, false, stream, mr);
 }
 
 namespace {
@@ -319,6 +335,17 @@ std::unique_ptr<cudf::column> round(cudf::column_view const& input,
                                     cuda::stream_ref stream,
                                     cuda::mr::device_resource_ref mr)
 {
+  return cudf_spark_jni::round(input, decimal_places, method, is_ansi_mode, stream, mr, false);
+}
+
+std::unique_ptr<cudf::column> round(cudf::column_view const& input,
+                                    int32_t decimal_places,
+                                    cudf::rounding_method method,
+                                    bool is_ansi_mode,
+                                    cuda::stream_ref stream,
+                                    cuda::mr::device_resource_ref mr,
+                                    bool normalize_negative_zero)
+{
   SRJ_FUNC_RANGE();
 
   // Check if this is an integral type that needs overflow handling
@@ -327,10 +354,10 @@ std::unique_ptr<cudf::column> round(cudf::column_view const& input,
     input.type().id() == cudf::type_id::INT32 || input.type().id() == cudf::type_id::INT64;
 
   // For empty inputs, non-integral types, non-negative decimal_places, or non-ANSI mode, delegate
-  // to the base round() overload so fixed-point output scale (-decimal_places) and type checks stay
+  // to round_impl so fixed-point output scale (-decimal_places) and type checks stay
   // consistent with cudf::round_decimal.
   if (input.is_empty() || !is_integral || decimal_places >= 0 || !is_ansi_mode) {
-    return cudf_spark_jni::round(input, decimal_places, method, stream, mr);
+    return round_impl(input, decimal_places, method, normalize_negative_zero, stream, mr);
   }
 
   // ANSI mode: Check for overflow before throwing exception
@@ -344,7 +371,7 @@ std::unique_ptr<cudf::column> round(cudf::column_view const& input,
   }
 
   // No overflow, perform normal rounding
-  return cudf_spark_jni::round(input, decimal_places, method, stream, mr);
+  return round_impl(input, decimal_places, method, normalize_negative_zero, stream, mr);
 }
 
 }  // namespace cudf_spark_jni
