@@ -118,6 +118,29 @@ TEST_F(DictionaryStrings, EmptyAndAllNull)
       EXPECT_EQ(r->null_count(), d.size());
     }
   }
+
+  cudf::string_scalar invalid_target{"X", false};
+  cudf::test::strings_column_wrapper unused{"unused"};
+  auto keyed = cudf::make_dictionary_column(unused, indices);
+  for (auto d : {nulls->view(), keyed->view()}) {
+    SCOPED_TRACE(testing::Message() << "keys = " << cudf::dictionary_column_view{d}.keys_size());
+    auto flat = cudf::dictionary::decode(d);
+    EXPECT_THROW(starts_with(flat->view(), invalid_target), cudf::logic_error);
+    EXPECT_THROW(ends_with(flat->view(), invalid_target), cudf::logic_error);
+    EXPECT_THROW(contains(flat->view(), invalid_target), cudf::logic_error);
+    EXPECT_THROW(dictionary_starts_with(d, invalid_target), cudf::logic_error);
+    EXPECT_THROW(dictionary_ends_with(d, invalid_target), cudf::logic_error);
+    EXPECT_THROW(dictionary_contains(d, invalid_target), cudf::logic_error);
+  }
+  cudf::column_view empty_strings = keys;
+  for (auto d : {empty->view(), encoded->view()}) {
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*starts_with(empty_strings, invalid_target),
+                                   *dictionary_starts_with(d, invalid_target));
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*ends_with(empty_strings, invalid_target),
+                                   *dictionary_ends_with(d, invalid_target));
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*contains(empty_strings, invalid_target),
+                                   *dictionary_contains(d, invalid_target));
+  }
 }
 
 TEST_F(DictionaryStrings, RejectNumericKeys)

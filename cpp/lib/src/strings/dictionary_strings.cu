@@ -69,8 +69,13 @@ using predicate = result(cudf::strings_column_view const&,
 
 result gather(dict const& d, pattern target, stream_ref stream, resource mr, predicate op)
 {
+  auto const keyed = has_keys(d);
+  // cuDF validates the target only for non-empty inputs. Mirror that when we skip the lookup.
+  if (!keyed && !d.is_empty()) {
+    JNI_EXPECTS(target.is_valid(stream), "Parameter target must be valid.");
+  }
   auto const lookup =
-    has_keys(d) ? op(d.keys(), target, stream, cudf::get_current_device_resource_ref()) : nullptr;
+    keyed ? op(d.keys(), target, stream, cudf::get_current_device_resource_ref()) : nullptr;
   auto mask = cudf::copy_bitmask(d.parent(), stream, mr);
   auto out  = cudf::make_numeric_column(
     cudf::data_type{type_id::BOOL8}, d.size(), std::move(mask), d.null_count(), stream, mr);
