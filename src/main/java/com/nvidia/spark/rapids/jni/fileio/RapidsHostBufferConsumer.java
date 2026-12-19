@@ -26,6 +26,17 @@ import java.io.IOException;
  * <p>Ownership of {@code buffer} transfers to the consumer as soon as
  * {@link #handleBuffer(HostMemoryBuffer, long)} is called, including when that method throws.
  * The caller must not close or access the buffer after the call.</p>
+ *
+ * <p>The caller passes buffers in file order to {@code handleBuffer}, then ends the output with
+ * {@link #close()} to publish the file or {@link #abort()} to discard it. If
+ * {@code handleBuffer} or {@code close()} throws, the output has failed: the caller calls
+ * {@code abort()}, and the file is never published. A {@code close()} after a failure throws
+ * instead of publishing a partial file, so try-with-resources is safe. Both {@code close()} and
+ * {@code abort()} release every retained buffer, even when they throw.</p>
+ *
+ * <p>A consumer has a single writer: the caller does not call {@code handleBuffer},
+ * {@code close()} or {@code abort()} concurrently. The metric getters may be called from any
+ * thread at any time, including after the output has ended.</p>
  */
 public interface RapidsHostBufferConsumer extends AutoCloseable {
   /**
@@ -33,15 +44,31 @@ public interface RapidsHostBufferConsumer extends AutoCloseable {
    *
    * @param buffer buffer whose ownership transfers to this consumer
    * @param len number of valid bytes starting at offset zero
-   * @throws IOException if the data cannot be accepted
+   * @throws IOException if the data cannot be accepted, or the output has already ended
    */
   void handleBuffer(HostMemoryBuffer buffer, long len) throws IOException;
 
-  /** Complete the output and release all retained buffers. */
+  /**
+   * Complete and publish the output, and release all retained buffers. Calling this again after
+   * it succeeded does nothing.
+   *
+   * <p>This overrides {@link AutoCloseable#close()} only to narrow {@code throws Exception} to
+   * {@code IOException}.</p>
+   *
+   * @throws IOException if the output cannot be completed, or was aborted or failed earlier;
+   *     the file is not published
+   */
   @Override
   void close() throws IOException;
 
-  /** Abort incomplete output and release all retained buffers. */
+  /**
+   * Discard the output and release all retained buffers. Data already sent to storage is
+   * removed, and the file is not published. Calling this after a successful {@code close()} or
+   * an earlier {@code abort()} does nothing.
+   *
+   * @throws IOException if removing data already sent to storage fails; the retained buffers
+   *     are still released
+   */
   void abort() throws IOException;
 
   /** @return number of encoded bytes accepted by this consumer */

@@ -48,6 +48,12 @@ public interface RapidsOutputFile {
    * empty result when the output configuration requires the stream path. This method must not
    * create the output file when it returns an empty result.
    *
+   * <p>The caller owns a returned consumer and must end it with
+   * {@link RapidsHostBufferConsumer#close()}, which publishes the file, or with
+   * {@link RapidsHostBufferConsumer#abort()}, which discards it. After any failure, including
+   * a failed {@code close()}, the caller calls {@code abort()}. See
+   * {@link RapidsHostBufferConsumer} for the full contract.</p>
+   *
    * @param overwrite Whether an existing file should be overwritten.
    * @return an optional direct host-buffer consumer
    * @throws IOException if an I/O error occurs while creating the consumer
