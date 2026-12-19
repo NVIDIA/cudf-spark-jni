@@ -62,6 +62,22 @@ ConfigureNativeTest(EXCEPTION_WITH_ROW_INDEX PUBLIC_HEADERS_ONLY exception_with_
 ConfigureNativeTest(DEFINITIONS definitions.cu)
 ConfigureNativeTest(UTILITIES utilities.cpp)
 ConfigureNativeTest(DECIMAL_UTILS PUBLIC_HEADERS_ONLY decimal_utils.cpp)
+find_program(
+  CUDF_SPARK_COMPUTE_SANITIZER
+  NAMES compute-sanitizer
+  HINTS "${CUDAToolkit_BIN_DIR}" "${CUDAToolkit_BIN_DIR}/../compute-sanitizer"
+)
+if(CUDF_SPARK_COMPUTE_SANITIZER)
+  add_test(
+    NAME DECIMAL_UTILS_INITCHECK
+    COMMAND
+      "${CUDF_SPARK_COMPUTE_SANITIZER}" --tool initcheck --error-exitcode 99
+      "$<TARGET_FILE:DECIMAL_UTILS>"
+  )
+  set_tests_properties(
+    DECIMAL_UTILS_INITCHECK PROPERTIES ENVIRONMENT "LIBCUDF_PINNED_POOL_SIZE=0"
+  )
+endif()
 
 if(CUDF_SPARK_LIB_INSTALL)
   add_test(
