@@ -16,12 +16,14 @@
 
 #include "cudf_jni_apis.hpp"
 #include "definitions.hpp"
-#include "get_json_object.hpp"
 #include "json_utils.hpp"
 
 #include <cudf/strings/strings_column_view.hpp>
 #include <cudf/types.hpp>
 #include <cudf/utilities/traits.hpp>
+
+#include <cudf_spark/get_json_object.hpp>
+#include <cudf_spark/json_path.hpp>
 
 #include <algorithm>
 #include <bit>

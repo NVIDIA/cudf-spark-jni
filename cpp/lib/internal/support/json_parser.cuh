@@ -16,15 +16,17 @@
 #pragma once
 
 #include "ftos_converter.cuh"
-#include "get_json_object.hpp"
 
-#include <cudf/strings/detail/convert/string_to_float.cuh>
-#include <cudf/strings/string_view.hpp>
+#include <cudf/strings/string_view.cuh>
 #include <cudf/types.hpp>
 
+#include <cuda/std/cmath>
+#include <cuda/std/limits>
 #include <cuda/std/tuple>
 #include <cuda/std/type_traits>
 #include <cuda/std/utility>
+
+#include <cudf_spark/get_json_object.hpp>
 
 #include <cstdint>
 #include <cstring>
@@ -2601,6 +2603,58 @@ struct cold_fmt {
     return letter != 0 ? 2 : 6;
   }
 
+  // Adapted from libcudf string_to_float.cuh for an already validated JSON number.
+  // Keep its mantissa cutoff and scaling order, including rounding near subnormals.
+  static __device__ double parse_json_double(char const* p, cudf::size_type len)
+  {
+    auto const end      = p + len;
+    auto const negative = *p == '-';
+    p += negative;
+    constexpr auto limit = (cuda::std::numeric_limits<uint64_t>::max() - 9) / 10;
+    uint64_t digits      = 0;
+    int scale            = 0;
+    bool fraction        = false;
+    while (p != end && *p != 'e' && *p != 'E') {
+      char const c = *p++;
+      if (c == '.') {
+        fraction = true;
+        continue;
+      }
+      auto const next = digits * 10 + (c - '0');
+      if (next > limit) {
+        scale += !fraction;
+      } else {
+        digits = next;
+        scale -= fraction;
+      }
+    }
+    double const base = negative ? -static_cast<double>(digits) : static_cast<double>(digits);
+    if (digits == 0) { return base; }
+    if (p != end) {
+      ++p;
+      bool const minus = *p == '-';
+      if (minus || *p == '+') { ++p; }
+      int exponent = 0;
+      // Stop before integer overflow, well beyond any shift from the 1000-digit token.
+      while (p != end && exponent < 100'000'000) {
+        exponent = exponent * 10 + (*p++ - '0');
+      }
+      scale += minus ? -exponent : exponent;
+    }
+    using limits         = cuda::std::numeric_limits<double>;
+    auto const magnitude = static_cast<int>(log10(static_cast<double>(digits)));
+    if (scale + magnitude > limits::max_exponent10) {
+      return negative ? -limits::infinity() : limits::infinity();
+    }
+    auto const shift = limits::min_exponent10 - scale;
+    if (shift > 0) {
+      return (base / exp10(static_cast<double>(magnitude + shift))) *
+             exp10(static_cast<double>(scale + magnitude + shift));
+    }
+    auto const factor = exp10(static_cast<double>(cuda::std::abs(scale)));
+    return scale < 0 ? base / factor : base * factor;
+  }
+
   static __device__ __noinline__ cudf::size_type write_float_token(char const* data,
                                                                    cudf::size_type len,
                                                                    char* destination)
@@ -2609,7 +2663,7 @@ struct cold_fmt {
     // Trailing zeros drop: 351.980 becomes 351.98; 0.0000000000003 becomes 3.0E-13.
     // Large finite values also normalize: 12345678900000000000.0 becomes 1.23456789E19.
     // Even raw output quotes overflow: 1.0E309 becomes "Infinity", -1E309 becomes "-Infinity".
-    double const d_value = cudf::strings::detail::stod(cudf::string_view{data, len});
+    double const d_value = parse_json_double(data, len);
     return cudf_spark_jni::ftos_converter::double_normalization(d_value, destination);
   }
 
