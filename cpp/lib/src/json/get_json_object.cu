@@ -2730,7 +2730,8 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
     }
     return out;
   }
-  auto const child   = input.offsets();
+  auto const child = input.offsets();
+  JNI_EXPECTS(child.offset() == 0, "Strings offsets child column must not have a non-zero offset.");
   auto const offsets = child.type().id() == cudf::type_id::INT64
                          ? input_offsets{nullptr, child.data<int64_t>() + input.offset()}
                          : input_offsets{child.data<int32_t>() + input.offset(), nullptr};
@@ -2989,8 +2990,7 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object_from_paths(
   int32_t parallel_override,
   cuda::stream_ref stream,
   cuda::mr::device_resource_ref mr,
-  bool allow_quoted_question_mark,
-  std::optional<named_field_match_policy> match_policy)
+  bool allow_quoted_question_mark)
 {
   std::vector<std::vector<json_path_instruction>> paths;
   std::vector<std::size_t> positions;
@@ -3000,12 +3000,8 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object_from_paths(
       positions.push_back(i);
     }
   }
-  auto results =
-    match_policy
-      ? get_json_object_multiple_paths(
-          input, paths, memory_budget_bytes, parallel_override, *match_policy, stream, mr)
-      : get_json_object_multiple_paths(
-          input, paths, memory_budget_bytes, parallel_override, stream, mr);
+  auto results = get_json_object_multiple_paths(
+    input, paths, memory_budget_bytes, parallel_override, stream, mr);
   if (paths.size() == json_paths.size()) { return results; }
   auto const rows = input.size();
   JNI_EXPECTS(rows < INT32_MAX, "Too many string offsets", std::overflow_error);

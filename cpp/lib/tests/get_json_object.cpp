@@ -2421,13 +2421,10 @@ TEST_F(GetJsonObjectTest, StringPaths)
   EXPECT_EQ(output_mr.get_bytes_counter().value, bytes);
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(cudf::column_view{nulls}.child(0), results[0]->view().child(0));
   auto denied = get_json_object_from_path(input, quoted, stream, upstream, false);
-  using enum named_field_match_policy;
-  auto last = get_json_object_from_paths(
-    input, std::span{paths}.first(4), -1, 2, stream, upstream, false, LAST_NON_NULL);
+  auto batch  = get_json_object_from_paths(input, paths, -1, 2, stream, upstream, false);
   stream.synchronize();
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(nulls, *denied);
-  CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected_column({"second", ""}, {true, false}), *last.at(1));
-  CUDF_TEST_EXPECT_COLUMNS_EQUAL(nulls, *last.at(3));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(nulls, *batch.at(3));
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*get_json_object(input, {}), *results.back());
   results.clear();
   // Width-one flags, retry offsets, expanded root scratch, then $.a in the next batch.
@@ -2446,6 +2443,10 @@ TEST_F(GetJsonObjectTest, StringPaths)
   std::array<std::string_view, 2> const invalid{"$.a", deep};
   EXPECT_THROW(get_json_object_from_paths(input, invalid), std::invalid_argument);
   EXPECT_TRUE(get_json_object_from_paths(input, {}).empty());
+  auto const v = input.parent();
+  cudf::strings_column_view const shifted{
+    {v.type(), v.size(), v.head(), nullptr, 0, 0, cudf::slice(input.offsets(), {1, 4})}};
+  EXPECT_THROW(get_json_object_from_path(shifted, "$.a"), cudf::logic_error);
 }
 
 TEST_F(GetJsonObjectTest, FloatNormalization)

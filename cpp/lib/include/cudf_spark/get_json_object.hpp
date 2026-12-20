@@ -28,7 +28,6 @@
 #include <array>
 #include <cstdint>
 #include <memory>
-#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -64,6 +63,8 @@ void set_identifier_part_bits_for_test(std::span<uint8_t const> values, cuda::st
 std::array<uint8_t, identifier_part_table_bytes> default_identifier_part_bits();
 
 /// @brief Named-field selection policy for Spark `json_tuple`
+/// @note LAST_NON_NULL evaluates each requested field independently (row-wide invalidation
+/// for lone surrogates is tracked in #5756).
 enum class named_field_match_policy : int32_t { LAST_NON_NULL = 1 };
 
 /**
@@ -75,6 +76,7 @@ enum class named_field_match_policy : int32_t { LAST_NON_NULL = 1 };
  * @param[in] stream       CUDA stream
  * @param[in] mr           Output memory resource
  * @return One strings column in input row order
+ * @throws cudf::logic_error If the offsets child has a nonzero offset
  */
 std::unique_ptr<cudf::column> get_json_object(
   cudf::strings_column_view const& input,
@@ -93,6 +95,7 @@ std::unique_ptr<cudf::column> get_json_object(
  * @param[in] stream              CUDA stream
  * @param[in] mr                  Output memory resource
  * @return One strings column per path, in path order
+ * @throws cudf::logic_error If the offsets child has a nonzero offset
  */
 std::vector<std::unique_ptr<cudf::column>> get_json_object_multiple_paths(
   cudf::strings_column_view const& input,
@@ -116,6 +119,7 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object_multiple_paths(
  * @param[in] mr                  Output memory resource
  * @return One strings column per path, in path order
  * @throws cudf::logic_error Unsupported policy or path shape
+ * @throws cudf::logic_error If the offsets child has a nonzero offset
  */
 std::vector<std::unique_ptr<cudf::column>> get_json_object_multiple_paths(
   cudf::strings_column_view const& input,
@@ -134,6 +138,7 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object_multiple_paths(
 /// @param[in] mr Output memory resource
 /// @param[in] allow_quoted_question_mark Accept `?` in quoted names (default true)
 /// @return Strings in row order, all null for malformed or always-null paths
+/// @throws cudf::logic_error If the offsets child has a nonzero offset
 /// @throws std::invalid_argument If path depth exceeds `MAX_JSON_PATH_DEPTH`
 std::unique_ptr<cudf::column> get_json_object_from_path(
   cudf::strings_column_view const& input,
@@ -150,18 +155,16 @@ std::unique_ptr<cudf::column> get_json_object_from_path(
 /// @param[in] stream CUDA stream
 /// @param[in] mr Output memory resource
 /// @param[in] allow_quoted_question_mark Accept `?` in quoted names (default true)
-/// @param[in] match_policy `LAST_NON_NULL` requires top-level named fields for parsed paths
 /// @return One strings column per request in order, all null for malformed or always-null paths
+/// @throws cudf::logic_error If the offsets child has a nonzero offset
 /// @throws std::invalid_argument If any path depth exceeds `MAX_JSON_PATH_DEPTH`
-/// @throws cudf::logic_error For an unsupported policy or incompatible parsed path
 std::vector<std::unique_ptr<cudf::column>> get_json_object_from_paths(
   cudf::strings_column_view const& input,
   std::span<std::string_view const> json_paths,
-  int64_t memory_budget_bytes                          = -1,
-  int32_t parallel_override                            = -1,
-  cuda::stream_ref stream                              = cudf::get_default_stream(),
-  cuda::mr::device_resource_ref mr                     = cudf::get_current_device_resource_ref(),
-  bool allow_quoted_question_mark                      = true,
-  std::optional<named_field_match_policy> match_policy = std::nullopt);
+  int64_t memory_budget_bytes      = -1,
+  int32_t parallel_override        = -1,
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref(),
+  bool allow_quoted_question_mark  = true);
 
 }  // namespace cudf_spark_jni
