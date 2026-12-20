@@ -330,6 +330,7 @@ add_library(
   src/DeviceAttrJni.cpp
   src/GpuTimeZoneDBJni.cpp
   src/HistogramJni.cpp
+  src/HostBufferCopyJni.cpp
   src/HostTableJni.cpp
   src/HyperLogLogPlusPlusHostUDFJni.cpp
   src/IpcMemUtilsJni.cpp
