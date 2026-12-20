@@ -109,6 +109,8 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object_multiple_paths(
 /**
  * @brief Extracts the last non-null occurrence of each named field for Spark `json_tuple`.
  *
+ * A lone surrogate in any requested scalar string nulls the entire tuple, even if a later
+ * duplicate replaces that value. Strings inside arrays and objects remain JSON-escaped.
  * Each path must be one `NAMED` instruction. Null rows return null regardless of retained bytes.
  * @param[in] input               JSON strings
  * @param[in] json_paths          Top-level named paths

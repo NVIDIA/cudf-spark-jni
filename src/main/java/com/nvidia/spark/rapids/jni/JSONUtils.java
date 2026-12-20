@@ -76,7 +76,8 @@ public class JSONUtils {
   /**
    * Additional named-field selection policy for Spark json_tuple.
    * {@link #LAST_NON_NULL} selects the last non-null occurrence of a top-level field and
-   * requires paths containing exactly one {@code NAMED} instruction.
+   * requires paths containing exactly one {@code NAMED} instruction. A lone surrogate in
+   * any requested scalar string nulls the entire tuple, including for earlier duplicates.
    */
   public enum NamedFieldMatchPolicy {
     LAST_NON_NULL(1);

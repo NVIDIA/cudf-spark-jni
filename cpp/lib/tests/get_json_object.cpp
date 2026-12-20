@@ -347,6 +347,42 @@ TEST_F(GetJsonObjectTest, RejectsInvalidNamedFieldMatchContracts)
     cudf::logic_error);
 }
 
+TEST_F(GetJsonObjectTest, LastNonNullSurrogateInvalidatesTuple)
+{
+  using cudf_spark_jni::get_json_object_multiple_paths;
+  using enum cudf_spark_jni::named_field_match_policy;
+  auto const strings = cudf::test::strings_column_wrapper{"prefix",
+                                                          R"({"a":"\uD800","b":1})",
+                                                          R"({"a":"\uD800","a":2,"b":1})",
+                                                          R"({"b":1,"a":"\uD800"})",
+                                                          R"({"a":null,"b":1})",
+                                                          R"({"a":["\uD800"],"b":1})",
+                                                          R"({"a":2,"b":"\uDC00"})",
+                                                          R"({"a":"\uD83D\uDE00","b":1})"};
+  auto const input   = cudf::strings_column_view{cudf::slice(strings, {1, 8}).front()};
+  std::vector<std::vector<path_spec>> const paths{{named_path("a")}, {named_path("b")}};
+  auto const a           = expected_column({"", "", "", "", R"(["\uD800"])", "", "😀"},
+                                           {false, false, false, false, true, false, true});
+  auto const b           = expected_column({"", "", "", "1", "1", "", "1"},
+                                           {false, false, false, true, true, false, true});
+  auto const independent = expected_column({"1", "1", "1", "1", "1", "", "1"},
+                                           {true, true, true, true, true, false, true});
+  for (auto const budget : {-1, 1}) {
+    SCOPED_TRACE(budget);
+    auto const tuple = get_json_object_multiple_paths(input, paths, budget, -1, LAST_NON_NULL);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(a, *tuple[0]);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(b, *tuple[1]);
+    auto const only_b =
+      get_json_object_multiple_paths(input, {paths[1]}, budget, -1, LAST_NON_NULL);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(independent, *only_b[0]);
+    auto const plain = get_json_object_multiple_paths(input, paths, budget, -1);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(independent, *plain[1]);
+    auto const first = expected_column({"", "", "", "", R"(["\uD800"])", "2", "😀"},
+                                       {false, false, false, false, true, true, true});
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(first, *plain[0]);
+  }
+}
+
 TEST_F(GetJsonObjectTest, NonEmptyNulls)
 {
   // The empty prefix offsets the sliced mask without moving the character base.
@@ -2364,6 +2400,52 @@ TEST_F(GetJsonObjectTest, MalformedUtf8TruncatedBraceParityAndCompletedMergedWal
   expect_fused(cudf::strings_column_view{hex_rows(padded_hex, 64)},
                {a_hex, b_hex, c_hex, ff_hex},
                std::vector<bool>(64, true));
+}
+
+TEST_F(GetJsonObjectTest, LastNonNullSurrogateRetryAndAllocationFailures)
+{
+  // The first path fails in one row. The second path expands past its slot in another.
+  auto const strings =
+    col_from({R"({"a":"\uDC00","b":1})", R"({"a":2,"b":)" + quote_bomb(61) + "}"});
+  auto const input    = cudf::strings_column_view{strings};
+  auto const expected = expected_column({"", quote_bomb(61, true)}, {false, true});
+  rmm::cuda_stream stream{rmm::cuda_stream::flags::non_blocking};
+  cudf::get_default_stream().sync();
+  auto upstream           = mr();
+  std::size_t allocations = 0, fail_at = 0;
+  rmm::mr::callback_memory_resource checked{
+    [&](cuda::stream_ref s, auto bytes, auto alignment, auto) {
+      EXPECT_EQ(s.get(), stream.value());
+      if (++allocations == fail_at) { throw std::bad_alloc{}; }
+      return upstream.allocate(s, bytes, alignment);
+    },
+    [&](cuda::stream_ref s, auto ptr, auto bytes, auto alignment, auto) {
+      upstream.deallocate(s, ptr, bytes, alignment);
+    }};
+  auto output        = rmm::mr::statistics_resource_adaptor{checked};
+  auto const extract = [&] {
+    return cudf_spark_jni::get_json_object_multiple_paths(
+      input,
+      {{named_path("a")}, {named_path("b")}},
+      1,
+      -1,
+      cudf_spark_jni::named_field_match_policy::LAST_NON_NULL,
+      stream,
+      output);
+  };
+  {
+    auto const tuple = extract();
+    stream.synchronize();
+    EXPECT_EQ(output.get_bytes_counter().value, tuple[0]->alloc_size() + tuple[1]->alloc_size());
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *tuple[1]);
+  }
+  for (fail_at = allocations; fail_at > 0; --fail_at) {
+    SCOPED_TRACE(fail_at);
+    allocations = 0;
+    EXPECT_THROW(extract(), std::bad_alloc);
+    stream.synchronize();
+    EXPECT_EQ(output.get_bytes_counter().value, 0);
+  }
 }
 
 TEST_F(GetJsonObjectTest, StringPaths)

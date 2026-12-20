@@ -811,6 +811,31 @@ public class GetJsonObjectTest {
   }
 
   @Test
+  void lastNonNullSurrogateInvalidatesTuple() {
+    List<List<JSONUtils.PathInstructionJni>> paths = Arrays.asList(
+        Arrays.asList(namedPath("a")), Arrays.asList(namedPath("b")));
+    try (ColumnVector input = ColumnVector.fromStrings(
+        "{\"a\":\"\\uD800\",\"b\":1}", "{\"a\":\"\\uD800\",\"a\":2,\"b\":1}",
+        "{\"b\":1,\"a\":\"\\uDC00\"}", "{\"a\":null,\"b\":1}",
+        "{\"a\":[\"\\uD800\"],\"b\":1}", "{\"a\":2,\"b\":\"\\uD800\"}");
+         ColumnVector a = ColumnVector.fromStrings(null, null, null, null, "[\"\\uD800\"]", null);
+         ColumnVector b = ColumnVector.fromStrings(null, null, null, "1", "1", null);
+         ColumnVector independent = ColumnVector.fromStrings("1", "1", "1", "1", "1", null)) {
+      for (long budget : new long[] {-1, 1}) {
+        ColumnVector[] tuple = JSONUtils.getJsonObjectMultiplePaths(
+            input, paths, budget, -1, JSONUtils.NamedFieldMatchPolicy.LAST_NON_NULL);
+        try (ColumnVector first = tuple[0]; ColumnVector second = tuple[1];
+             ColumnVector onlyB = JSONUtils.getJsonObjectMultiplePaths(input, paths.subList(1, 2),
+                 budget, -1, JSONUtils.NamedFieldMatchPolicy.LAST_NON_NULL)[0]) {
+          assertColumnsAreEqual(a, first);
+          assertColumnsAreEqual(b, second);
+          assertColumnsAreEqual(independent, onlyB);
+        }
+      }
+    }
+  }
+
+  @Test
   void getJsonObjectMultiplePathsLastNonNullTest() {
     List<List<JSONUtils.PathInstructionJni>> paths = Arrays.asList(
         Arrays.asList(namedPath("k1")),
