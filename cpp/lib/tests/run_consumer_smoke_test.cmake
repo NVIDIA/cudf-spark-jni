@@ -31,6 +31,7 @@ set(_expected_headers
   get_json_object.hpp
   json_path.hpp
   multiply.hpp
+  predicates.hpp
   round_float.hpp
 )
 file(GLOB _installed_paths RELATIVE "${_reloc_dir}/include/cudf_spark"
@@ -59,6 +60,7 @@ file(WRITE "${_src_dir}/main.cpp" [=[
 #include <cudf_spark/get_json_object.hpp>
 #include <cudf_spark/json_path.hpp>
 #include <cudf_spark/multiply.hpp>
+#include <cudf_spark/predicates.hpp>
 #include <cudf_spark/round_float.hpp>
 
 #include <cudf/column/column_factories.hpp>
@@ -84,6 +86,9 @@ int main()
   if (prod_tbl->num_columns() != 2 || prod_tbl->num_rows() != 0) { return 3; }
 
   auto empty_i32 = cudf::make_empty_column(cudf::type_id::INT32);
+  auto shifted = cudf_spark_jni::spark_binary_operation(
+    *empty_i32, *empty_i32, cudf_spark_jni::spark_binary_operator::SHIFT_LEFT);
+  if (shifted->size() != 0 || shifted->type() != empty_i32->type()) { return 8; }
   auto mul_col   = cudf_spark_jni::multiply(*empty_i32, *empty_i32, true, false);
   if (mul_col->size() != 0 || mul_col->type().id() != cudf::type_id::INT32) { return 4; }
 

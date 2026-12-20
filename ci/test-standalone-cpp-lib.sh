@@ -113,6 +113,7 @@ public_headers=(
   get_json_object.hpp
   json_path.hpp
   multiply.hpp
+  predicates.hpp
   round_float.hpp
 )
 
@@ -148,6 +149,7 @@ EOF
 #include <cudf_spark/get_json_object.hpp>
 #include <cudf_spark/json_path.hpp>
 #include <cudf_spark/multiply.hpp>
+#include <cudf_spark/predicates.hpp>
 #include <cudf_spark/round_float.hpp>
 
 #include <cudf/column/column_factories.hpp>
@@ -194,6 +196,10 @@ int main()
     return 11;
   }
 
+  auto shifted = cudf_spark_jni::spark_binary_operation(
+    *lhs, *rhs, cudf_spark_jni::spark_binary_operator::SHIFT_LEFT, stream);
+  auto first = cudf::get_element(*shifted, 0, stream);
+  if (static_cast<cudf::numeric_scalar<int32_t> const&>(*first).value(stream) != 768) { return 20; }
   auto try_prod = cudf_spark_jni::multiply(lhs->view(), rhs->view(), false, true, stream);
   std::vector<int32_t> prod_host(2, 0);
   if (cudaMemcpyAsync(prod_host.data(),
