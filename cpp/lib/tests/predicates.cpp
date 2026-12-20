@@ -14,6 +14,7 @@
 
 #include <cudf_spark/predicates.hpp>
 
+#include <array>
 #include <limits>
 #include <vector>
 
@@ -44,7 +45,9 @@ struct Predicates : cudf::test::BaseFixture {
     int const width = x.size();
     std::vector<T> left(1);
     std::vector<R> right(3);
-    std::vector<bool> lv(1), rv(3), valid;
+    std::vector<bool> lv(1);
+    std::vector<bool> rv(3);
+    std::vector<bool> valid;
     std::vector<Out> values;
     for (int j = 0; j < int(y.size()); ++j) {
       for (int i = 0; i < width; ++i) {
@@ -79,28 +82,31 @@ struct Predicates : cudf::test::BaseFixture {
   {
     using limits   = std::numeric_limits<T>;
     auto const inf = limits::infinity();
-    auto const q = limits::quiet_NaN(), sn = limits::signaling_NaN();
+    auto const q   = limits::quiet_NaN();
+    auto const sn  = limits::signaling_NaN();
     std::vector<T> x{-inf, -1.5, -0., 0., 1.5, inf, q, sn, 0};
-    int const rank[]{0, 1, 2, 2, 3, 4, 5, 5, 6};
-    matrix<bool>(x, x, op::EQUAL, [&](int i, int j) { return rank[i] == rank[j]; });
-    matrix<bool>(x, x, op::EQUAL_NULL_SAFE, [&](int i, int j) { return rank[i] == rank[j]; });
-    matrix<bool>(x, x, op::LESS, [&](int i, int j) { return rank[i] < rank[j]; });
-    matrix<bool>(x, x, op::LESS_EQUAL, [&](int i, int j) { return rank[i] <= rank[j]; });
-    matrix<bool>(x, x, op::GREATER, [&](int i, int j) { return rank[i] > rank[j]; });
-    matrix<bool>(x, x, op::GREATER_EQUAL, [&](int i, int j) { return rank[i] >= rank[j]; });
+    static constexpr std::array rank{0, 1, 2, 2, 3, 4, 5, 5, 6};
+    auto const equal = [](int i, int j) { return rank[i] == rank[j]; };
+    matrix<bool>(x, x, op::EQUAL, equal);
+    matrix<bool>(x, x, op::EQUAL_NULL_SAFE, equal);
+    matrix<bool>(x, x, op::LESS, [](int i, int j) { return rank[i] < rank[j]; });
+    matrix<bool>(x, x, op::LESS_EQUAL, [](int i, int j) { return rank[i] <= rank[j]; });
+    matrix<bool>(x, x, op::GREATER, [](int i, int j) { return rank[i] > rank[j]; });
+    matrix<bool>(x, x, op::GREATER_EQUAL, [](int i, int j) { return rank[i] >= rank[j]; });
   }
 
   template <typename T>
   void shifts()
   {
+    using enum op;
     using U = cuda::std::make_unsigned_t<T>;
     std::vector<T> x{std::numeric_limits<T>::min(), -3, 5, 0};
     std::vector<int> y{0, 1, 31, 32, 33, 63, 64, -1, INT32_MIN, INT32_MAX, 0};
-    for (auto kind : {op::SHIFT_LEFT, op::SHIFT_RIGHT, op::SHIFT_RIGHT_UNSIGNED}) {
-      matrix<T>(x, y, kind, [&](int i, int j) -> T {
+    for (auto kind : {SHIFT_LEFT, SHIFT_RIGHT, SHIFT_RIGHT_UNSIGNED}) {
+      matrix<T>(x, y, kind, [&x, &y, kind](int i, int j) -> T {
         auto const n = unsigned(y[j]) % std::numeric_limits<U>::digits;
-        if (kind == op::SHIFT_LEFT) return U(x[i]) << n;
-        if (kind == op::SHIFT_RIGHT) return x[i] >> n;
+        if (kind == SHIFT_LEFT) return U(x[i]) << n;
+        if (kind == SHIFT_RIGHT) return x[i] >> n;
         return U(x[i]) >> n;
       });
     }
@@ -118,7 +124,8 @@ TEST_F(Predicates, CartesianProducts)
 
 TEST_F(Predicates, Coalesce)
 {
-  col<int> a{{1, 2, 3}, {1, 0, 0}}, b{{4, 5, 6}, {1, 1, 0}};
+  col<int> a{{1, 2, 3}, {1, 0, 0}};
+  col<int> b{{4, 5, 6}, {1, 1, 0}};
   check(a, b, op::COALESCE, col<int>{{1, 5, 0}, {1, 1, 0}});
   check(a, cudf::numeric_scalar<int>{7, true, stream}, op::COALESCE, col<int>{1, 7, 7});
   check(a, cudf::numeric_scalar<int>{0, false, stream}, op::COALESCE, a);
