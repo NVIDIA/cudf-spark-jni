@@ -806,8 +806,9 @@ __device__ __noinline__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type>
   return {success, success ? root_extent : write_footprint, write_footprint};
 }
 
+// A null range covers both a missing field and a parse failure. Only a discarded
+// invalid string needs to invalidate sibling fields before the final write.
 struct named_path_selection {
-  bool valid;
   char_range value;
   bool invalid_tuple{};
 };
@@ -821,30 +822,30 @@ __device__ named_path_selection select_last_non_null(json_parser& p,
   auto token    = p.next_token();
   if (token == json_token::ERROR) {
     if (p.max_nesting_depth_exceeded()) { set_device_flag(max_path_depth_exceeded); }
-    return {false, selected};
+    return {char_range::null()};
   }
 
-  if (token != json_token::START_OBJECT) { return {false, selected}; }
+  if (token != json_token::START_OBJECT) { return {char_range::null()}; }
 
   while (true) {
     auto const is_name_matched = p.parse_next_token_with_matching(name);
     token                      = p.get_current_token();
     if (token == json_token::ERROR) {
       if (p.max_nesting_depth_exceeded()) { set_device_flag(max_path_depth_exceeded); }
-      return {false, char_range::null()};
+      return {char_range::null()};
     }
     // The first object is validated to its end; trailing input is ignored.
-    if (token == json_token::END_OBJECT) { return {true, selected}; }
+    if (token == json_token::END_OBJECT) { return {selected}; }
 
     token = p.next_token();
     if (token == json_token::ERROR) {
       if (p.max_nesting_depth_exceeded()) { set_device_flag(max_path_depth_exceeded); }
-      return {false, char_range::null()};
+      return {char_range::null()};
     }
     auto const value_begin = p.current_range().data();
     if (!p.try_skip_children()) {
       if (p.max_nesting_depth_exceeded()) { set_device_flag(max_path_depth_exceeded); }
-      return {false, char_range::null()};
+      return {char_range::null()};
     }
     if (is_name_matched && token != json_token::VALUE_NULL) {
       // Spark writes every requested occurrence. Before discarding a duplicate, check
@@ -853,7 +854,7 @@ __device__ named_path_selection select_last_non_null(json_parser& p,
       if (selected.size() >= 8 && (selected.data()[0] == '"' || selected.data()[0] == '\'') &&
           detail::cold_fmt::raw_string_has_lone_surrogate(
             selected.data() + 1, selected.size() - 1, selected.data()[0])) {
-        return {false, char_range::null(), true};
+        return {char_range::null(), true};
       }
       auto const value_end_range = p.current_range();
       auto const value_end       = value_end_range.data() + value_end_range.size();
@@ -878,7 +879,6 @@ struct json_path_processing_data {
   cuda::std::pair<char const*, cudf::size_type>* out_stringviews;
   char* out_buf;
   int8_t* has_out_of_bound;
-  int8_t* row_invalid;
 };
 
 /**
@@ -921,7 +921,7 @@ __launch_bounds__(block_size, min_block_per_sm) JNI_KERNEL
       auto const selection =
         select_last_non_null(p, path.path_commands.front().name, max_path_depth_exceeded);
       bool invalid_tuple = selection.invalid_tuple;
-      if (selection.valid && !selection.value.is_null()) {
+      if (!selection.value.is_null()) {
         json_parser selected_parser{selection.value};
         cuda::std::tie(is_valid, out_size, write_footprint) =
           evaluate_path<false>(selected_parser,
@@ -931,8 +931,10 @@ __launch_bounds__(block_size, min_block_per_sm) JNI_KERNEL
         invalid_tuple = !is_valid;
       }
       if (invalid_tuple) {
-        set_device_flag(path.row_invalid + row_idx);
-        set_device_flag(path.row_invalid + input.size());
+        // Tuple flags follow the depth flag and persist across batches and retries.
+        auto* const any_invalid = max_path_depth_exceeded + 1;
+        set_device_flag(any_invalid + 1 + row_idx);
+        set_device_flag(any_invalid);
       }
     } else {
       cuda::std::tie(is_valid, out_size, write_footprint) =
@@ -2454,6 +2456,9 @@ JNI_KERNEL void measure_output(output_segment* cols, int64_t tiles, int rows, in
 struct batch_workspace {
   cuda::stream_ref stream;
   bool needs_sync;
+  // Per-path retry flags, a depth flag, then (only for json_tuple) an invalid-row
+  // summary and one flag per row. Only the prefix through the summary is copied back.
+  std::size_t const max_paths;
   cuda::host_buffer<int8_t> host_flags;
   rmm::device_uvector<int8_t> flags;
   cuda::device_buffer<row_pair> pairs;
@@ -2464,11 +2469,16 @@ struct batch_workspace {
   batch_workspace(std::size_t max_batch,
                   std::size_t rows,
                   bool use_segmented_gather,
+                  bool use_last_non_null,
                   cuda::stream_ref stream)
     : stream(stream),
       needs_sync(use_segmented_gather),
-      host_flags(stream, cudf::get_pinned_memory_resource(), max_batch + 1, cuda::no_init),
-      flags(max_batch + 1, stream),
+      max_paths(max_batch),
+      host_flags(stream,
+                 cudf::get_pinned_memory_resource(),
+                 max_batch + 1 + use_last_non_null,
+                 cuda::no_init),
+      flags(max_batch + 1 + (use_last_non_null ? rows + 1 : 0), stream),
       pairs(stream, cudf::get_current_device_resource_ref(), max_batch * rows, cuda::no_init),
       segment_host(stream,
                    cudf::get_pinned_memory_resource(),
@@ -2477,7 +2487,15 @@ struct batch_workspace {
       segment_device(use_segmented_gather ? max_batch : 0, stream)
   {
     scratch.reserve(max_batch);
+    if (use_last_non_null) {
+      JNI_CUDA_TRY(cudaMemsetAsync(tuple_flags(), 0, rows + 1, stream.get()));
+    }
   }
+
+  // The tuple summary and mask are initialized once and shared by every pass.
+  int8_t* tuple_flags() { return flags.data() + max_paths + 1; }
+
+  bool has_invalid_rows() const { return host_flags[max_paths + 1] != 0; }
 
   batch_workspace(batch_workspace const&)            = delete;
   batch_workspace& operator=(batch_workspace const&) = delete;
@@ -2503,7 +2521,7 @@ struct batch_workspace {
   input_offsets const& offsets,
   path_batch const& paths,
   int64_t scratch_size,
-  int8_t* row_invalid,
+  bool use_last_non_null,
   request_scan const& scan,
   bool use_segmented_gather,
   batch_workspace& workspace,
@@ -2512,10 +2530,9 @@ struct batch_workspace {
   std::vector<char>* routes_out,
   int* rows_per_warp_out)
 {
-  bool const use_last_non_null = row_invalid != nullptr;
-  auto const count             = paths.size();
-  auto const rows              = input.size();
-  auto const routes            = plan_routes(paths, rows, use_last_non_null, scan.min_eligible);
+  auto const count  = paths.size();
+  auto const rows   = input.size();
+  auto const routes = plan_routes(paths, rows, use_last_non_null, scan.min_eligible);
   for (auto const& path : paths) {
     JNI_EXPECTS(path.size() <= MAX_JSON_PATH_DEPTH,
                 "JSON Path has depth exceeds the maximum allowed value.");
@@ -2532,7 +2549,8 @@ struct batch_workspace {
   auto const commands = stage_commands(paths, routes.general, stream);
   // The flag readback orders both kernels and their uploads before any pair access.
   auto const run_pass = [&](path_batch const& pass, grouped_routes const& plan) {
-    auto const n = pass.size();
+    // The tuple mask and summary must stay at fixed offsets even for short retries.
+    auto const n = use_last_non_null ? workspace.max_paths : pass.size();
     JNI_CUDA_TRY(cudaMemsetAsync(workspace.flags.data(), 0, n + 1, stream.get()));
     auto* const depth                  = workspace.flags.data() + n;
     [[maybe_unused]] auto const upload = launch_grouped(input,
@@ -2546,7 +2564,7 @@ struct batch_workspace {
                                                         stream);
     cudf_spark_jni::sync_on_throw(stream, [&] {
       JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
-        workspace.host_flags.data(), workspace.flags.data(), n + 1, stream));
+        workspace.host_flags.data(), workspace.flags.data(), n + 1 + use_last_non_null, stream));
       stream.sync();
     });
     JNI_EXPECTS(workspace.host_flags[n] == 0,
@@ -2559,8 +2577,7 @@ struct batch_workspace {
                       scan.base_offset,
                       workspace.pairs.data() + i * rows,
                       workspace.scratch[i].data(),
-                      workspace.flags.data() + i,
-                      row_invalid});
+                      workspace.flags.data() + i});
     }
     run_pass(paths, routes);
   });
@@ -2714,8 +2731,7 @@ struct batch_workspace {
                     0,
                     view,
                     retry_scratch.back().data(),
-                    workspace.flags.data() + retry_paths.size(),
-                    row_invalid});
+                    workspace.flags.data() + retry_paths.size()});
     retry_paths.emplace_back(paths[i]);
   }
   cudf_spark_jni::sync_on_throw(stream, [&] { run_pass(retry_paths, retry_routes); });
@@ -2911,13 +2927,7 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
   // Keep singleton tails and retries of wider requests on the segmented gather.
   auto const use_segmented_gather = max_batch > 1;
   batch_workspace workspace(
-    max_batch, static_cast<std::size_t>(rows), use_segmented_gather, stream);
-  // All slices and retries share these flags. The last byte lets clean requests skip
-  // rewriting the output columns.
-  rmm::device_uvector<int8_t> row_invalid(use_last_non_null ? std::size_t{1} + rows : 0, stream);
-  if (use_last_non_null) {
-    JNI_CUDA_TRY(cudaMemsetAsync(row_invalid.data(), 0, row_invalid.size(), stream.get()));
-  }
+    max_batch, static_cast<std::size_t>(rows), use_segmented_gather, use_last_non_null, stream);
   path_batch batch;
   std::vector<char> batch_routes;
   auto* const observed = routes_out == nullptr ? nullptr : &batch_routes;
@@ -2931,7 +2941,7 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
                            offsets,
                            batch,
                            scratch_size,
-                           use_last_non_null ? row_invalid.data() : nullptr,
+                           use_last_non_null,
                            scan,
                            use_segmented_gather,
                            workspace,
@@ -2946,11 +2956,11 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
     }
   }
   workspace.sync();
-  if (use_last_non_null && row_invalid.back_element(stream) != 0) {
+  if (use_last_non_null && workspace.has_invalid_rows()) {
     // A later slice can invalidate an earlier column. Compact strings as well as clearing
     // validity so no null row retains nonempty data.
     cudf::column_view const invalid{
-      cudf::data_type{cudf::type_id::BOOL8}, rows, row_invalid.data(), nullptr, 0};
+      cudf::data_type{cudf::type_id::BOOL8}, rows, workspace.tuple_flags() + 1, nullptr, 0};
     cudf::string_scalar const null_string{std::string_view{}, false, stream};
     for (auto& col : out) {
       col = cudf::copy_if_else(null_string, col->view(), invalid, stream, mr);

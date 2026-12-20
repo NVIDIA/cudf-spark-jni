@@ -2402,6 +2402,28 @@ TEST_F(GetJsonObjectTest, MalformedUtf8TruncatedBraceParityAndCompletedMergedWal
                std::vector<bool>(64, true));
 }
 
+TEST_F(GetJsonObjectTest, LastNonNullInvalidRowsSurviveShortBatches)
+{
+  // A two-path pass retries b alone, then a one-path tail processes c. Either pass
+  // can invalidate the whole row, including fields produced in another pass.
+  auto const strings = col_from({R"({"a":"\uD800","b":1,"c":2})",
+                                 R"({"a":1,"b":2,"c":"\uDC00"})",
+                                 R"({"a":3,"b":)" + quote_bomb(61) + R"(,"c":4})"});
+  auto const tuple   = cudf_spark_jni::get_json_object_multiple_paths(
+    cudf::strings_column_view{strings},
+    {{named_path("a")}, {named_path("b")}, {named_path("c")}},
+    -1,
+    2,
+    cudf_spark_jni::named_field_match_policy::LAST_NON_NULL);
+  ASSERT_EQ(tuple.size(), 3u);
+  auto const a = expected_column({"", "", "3"}, {false, false, true});
+  auto const b = expected_column({"", "", quote_bomb(61, true)}, {false, false, true});
+  auto const c = expected_column({"", "", "4"}, {false, false, true});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(a, *tuple[0]);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(b, *tuple[1]);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(c, *tuple[2]);
+}
+
 TEST_F(GetJsonObjectTest, LastNonNullSurrogateRetryAndAllocationFailures)
 {
   // The first path fails in one row. The second path expands past its slot in another.
