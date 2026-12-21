@@ -77,6 +77,10 @@ bool copy_bytes(char* dst, char const* src, std::size_t size)
     return true;
   }
 #endif
+  // On AArch64, use the platform's optimized memmove. CPUs such as
+  // Neoverse V2 can automatically detect streaming writes and avoid
+  // unnecessary cache line allocation. Explicit STNP and SVE STNT1B
+  // showed no consistent advantage over ordinary stores on Grace.
   std::memmove(dst, src, size);
   return false;
 }
