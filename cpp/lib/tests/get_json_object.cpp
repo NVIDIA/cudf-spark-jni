@@ -2427,6 +2427,48 @@ TEST_F(GetJsonObjectTest, LastNonNullInvalidRowsSurviveShortBatches)
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(c, *tuple[2]);
 }
 
+TEST_F(GetJsonObjectTest, LastNonNullEmptySlice)
+{
+  using namespace cudf_spark_jni;
+  auto const rows  = col_from({R"({"a":"\uD800","b":1})"});
+  auto const input = cudf::strings_column_view{cudf::slice(rows, {1, 1}).front()};
+  multi_paths const paths{named({"a"}), named({"b"})};
+  auto const tuple =
+    get_json_object_multiple_paths(input, paths, -1, -1, named_field_match_policy::LAST_NON_NULL);
+  ASSERT_EQ(tuple.size(), paths.size());
+  for (auto const& col : tuple) {
+    ASSERT_NE(col, nullptr);
+    EXPECT_EQ(col->type().id(), cudf::type_id::STRING);
+    EXPECT_EQ(col->size(), 0);
+  }
+}
+
+TEST_F(GetJsonObjectTest, LastNonNullMissingSibling)
+{
+  using namespace cudf_spark_jni;
+  using enum named_field_match_policy;
+  auto const rows  = col_from({R"({"a":"drop","z":"\uD800"})", R"({"a":"keep","z":2})"});
+  auto const input = cudf::strings_column_view{rows};
+  // With budget 1, the last path invalidates a previously gathered value of "a".
+  multi_paths const paths{named({"missing"}), named({"a"}), named({"z"})};
+  auto const missing = expected_column({"", ""}, {false, false});
+  auto const a       = expected_column({"", "keep"}, {false, true});
+  auto const z       = expected_column({"", "2"}, {false, true});
+  rmm::cuda_stream stream{rmm::cuda_stream::flags::non_blocking};
+  cudf::get_default_stream().sync();
+  for (auto const budget : {1, -1}) {
+    SCOPED_TRACE(budget);
+    auto const tuple =
+      get_json_object_multiple_paths(input, paths, budget, -1, LAST_NON_NULL, stream);
+    stream.synchronize();
+    ASSERT_EQ(tuple.size(), paths.size());
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(missing, *tuple[0]);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(a, *tuple[1]);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(cudf::column_view{a}.child(0), tuple[1]->view().child(0));
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(z, *tuple[2]);
+  }
+}
+
 TEST_F(GetJsonObjectTest, LastNonNullAlreadyNull)
 {
   using namespace cudf_spark_jni;
