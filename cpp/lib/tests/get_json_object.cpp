@@ -25,6 +25,7 @@
 
 #include <cudf/column/column.hpp>
 #include <cudf/copying.hpp>
+#include <cudf/null_mask.hpp>
 #include <cudf/strings/strings_column_view.hpp>
 #include <cudf/types.hpp>
 #include <cudf/unary.hpp>
@@ -44,10 +45,12 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <initializer_list>
 #include <memory>
 #include <new>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -2424,49 +2427,143 @@ TEST_F(GetJsonObjectTest, LastNonNullInvalidRowsSurviveShortBatches)
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(c, *tuple[2]);
 }
 
+TEST_F(GetJsonObjectTest, LastNonNullAlreadyNull)
+{
+  using namespace cudf_spark_jni;
+  using enum named_field_match_policy;
+  auto const clean    = col_from({"{}", R"({"a":1,"b":1})"});
+  auto const bad      = col_from({R"({"a":"\uD800","a":2})", R"({"a":1,"b":1})"});
+  auto const expected = expected_column({"", "1"}, {false, true});
+  multi_paths paths{named({"a"})};
+  for (int width : {1, 2}) {
+    SCOPED_TRACE(width);
+    if (width == 2) { paths.push_back(named({"b"})); }
+    auto const extract = [&paths, &expected, this](cudf::strings_column_view input) {
+      auto output      = rmm::mr::statistics_resource_adaptor{mr()};
+      auto const tuple = get_json_object_multiple_paths(
+        input, paths, -1, -1, LAST_NON_NULL, cudf::get_default_stream(), output);
+      EXPECT_EQ(tuple.size(), paths.size());
+      for (auto const& col : tuple) {
+        CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *col);
+      }
+      return output.get_bytes_counter().total;
+    };
+    auto const bytes  = extract(cudf::strings_column_view{clean});
+    auto const actual = extract(cudf::strings_column_view{bad});
+    // A single path needs no pass. Two already-null paths need only measurement masks.
+    EXPECT_EQ(actual, bytes + (width == 1 ? 0 : 2 * cudf::bitmask_allocation_size_bytes(2)));
+  }
+}
+
+TEST_F(GetJsonObjectTest, LastNonNullMixedEmptyAndNonEmpty)
+{
+  using namespace cudf_spark_jni;
+  using enum named_field_match_policy;
+  auto const rows = col_from(
+    {R"({"a":"\uDC00","b":"","c":"discard"})", R"({"a":1,"b":"","c":"keep"})", R"({"b":""})"});
+  auto const input = cudf::strings_column_view{rows};
+  multi_paths const paths{named({"a"}), named({"b"}), named({"c"})};
+  auto const tuple = get_json_object_multiple_paths(input, paths, -1, -1, LAST_NON_NULL);
+  ASSERT_EQ(tuple.size(), 3u);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected_column({"", "1", ""}, {false, true, false}), *tuple[0]);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected_column({"", "", ""}, {false, true, true}), *tuple[1]);
+  auto const c = expected_column({"", "keep", ""}, {false, true, false});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(c, *tuple[2]);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(cudf::column_view{c}.child(0), tuple[2]->view().child(0));
+
+  // All rebuilt columns have zero bytes when only the invalid row is selected.
+  auto const one = cudf::strings_column_view{cudf::slice(rows, {0, 1}).front()};
+  auto const nulls =
+    get_json_object_multiple_paths(one, {paths[0], paths[2]}, 1, -1, LAST_NON_NULL);
+  ASSERT_EQ(nulls.size(), 2u);
+  for (auto const& col : nulls) {
+    EXPECT_EQ(col->null_count(), 1);
+    EXPECT_EQ(cudf::strings_column_view{*col}.chars_size(cudf::get_default_stream()), 0);
+  }
+}
+
+TEST_F(GetJsonObjectTest, LastNonNullNarrowsOffsets)
+{
+  using namespace cudf_spark_jni;
+  auto const rows  = col_from({R"({"a":"\uD800","b":"drop"})", R"({"a":1,"b":"keep"})"});
+  auto const input = cudf::strings_column_view{rows};
+  // Exercise both offset widths without a multi-gigabyte column, even on small-string builds.
+  struct scoped_setting {
+    char const* name;
+    std::optional<std::string> saved;
+    scoped_setting(char const* key, char const* value) : name(key)
+    {
+      if (auto const* old = std::getenv(name)) { saved = old; }
+      EXPECT_EQ(setenv(name, value, 1), 0);
+    }
+    ~scoped_setting() { saved ? setenv(name, saved->c_str(), 1) : unsetenv(name); }
+  };
+  scoped_setting const enabled{"LIBCUDF_LARGE_STRINGS_ENABLED", "1"};
+  scoped_setting const threshold{"LIBCUDF_LARGE_STRINGS_THRESHOLD", "8"};
+  multi_paths const paths{named({"a"}), named({"b"})};
+  auto const plain = get_json_object_multiple_paths(input, paths, -1, -1);
+  EXPECT_EQ(plain.at(1)->view().child(0).type().id(), cudf::type_id::INT64);
+  auto const tuple =
+    get_json_object_multiple_paths(input, paths, -1, -1, named_field_match_policy::LAST_NON_NULL);
+  EXPECT_EQ(tuple.at(1)->view().child(0).type().id(), cudf::type_id::INT32);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected_column({"", "keep"}, {false, true}), *tuple[1]);
+}
+
 TEST_F(GetJsonObjectTest, LastNonNullSurrogateRetryAndAllocationFailures)
 {
-  // The first path fails in one row. The second path expands past its slot in another.
-  auto const strings =
-    col_from({R"({"a":"\uDC00","b":1})", R"({"a":2,"b":)" + quote_bomb(61) + "}"});
-  auto const input    = cudf::strings_column_view{strings};
-  auto const expected = expected_column({"", quote_bomb(61, true)}, {false, true});
+  using namespace cudf_spark_jni;
+  using enum named_field_match_policy;
+  auto rows   = same_rows(513, R"({"a":2,"b":1})");
+  auto values = same_rows(513, "1");
+  std::vector<bool> valid(rows.size(), true);
+  for (auto i : {0, 31, 32, 255, 256, 257, 512}) {
+    rows[i]  = R"({"a":"\uDC00","b":"discard"})";
+    valid[i] = false;
+  }
+  rows[258]   = R"({"a":2,"b":)" + quote_bomb(61) + "}";
+  values[258] = quote_bomb(61, true);
+  ASSERT_GT(values[258].size(), rows[258].size());
+  auto const strings = col_from(rows);
+  auto const input   = cudf::strings_column_view{strings};
+  auto const a       = expected_column(same_rows(513, "2"), valid);
+  auto const b       = expected_column(values, valid);
   rmm::cuda_stream stream{rmm::cuda_stream::flags::non_blocking};
   cudf::get_default_stream().sync();
   auto upstream           = mr();
   std::size_t allocations = 0, fail_at = 0;
   rmm::mr::callback_memory_resource checked{
-    [&](cuda::stream_ref s, auto bytes, auto alignment, auto) {
+    [&stream, &allocations, &fail_at, &upstream](
+      cuda::stream_ref s, auto bytes, auto alignment, auto) {
       EXPECT_EQ(s.get(), stream.value());
       if (++allocations == fail_at) { throw std::bad_alloc{}; }
       return upstream.allocate(s, bytes, alignment);
     },
-    [&](cuda::stream_ref s, auto ptr, auto bytes, auto alignment, auto) {
+    [&upstream](cuda::stream_ref s, auto ptr, auto bytes, auto alignment, auto) {
       upstream.deallocate(s, ptr, bytes, alignment);
     }};
-  auto output        = rmm::mr::statistics_resource_adaptor{checked};
-  auto const extract = [&] {
-    return cudf_spark_jni::get_json_object_multiple_paths(
-      input,
-      {{named_path("a")}, {named_path("b")}},
-      1,
-      -1,
-      cudf_spark_jni::named_field_match_policy::LAST_NON_NULL,
-      stream,
-      output);
-  };
-  {
-    auto const tuple = extract();
-    stream.synchronize();
-    EXPECT_EQ(output.get_bytes_counter().value, tuple[0]->alloc_size() + tuple[1]->alloc_size());
-    CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *tuple[1]);
-  }
-  for (fail_at = allocations; fail_at > 0; --fail_at) {
-    SCOPED_TRACE(fail_at);
-    allocations = 0;
-    EXPECT_THROW(extract(), std::bad_alloc);
-    stream.synchronize();
-    EXPECT_EQ(output.get_bytes_counter().value, 0);
+  multi_paths const paths{named({"a"}), named({"b"})};
+  auto output = rmm::mr::statistics_resource_adaptor{checked};
+  for (auto const budget : {1, -1}) {
+    SCOPED_TRACE(budget);
+    allocations        = 0;
+    auto const extract = [&input, &paths, budget, &stream, &output] {
+      return get_json_object_multiple_paths(
+        input, paths, budget, -1, LAST_NON_NULL, stream, output);
+    };
+    {
+      auto const tuple = extract();
+      stream.synchronize();
+      EXPECT_EQ(output.get_bytes_counter().value, tuple[0]->alloc_size() + tuple[1]->alloc_size());
+      CUDF_TEST_EXPECT_COLUMNS_EQUAL(a, *tuple[0]);
+      CUDF_TEST_EXPECT_COLUMNS_EQUAL(b, *tuple[1]);
+    }
+    for (fail_at = allocations; fail_at > 0; --fail_at) {
+      SCOPED_TRACE(fail_at);
+      allocations = 0;
+      EXPECT_THROW(extract(), std::bad_alloc);
+      stream.synchronize();
+      EXPECT_EQ(output.get_bytes_counter().value, 0);
+    }
   }
 }
 
@@ -2484,12 +2581,12 @@ TEST_F(GetJsonObjectTest, StringPaths)
   auto upstream          = mr();
   std::size_t fail_bytes = 0;
   rmm::mr::callback_memory_resource checked{
-    [&](cuda::stream_ref s, auto bytes, auto alignment, auto) {
+    [&stream, &fail_bytes, &upstream](cuda::stream_ref s, auto bytes, auto alignment, auto) {
       EXPECT_EQ(s.get(), stream.value());
       if (bytes == fail_bytes) { throw std::bad_alloc{}; }
       return upstream.allocate(s, bytes, alignment);
     },
-    [&](cuda::stream_ref s, auto ptr, auto bytes, auto alignment, auto) {
+    [&upstream](cuda::stream_ref s, auto ptr, auto bytes, auto alignment, auto) {
       upstream.deallocate(s, ptr, bytes, alignment);
     }};
   auto output_mr = rmm::mr::statistics_resource_adaptor{checked};

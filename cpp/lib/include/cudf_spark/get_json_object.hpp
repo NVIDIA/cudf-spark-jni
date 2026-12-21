@@ -63,8 +63,6 @@ void set_identifier_part_bits_for_test(std::span<uint8_t const> values, cuda::st
 std::array<uint8_t, identifier_part_table_bytes> default_identifier_part_bits();
 
 /// @brief Named-field selection policy for Spark `json_tuple`
-/// @note LAST_NON_NULL evaluates each requested field independently (row-wide invalidation
-/// for lone surrogates is tracked in #5756).
 enum class named_field_match_policy : int32_t { LAST_NON_NULL = 1 };
 
 /**
