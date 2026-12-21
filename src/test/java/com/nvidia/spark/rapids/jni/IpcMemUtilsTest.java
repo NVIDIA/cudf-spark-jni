@@ -494,7 +494,8 @@ public class IpcMemUtilsTest {
       long[] h = IpcMemUtils.pointerAttributes(host.getAddress());
       assertEquals(0L, h[0]);
       assertEquals(0L, h[1]);
-      assertEquals(-1L, h[2], "CUDA reports device -1 for unregistered host memory");
+      // h[2] is not asserted: CUDA leaves device undefined for unregistered memory and reports
+      // -1 or -2 depending on pageable memory access support (HMM/ATS) on the host.
     }
   }
 

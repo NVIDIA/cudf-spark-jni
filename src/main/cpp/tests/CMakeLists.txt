@@ -58,9 +58,11 @@ function(ConfigureTest CMAKE_TEST_NAME)
     )
     if(_ARG_PUBLIC_HEADERS_ONLY OR NOT TARGET cudf_spark_jni)
       target_link_libraries(${CMAKE_TEST_NAME} PRIVATE cudf_spark_jni_test_common
-                                                       cudf_spark::cudf_spark_lib)
+                                                       cudf_spark::cudf_spark_lib
+                                                       $<$<NOT:$<BOOL:${_ARG_PUBLIC_HEADERS_ONLY}>>:cudf_spark::internal_support>)
     else()
       target_link_libraries(${CMAKE_TEST_NAME} PRIVATE cudf_spark_jni_test_common
+                                                       cudf_spark::internal_support
                                                        cudf_spark_jni)
     endif()
     add_test(NAME ${CMAKE_TEST_NAME} COMMAND ${CMAKE_TEST_NAME})
@@ -76,32 +78,10 @@ endfunction(ConfigureTest)
 ### test sources ##################################################################################
 ###################################################################################################
 
-if(BUILD_NATIVE_LIB)
-  ConfigureTest(CUDF_SPARK_LIB PUBLIC_HEADERS_ONLY
-      cudf_spark_lib.cpp)
-endif()
+ConfigureTest(CUDA_MEMCPY cuda_memcpy_test.cu)
 
-set(_cuda_memcpy_extra_srcs)
-if(NOT TARGET cudf_spark_jni)
-  set(_cuda_memcpy_extra_srcs ../src/cuda_memcpy.cu)
-endif()
-
-ConfigureTest(CUDA_MEMCPY
-    cuda_memcpy_test.cu
-    ${_cuda_memcpy_extra_srcs})
-
-ConfigureTest(EXCEPTION_WITH_ROW_INDEX
-    exception_with_row_index.cpp)
-
-ConfigureTest(DEFINITIONS
-    definitions.cu)
-
-ConfigureTest(MULTIPLY
-    multiply.cpp)
-
-ConfigureTest(UTILITIES
-    utilities.cpp
-    ${_cuda_memcpy_extra_srcs})
+ConfigureTest(INTEGER_UTILS
+    integer_utils.cpp)
 
 if(NOT TARGET cudf_spark_jni)
   return()
@@ -162,6 +142,9 @@ ConfigureTest(SUBSTRING_INDEX
 ConfigureTest(REVERSE_STRINGS
     reverse_strings.cpp)
 
+ConfigureTest(UUID
+    uuid.cpp)
+
 ConfigureTest(SHUFFLE_SPLIT
     shuffle_split.cu)
     
@@ -176,6 +159,3 @@ ConfigureTest(FROM_JSON
 
 ConfigureTest(PAGEABLE_POOL
     pageable_pool.cpp)
-
-ConfigureTest(GET_JSON_OBJECT
-    get_json_object.cpp)

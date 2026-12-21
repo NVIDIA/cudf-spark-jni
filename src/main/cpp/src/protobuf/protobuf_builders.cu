@@ -408,7 +408,7 @@ std::unique_ptr<cudf::column> build_repeated_string_column(
       <<<blocks, threads, 0, stream.get()>>>(
         input.message_data, loc_provider, total_count, str_lengths.data(), d_error.data());
   }
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
 
   auto [str_offsets_col, total_chars] = cudf::strings::detail::make_offsets_child_column(
     str_lengths.begin(), str_lengths.end(), stream, mr);
@@ -423,7 +423,7 @@ std::unique_ptr<cudf::column> build_repeated_string_column(
       copy_repaired_utf8_kernel<field_occurrence_location_provider>
         <<<blocks, threads, 0, stream.get()>>>(
           input.message_data, loc_provider, total_count, offsets_data, chars_ptr);
-      CUDF_CHECK_CUDA(stream.get());
+      JNI_CHECK_CUDA(stream.get());
     } else {
       auto src_iter =
         cuda::transform_iterator(cuda::counting_iterator{0},
@@ -447,16 +447,16 @@ std::unique_ptr<cudf::column> build_repeated_string_column(
         }));
 
       size_t temp_storage_bytes = 0;
-      CUDF_CUDA_TRY(cub::DeviceMemcpy::Batched(
+      JNI_CUDA_TRY(cub::DeviceMemcpy::Batched(
         nullptr, temp_storage_bytes, src_iter, dst_iter, size_iter, total_count, stream.get()));
       rmm::device_buffer temp_storage(temp_storage_bytes, stream, scratch_mr);
-      CUDF_CUDA_TRY(cub::DeviceMemcpy::Batched(temp_storage.data(),
-                                               temp_storage_bytes,
-                                               src_iter,
-                                               dst_iter,
-                                               size_iter,
-                                               total_count,
-                                               stream.get()));
+      JNI_CUDA_TRY(cub::DeviceMemcpy::Batched(temp_storage.data(),
+                                              temp_storage_bytes,
+                                              src_iter,
+                                              dst_iter,
+                                              size_iter,
+                                              total_count,
+                                              stream.get()));
     }
   }
 
@@ -575,16 +575,16 @@ std::unique_ptr<cudf::column> build_merged_singular_struct_column(
       }));
 
     size_t temp_storage_bytes = 0;
-    CUDF_CUDA_TRY(cub::DeviceMemcpy::Batched(
+    JNI_CUDA_TRY(cub::DeviceMemcpy::Batched(
       nullptr, temp_storage_bytes, src_iter, dst_iter, size_iter, work.total_count, stream.get()));
     rmm::device_buffer temp_storage(temp_storage_bytes, stream, scratch_mr);
-    CUDF_CUDA_TRY(cub::DeviceMemcpy::Batched(temp_storage.data(),
-                                             temp_storage_bytes,
-                                             src_iter,
-                                             dst_iter,
-                                             size_iter,
-                                             work.total_count,
-                                             stream.get()));
+    JNI_CUDA_TRY(cub::DeviceMemcpy::Batched(temp_storage.data(),
+                                            temp_storage_bytes,
+                                            src_iter,
+                                            dst_iter,
+                                            size_iter,
+                                            work.total_count,
+                                            stream.get()));
   }
 
   rmm::device_uvector<field_location> merged_parent_locations(input.num_rows, stream, scratch_mr);
@@ -715,10 +715,10 @@ std::unique_ptr<cudf::column> build_nested_struct_column(
   if (!singular_message_positions.empty()) {
     auto h_multiple_message_fields =
       cudf::detail::make_pinned_vector_async<int>(num_child_fields, stream);
-    CUDF_CUDA_TRY(memcpy_async(h_multiple_message_fields.data(),
-                               d_multiple_message_fields.data(),
-                               num_child_fields * sizeof(int),
-                               stream));
+    JNI_CUDA_TRY(memcpy_async(h_multiple_message_fields.data(),
+                              d_multiple_message_fields.data(),
+                              num_child_fields * sizeof(int),
+                              stream));
     stream.sync();
 
     std::vector<int> merge_positions;
@@ -829,7 +829,7 @@ std::unique_ptr<cudf::column> build_nested_struct_column(
                                           num_child_fields};
 
     auto valid_fn = [loc_provider, has_def] __device__(cudf::size_type row) {
-      return has_def || loc_provider.valid(row);
+      return has_def ? loc_provider.parent_locations[row].is_present() : loc_provider.valid(row);
     };
     auto const request =
       protobuf_field_decode_request{context, input.message_data, child_schema_idx, input.num_rows};

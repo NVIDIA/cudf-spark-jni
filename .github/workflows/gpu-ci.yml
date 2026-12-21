@@ -126,10 +126,38 @@ jobs:
           queue-timeout-minutes: '15'
           execution-timeout-minutes: '240'
 
+  cpp-standalone-test:
+    name: Standalone cpp/lib ${{ matrix.classifier }} ${{ matrix.architecture }} tests
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.suites), 'cpp-standalone')
+    strategy:
+      fail-fast: false
+      matrix:
+        classifier: [cuda12]
+        architecture: [amd64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Run standalone cpp/lib tests with queue fallback
+        uses: NVIDIA/spark-rapids-common/runner-queue-fallback@main
+        with:
+          workflow: gpu-ci-worker.yml
+          workflow-ref: ${{ github.ref_name }}
+          source-ref: ${{ github.ref }}
+          source-sha: ${{ github.sha }}
+          workload: '{"mode":"cpp-standalone","classifier":"${{ matrix.classifier }}","architecture":"${{ matrix.architecture }}","base-branch":"${{ needs.select.outputs.base-branch }}","merge-sha":"${{ needs.select.outputs.merge-sha }}","base-sha":"${{ needs.select.outputs.base-sha }}"}'
+          runner-type: gpu-${{ matrix.architecture }}
+          queue-policy: standard
+          queue-timeout-minutes: '15'
+          execution-timeout-minutes: '240'
+
   gate:
     name: GPU CI gate
     if: always() && github.repository == 'NVIDIA/cudf-spark-jni'
-    needs: [select, gpu-test]
+    needs: [select, gpu-test, cpp-standalone-test]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}

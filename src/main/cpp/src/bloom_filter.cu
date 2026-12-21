@@ -166,7 +166,7 @@ void pack_bloom_filter_header(cudf::device_span<uint8_t> buf,
     bloom_filter_header_v1 raw = {byte_swap_int32(header.version),
                                   byte_swap_int32(header.num_hashes),
                                   byte_swap_int32(header.num_longs)};
-    CUDF_CUDA_TRY(memcpy_async(buf.data(), &raw, bloom_filter_header_v1_size_bytes, stream));
+    JNI_CUDA_TRY(memcpy_async(buf.data(), &raw, bloom_filter_header_v1_size_bytes, stream));
     // The batch API defers reading `raw`; the sync guarantees that deferred read completes
     // before `raw` is destroyed at scope exit.
     stream.sync();
@@ -175,7 +175,7 @@ void pack_bloom_filter_header(cudf::device_span<uint8_t> buf,
                                   byte_swap_int32(header.num_hashes),
                                   byte_swap_int32(seed),
                                   byte_swap_int32(header.num_longs)};
-    CUDF_CUDA_TRY(memcpy_async(buf.data(), &raw, bloom_filter_header_v2_size_bytes, stream));
+    JNI_CUDA_TRY(memcpy_async(buf.data(), &raw, bloom_filter_header_v2_size_bytes, stream));
     // The batch API defers reading `raw`; the sync guarantees that deferred read completes
     // before `raw` is destroyed at scope exit.
     stream.sync();
@@ -206,9 +206,9 @@ unpack_bloom_filter(cudf::device_span<uint8_t const> bloom_filter, cuda::stream_
   auto const read_size =
     std::min(bloom_filter.size(), static_cast<size_t>(bloom_filter_header_v2_size_bytes));
 
-  // TODO (future): Consider using pinned host memory for cudaMemcpyAsync.
+  // TODO (future): Consider using pinned host memory for the header read.
   // Refer to https://github.com/NVIDIA/cudf-spark-jni/issues/4407.
-  CUDF_CUDA_TRY(memcpy_async(raw_ints, bloom_filter.data(), read_size, stream));
+  JNI_CUDA_TRY(memcpy_async(raw_ints, bloom_filter.data(), read_size, stream));
   stream.sync();
 
   int const version = byte_swap_int32(raw_ints[0]);
@@ -336,7 +336,7 @@ std::unique_ptr<cudf::list_scalar> bloom_filter_create(int version,
                            stream,
                            (version == bloom_filter_version_1 ? 0 : seed));
 
-  CUDF_CUDA_TRY(cudaMemsetAsync(
+  JNI_CUDA_TRY(cudaMemsetAsync(
     static_cast<uint8_t*>(buf.data()) + hdr_size, 0, bloom_filter_size, stream.get()));
 
   return std::make_unique<cudf::list_scalar>(

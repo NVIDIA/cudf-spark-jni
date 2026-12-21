@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -49,6 +49,16 @@ public class StringUtilsTest {
     assertThrows(CudfColumnSizeOverflowException.class, () -> {
       StringUtils.randomUUIDs(numRows);
     });
+
+    // start index must be non-negative
+    assertThrowsExactly(CudfException.class, () -> {
+      StringUtils.randomUUIDsWithSeed(10, 42L, -1L);
+    });
+
+    // start index + row count - 1 must not exceed Long.MAX_VALUE
+    assertThrowsExactly(CudfException.class, () -> {
+      StringUtils.randomUUIDsWithSeed(2, 42L, Long.MAX_VALUE);
+    });
   }
 
   /**
@@ -91,6 +101,30 @@ public class StringUtilsTest {
         ColumnVector round2 = StringUtils.randomUUIDsWithSeed(rowCount, seed)) {
       // Same seed should generate the same UUIDs.
       assertColumnsAreEqual(round1, round2);
+    }
+  }
+
+  @Test
+  void testUuidWithStartIndex() {
+    long seed = 1123L;
+    // Same low 32 bits as 0L so high-32-bit truncation in JNI/kernel would collide with p0.
+    long largeStartIndex = 1L << 40;
+    try (
+        ColumnVector full = StringUtils.randomUUIDsWithSeed(200, seed);
+        ColumnVector p0 = StringUtils.randomUUIDsWithSeed(17, seed, 0L);
+        ColumnVector p1 = StringUtils.randomUUIDsWithSeed(64, seed, 17L);
+        ColumnVector p2 = StringUtils.randomUUIDsWithSeed(119, seed, 81L);
+        ColumnVector combined = ColumnVector.concatenate(p0, p1, p2);
+        ColumnVector far1 = StringUtils.randomUUIDsWithSeed(16, seed, largeStartIndex);
+        ColumnVector far2 = StringUtils.randomUUIDsWithSeed(16, seed, largeStartIndex);
+        ColumnVector highSeed = StringUtils.randomUUIDsWithSeed(16, seed ^ (1L << 32), 0L);
+        HostColumnVector h0 = p0.copyToHost();
+        HostColumnVector hFar = far1.copyToHost();
+        HostColumnVector hHighSeed = highSeed.copyToHost()) {
+      assertColumnsAreEqual(full, combined);
+      assertColumnsAreEqual(far1, far2);
+      assertNotEquals(h0.getJavaString(0), hFar.getJavaString(0));
+      assertNotEquals(h0.getJavaString(0), hHighSeed.getJavaString(0));
     }
   }
 

@@ -16,12 +16,14 @@
 
 #include "cudf_jni_apis.hpp"
 #include "definitions.hpp"
-#include "get_json_object.hpp"
 #include "json_utils.hpp"
 
 #include <cudf/strings/strings_column_view.hpp>
 #include <cudf/types.hpp>
 #include <cudf/utilities/traits.hpp>
+
+#include <cudf_spark/get_json_object.hpp>
+#include <cudf_spark/json_path.hpp>
 
 #include <algorithm>
 #include <bit>
@@ -131,6 +133,22 @@ std::vector<jbyte> decimal_digit_values_for_schema(JNIEnv* env,
 }  // namespace
 
 extern "C" {
+
+JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_JSONUtils_initIdentifierPartTable(
+  JNIEnv* env, jclass, jbyteArray j_identifier_part_values)
+{
+  JNI_NULL_CHECK(env, j_identifier_part_values, "j_identifier_part_values is null", );
+  JNI_TRY
+  {
+    cudf::jni::auto_set_device(env);
+    // One upload of the active JVM's identifier-part table per process, from lazy
+    // initialization by JSONUtils.IdentifierPartTableHolder on the first getJsonObject* call.
+    cudf_spark_jni::initialize_identifier_part_table(
+      cudf::jni::native_jbyteArray(env, j_identifier_part_values).to_vector(),
+      cudf::get_default_stream());
+  }
+  JNI_CATCH(env, );
+}
 
 JNIEXPORT jint JNICALL Java_com_nvidia_spark_rapids_jni_JSONUtils_getMaxJSONPathDepth(JNIEnv* env,
                                                                                       jclass)

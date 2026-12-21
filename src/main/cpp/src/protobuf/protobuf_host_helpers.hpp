@@ -23,10 +23,8 @@
 
 #include <cudf/column/column_factories.hpp>
 #include <cudf/column/column_view.hpp>
-#include <cudf/detail/utilities/cuda.hpp>
 #include <cudf/detail/utilities/host_vector.hpp>
 #include <cudf/detail/utilities/vector_factories.hpp>
-#include <cudf/logger.hpp>
 #include <cudf/utilities/error.hpp>
 #include <cudf/utilities/span.hpp>
 
@@ -49,6 +47,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -93,18 +92,8 @@ inline void copy_host_to_device_sync(std::array<host_to_device_copy, N> const& c
     }
   }
   if (count == 0) { return; }
-  try {
-    CUDF_CUDA_TRY(memcpy_batch_async(dsts.data(), srcs.data(), sizes.data(), count, stream));
-  } catch (...) {
-    // Drain any copies already queued before unwinding frees their host sources.
-    if (auto const status = cudaStreamSynchronize(stream.get()); status != cudaSuccess) {
-      cudaGetLastError();
-      CUDF_LOG_ERROR("Failed to wait for copies after a copy error: %s",
-                     cudaGetErrorString(status));
-    }
-    throw;
-  }
-  cudf::detail::sync_stream(stream);
+  JNI_CUDA_TRY(memcpy_batch_async(dsts.data(), srcs.data(), sizes.data(), count, stream));
+  stream.sync();
 }
 
 struct enum_string_lookup_tables {
@@ -190,7 +179,7 @@ inline rmm::device_buffer make_zeroed_atomic_flag_buffer(std::size_t num_rows,
   auto const padded_size = cudf_spark_jni::util::round_up_safe(num_rows, sizeof(uint32_t));
   rmm::device_buffer flags(padded_size, alignof(uint32_t), stream, mr);
   if (padded_size != 0) {
-    CUDF_CUDA_TRY(cudaMemsetAsync(flags.data(), 0, padded_size, stream.get()));
+    JNI_CUDA_TRY(cudaMemsetAsync(flags.data(), 0, padded_size, stream.get()));
   }
   return flags;
 }
@@ -203,6 +192,7 @@ struct protobuf_decode_runtime_context {
 struct recursive_decode_context {
   protobuf_schema const& schema;
   protobuf_decode_runtime_context runtime;
+  std::exception_ptr* deferred_overflow;
 };
 
 struct protobuf_field_decode_request {
@@ -395,7 +385,7 @@ inline repeated_field_work_bundle make_repeated_field_work_bundle(
     total_dsts[i] = &totals[i];
     total_srcs[i] = offsets.data() + num_rows;
   }
-  CUDF_CUDA_TRY(memcpy_batch_async(
+  JNI_CUDA_TRY(memcpy_batch_async(
     total_dsts.data(), total_srcs.data(), total_sizes.data(), positions.size(), stream));
   stream.sync();
 

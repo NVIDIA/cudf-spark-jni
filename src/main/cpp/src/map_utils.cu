@@ -200,7 +200,7 @@ phase1_state_summary run_phase1_state(cudf::column_view const& input,
                                                                          num_rows,
                                                                          row_state.data(),
                                                                          row_size.data());
-    CUDF_CHECK_CUDA(stream.get());
+    JNI_CHECK_CUDA(stream.get());
   }
 
   // Max + Min reductions on row_state — the state ordering encodes both "must throw?" and
@@ -209,18 +209,18 @@ phase1_state_summary run_phase1_state(cudf::column_view const& input,
   rmm::device_scalar<std::uint8_t> min_state_d(stream, temp_mr);
   {
     std::size_t bytes = 0;
-    CUDF_CUDA_TRY(cub::DeviceReduce::Max(
+    JNI_CUDA_TRY(cub::DeviceReduce::Max(
       nullptr, bytes, row_state.data(), max_state_d.data(), num_rows, stream.get()));
     rmm::device_buffer tmp(bytes, stream, temp_mr);
-    CUDF_CUDA_TRY(cub::DeviceReduce::Max(
+    JNI_CUDA_TRY(cub::DeviceReduce::Max(
       tmp.data(), bytes, row_state.data(), max_state_d.data(), num_rows, stream.get()));
   }
   {
     std::size_t bytes = 0;
-    CUDF_CUDA_TRY(cub::DeviceReduce::Min(
+    JNI_CUDA_TRY(cub::DeviceReduce::Min(
       nullptr, bytes, row_state.data(), min_state_d.data(), num_rows, stream.get()));
     rmm::device_buffer tmp(bytes, stream, temp_mr);
-    CUDF_CUDA_TRY(cub::DeviceReduce::Min(
+    JNI_CUDA_TRY(cub::DeviceReduce::Min(
       tmp.data(), bytes, row_state.data(), min_state_d.data(), num_rows, stream.get()));
   }
 
@@ -228,8 +228,8 @@ phase1_state_summary run_phase1_state(cudf::column_view const& input,
   std::uint8_t max_state{};
   std::uint8_t min_state{};
   try {
-    CUDF_CUDA_TRY(memcpy_async(&max_state, max_state_d.data(), sizeof(std::uint8_t), stream));
-    CUDF_CUDA_TRY(memcpy_async(&min_state, min_state_d.data(), sizeof(std::uint8_t), stream));
+    JNI_CUDA_TRY(memcpy_async(&max_state, max_state_d.data(), sizeof(std::uint8_t), stream));
+    JNI_CUDA_TRY(memcpy_async(&min_state, min_state_d.data(), sizeof(std::uint8_t), stream));
   } catch (...) {
     // On failure an earlier copy may still be queued; it must complete before
     // the stack locals go out of scope, or it writes to freed memory.
@@ -292,14 +292,14 @@ std::unique_ptr<cudf::column> map_from_entries(cudf::column_view const& input,
   auto const structs  = lists_cv.child();
 
   cuda::device_buffer<cudf::size_type> out_offsets(stream, mr, num_rows + 1, cuda::no_init);
-  CUDF_CUDA_TRY(cudaMemsetAsync(out_offsets.data(), 0, sizeof(cudf::size_type), stream.get()));
+  JNI_CUDA_TRY(cudaMemsetAsync(out_offsets.data(), 0, sizeof(cudf::size_type), stream.get()));
   thrust::inclusive_scan(rmm::exec_policy_nosync(stream, temp_mr),
                          p1.row_size.begin(),
                          p1.row_size.end(),
                          out_offsets.begin() + 1);
 
   cudf::size_type total_entries{};
-  CUDF_CUDA_TRY(
+  JNI_CUDA_TRY(
     memcpy_async(&total_entries, out_offsets.data() + num_rows, sizeof(cudf::size_type), stream));
   stream.sync();
 
@@ -327,7 +327,7 @@ std::unique_ptr<cudf::column> map_from_entries(cudf::column_view const& input,
                                                                         out_offsets.data(),
                                                                         num_rows,
                                                                         gather_map.data());
-    CUDF_CHECK_CUDA(stream.get());
+    JNI_CHECK_CUDA(stream.get());
   }
 
   // 2c. Single gather over the struct child — handles arbitrary nested key/value types.

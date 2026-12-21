@@ -15,6 +15,7 @@
  */
 
 #include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 #include "memory_utils.hpp"
 
 #include <cudf/utilities/error.hpp>
@@ -115,7 +116,7 @@ std::vector<std::unique_ptr<rmm::device_buffer>> copy_packed_async(
   // Queue the copies in one call; memcpy_batch_async drains `stream` on failure before returning,
   // so the caller can safely free host buffers.
   if (!copies.dsts.empty()) {
-    CUDF_CUDA_TRY(memcpy_batch_async(
+    JNI_CUDA_TRY(memcpy_batch_async(
       copies.dsts.data(), copies.srcs.data(), copies.sizes.data(), copies.dsts.size(), stream));
   }
   return packs;

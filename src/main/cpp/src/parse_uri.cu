@@ -15,7 +15,6 @@
  */
 
 #include "definitions.hpp"
-#include "exception_with_row_index_utilities.hpp"
 #include "nvtx_ranges.hpp"
 #include "parse_uri.hpp"
 
@@ -43,6 +42,8 @@
 #include <cuda/std/utility>
 #include <cuda/stream>
 #include <thrust/tabulate.h>
+
+#include <cudf_spark/exception_with_row_index_utilities.hpp>
 
 #include <memory>
 #include <optional>

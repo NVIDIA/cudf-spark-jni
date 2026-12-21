@@ -30,7 +30,7 @@
 
 #include <cuda/stream>
 
-#include <get_json_object.hpp>
+#include <cudf_spark/get_json_object.hpp>
 #include <nvbench/nvbench.cuh>
 
 #include <algorithm>
