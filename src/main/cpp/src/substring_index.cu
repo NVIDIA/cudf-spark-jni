@@ -93,15 +93,18 @@ void compute_substring_indices(column_device_view const& d_column,
           char_pos = left_to_right ? col_val.find(delim_val, start_pos)
                                    : col_val.rfind(delim_val, 0, end_pos);
           if (char_pos == string_view::npos) return;
-          if (left_to_right)
-            start_pos = char_pos + delimiter_len;
-          else
-            end_pos = char_pos;
+          // Spark counts overlapping matches. Move past just the first character when
+          // searching forward, or exclude just the last character from rfind's range.
+          if (left_to_right) {
+            start_pos = char_pos + 1;
+          } else {
+            end_pos = char_pos + delimiter_len - 1;
+          }
         }
         if (left_to_right)
           end_char_pos[idx] = char_pos;
         else
-          start_char_pos[idx] = end_pos + delimiter_len;
+          start_char_pos[idx] = char_pos + delimiter_len;
       }
     });
 }
