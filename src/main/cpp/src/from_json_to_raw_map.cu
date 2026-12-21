@@ -256,6 +256,19 @@ __device__ inline bool does_token_push(PdaTokenT const token)
   };
 }
 
+// Per-token push/pop nesting delta consumed by the exclusive level scans.
+struct token_push_pop_delta {
+  __device__ cudf::size_type operator()(PdaTokenT const token) const
+  {
+    return does_token_push(token) - does_token_pop(token);
+  }
+};
+
+auto make_push_pop_iterator(cudf::device_span<PdaTokenT const> tokens)
+{
+  return thrust::make_transform_iterator(tokens.begin(), token_push_pop_delta{});
+}
+
 // The largest level an int8 `TreeDepthT` slot holds unambiguously. Levels above it wrap
 // modulo 256, but 128..255 land in distinct negative slots the level sort still separates;
 // the first real collision is level 256, which reads back as 0 (a shallow level).
@@ -292,12 +305,7 @@ rmm::device_uvector<TreeDepthT> compute_node_levels(std::size_t num_nodes,
 {
   auto token_levels = rmm::device_uvector<TreeDepthT>(tokens.size(), stream);
 
-  auto const push_pop_it =
-    thrust::make_transform_iterator(tokens.begin(),
-                                    cuda::proclaim_return_type<cudf::size_type>(
-                                      [] __device__(PdaTokenT const token) -> cudf::size_type {
-                                        return does_token_push(token) - does_token_pop(token);
-                                      }));
+  auto const push_pop_it = make_push_pop_iterator(tokens);
   // Every produced level passes through the check; a level the int8 buffer cannot hold
   // unambiguously raises the flag, and `compute_parent_node_ids` then recomputes the raw
   // int32 levels and keys the sibling fold on those instead of trusting the wrapped tree.
@@ -306,7 +314,8 @@ rmm::device_uvector<TreeDepthT> compute_node_levels(std::size_t num_nodes,
   thrust::exclusive_scan(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
                          push_pop_it,
                          push_pop_it + tokens.size(),
-                         checked_level_output_it);
+                         checked_level_output_it,
+                         cudf::size_type{0});
 
   auto node_levels    = rmm::device_uvector<TreeDepthT>(num_nodes, stream);
   auto const copy_end = copy_if(token_levels.begin(),
@@ -461,17 +470,13 @@ rmm::device_uvector<NodeIndexT> compute_parent_node_ids(
   auto const node_levels =
     compute_node_levels(num_nodes, tokens, stream, depth_out_of_range.data());
   if (depth_out_of_range.value(stream) != 0) {
-    auto raw_token_levels = rmm::device_uvector<cudf::size_type>(tokens.size(), stream);
-    auto const push_pop_it =
-      thrust::make_transform_iterator(tokens.begin(),
-                                      cuda::proclaim_return_type<cudf::size_type>(
-                                        [] __device__(PdaTokenT const token) -> cudf::size_type {
-                                          return does_token_push(token) - does_token_pop(token);
-                                        }));
+    auto raw_token_levels  = rmm::device_uvector<cudf::size_type>(tokens.size(), stream);
+    auto const push_pop_it = make_push_pop_iterator(tokens);
     thrust::exclusive_scan(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
                            push_pop_it,
                            push_pop_it + tokens.size(),
-                           raw_token_levels.begin());
+                           raw_token_levels.begin(),
+                           cudf::size_type{0});
     auto raw_node_levels = rmm::device_uvector<cudf::size_type>(num_nodes, stream);
     // Count not rechecked: `compute_node_levels` already asserted the same `is_node` count on
     // this token span.

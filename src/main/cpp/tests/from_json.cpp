@@ -1141,13 +1141,16 @@ TEST_F(FromJsonTest, RawMapOpt_Reject_AliasedRowFlagWrites)
 // `{`/`[` per row (its `StackLevelT` is `int8_t` and counts only braces/brackets, not field
 // names); the 256th open wraps the int8 stack level to the root context, the PDA emits
 // `ErrorBegin`, and the row becomes an empty null row. That admission boundary is not the
-// wide-level threshold the rest of this section covers: a row with O opens peaks at raw tree
-// level 2O, so rows from O = 128 opens on take the wide path (`max_stored_level` is 255)
-// while the tokenizer still accepts them. When the int8 level storage would wrap
-// (raw level > 255), the parent tree is recomputed on the raw int32 levels inside
-// `compute_parent_node_ids`, so deep-but-tokenizer-legal rows keep all their entries and
-// match Spark. Building the strings: `deep(n)` is `n` nested `{"a":` objects around `1`
-// (O = n + 1 opens, peak raw token-tree level `2n + 2`).
+// wide-level threshold the rest of this section covers: nested objects peak at raw tree level
+// 2O (each `{` push comes with a `FieldNameBegin` push), so object rows from O = 128 opens on
+// take the wide path (`max_stored_level` is 255) while the tokenizer still accepts them.
+// Nested arrays push only `ListBegin`, so a map value with n nested arrays (O = n + 1 opens,
+// e.g. `{"k":[[...1...]]}`) peaks at n + 2 = O + 1: narrow through n = 253 (peak 255), wide
+// from n = 254 (peak 256). When the int8 level storage would wrap (raw level > 255), the
+// parent tree is recomputed on the raw int32 levels inside `compute_parent_node_ids`, so
+// deep-but-tokenizer-legal rows keep all their entries and match Spark. Building the strings:
+// `deep(n)` is `n` nested `{"a":` objects around `1` (O = n + 1 opens, peak raw token-tree
+// level `2n + 2`).
 // ===========================================================================
 
 namespace {
@@ -1180,7 +1183,7 @@ TEST_F(FromJsonTest, RawMapOpt_DeepNested_AtRepresentableBoundary)
 // The exact wrap threshold: 127 nested objects peak at raw tree level 256, past what the int8
 // storage holds, so the wide-level rare path recomputes the parent tree -- and the row still
 // keeps BOTH keys, matching Spark. Before the fix, this depth was the first silent wrap: level
-// 256 read back as 0, so rows after the first had their keys' levels collide with the root's.
+// 256 read back as 0, colliding with later rows' root objects at level 0 (keys are at level 1).
 TEST_F(FromJsonTest, RawMapOpt_DeepNested_WrapThresholdKeepsBothKeys)
 {
   auto const input_col =
@@ -1201,6 +1204,20 @@ TEST_F(FromJsonTest, RawMapOpt_DeepNested_WrapThresholdDetectsLaterRow)
   auto const input = cudf::strings_column_view{input_col};
 
   auto const expected = make_expected_raw_map({{{"k", deep(127)}}, {{"x", "1"}}}, all_valid(2));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
+}
+
+// A nested-array value pushes only `ListBegin`, so 254 nested arrays peak at raw tree level
+// 256 -- the wide-level threshold. Paired with a shallow row, it catches a missed wrap on the
+// array path: both rows must keep their entries.
+TEST_F(FromJsonTest, RawMapOpt_DeepNested_NestedArrayWrapThresholdDetectsLaterRow)
+{
+  auto const nested = std::string(254, '[') + "1" + std::string(254, ']');
+  auto const input_col =
+    cudf::test::strings_column_wrapper{R"({"k":)" + nested + "}", R"({"x":"1"})"};
+  auto const input = cudf::strings_column_view{input_col};
+
+  auto const expected = make_expected_raw_map({{{"k", nested}}, {{"x", "1"}}}, all_valid(2));
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*raw_map(input), *expected);
 }
 
