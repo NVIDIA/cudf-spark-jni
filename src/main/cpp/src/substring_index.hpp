@@ -22,7 +22,14 @@
 
 #include <cuda/memory_resource>
 
+#include <stdexcept>
+
 namespace cudf_spark_jni {
+
+/** @brief Spark computes a negative result length for the minimum signed count. */
+struct substring_index_overflow : public std::runtime_error {
+  substring_index_overflow() : std::runtime_error("-1") {}
+};
 
 /**
  * @brief Returns the substring of strings before count occurrence of the delimiter delim.
@@ -30,6 +37,8 @@ namespace cudf_spark_jni {
  * @param strings Strings column
  * @param delimiter The delimiter string used to slice string
  * @param count Specify the occurrence of the delimiter
+ * @throws substring_index_overflow If count is the minimum signed value, the delimiter is valid
+ *         and nonempty, and at least one input string is non-null.
  * @return A string column used to store the result
  */
 std::unique_ptr<cudf::column> substring_index(

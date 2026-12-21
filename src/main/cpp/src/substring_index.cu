@@ -35,6 +35,8 @@
 #include <thrust/iterator/counting_iterator.h>
 #include <thrust/transform.h>
 
+#include <limits>
+
 using namespace cudf;
 
 namespace cudf_spark_jni {
@@ -159,6 +161,15 @@ std::unique_ptr<column> substring_index(strings_column_view const& strings,
                                         cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
+  if (count == std::numeric_limits<size_type>::min()) {
+    // Spark's UTF8String.subStringIndex negates the count in 32 bits. For INT_MIN it
+    // skips the search and allocates a byte array of length -1, even for an empty string.
+    if (strings.null_count() < strings.size() && delimiter.size() != 0 && delimiter.is_valid()) {
+      throw substring_index_overflow{};
+    }
+    // Only null or empty results remain. Avoid negating INT_MIN in the kernel.
+    count = 0;
+  }
   return detail::substring_index(strings,
                                  cudf::detail::make_pair_iterator<string_view>(delimiter),
                                  count,
