@@ -51,13 +51,13 @@ void check_slice()
   cuda::stream stream{cuda::device_ref{rmm::get_current_cuda_device().value()}};
   auto upstream = cudf::get_current_device_resource_ref();
   rmm::mr::callback_memory_resource resource{
-    [&](auto s, auto n, auto a, auto) {
+    [&stream, &upstream](auto s, auto n, auto a, auto) {
       EXPECT_EQ(s.get(), stream.get());
       return upstream.allocate(s, n, a);
     },
-    [&](auto s, auto p, auto n, auto a, auto) { upstream.deallocate(s, p, n, a); }};
+    [&upstream](auto s, auto p, auto n, auto a, auto) { upstream.deallocate(s, p, n, a); }};
   rmm::mr::statistics_resource_adaptor output_mr{resource};
-  auto unary = [&](auto fn, auto expected) {
+  auto unary = [&input, &stream, &output_mr, &slice, &child](auto fn, auto expected) {
     for (int limit : {4, 5}) {
       auto r = fn(input, limit, stream, output_mr);
       stream.sync();
@@ -75,7 +75,7 @@ void check_slice()
   unary(dictionary_to_upper, to_upper(flat->view()));
   unary(dictionary_to_lower, to_lower(flat->view()));
   unary(dictionary_trim, strip(flat->view()));
-  auto predicate = [&](auto fn, auto expected) {
+  auto predicate = [&input, &target, &stream, &output_mr](auto fn, auto expected) {
     auto r = fn(input, target, stream, output_mr);
     stream.sync();
     EXPECT_EQ(output_mr.get_bytes_counter().value, r->alloc_size());
@@ -132,6 +132,25 @@ TEST_F(DictionaryStrings, EmptyAndAllNull)
     EXPECT_THROW(dictionary_ends_with(d, invalid_target), cudf::logic_error);
     EXPECT_THROW(dictionary_contains(d, invalid_target), cudf::logic_error);
   }
+
+  cudf::test::strings_column_wrapper strings{"a", "b"};
+  auto populated = cudf::dictionary::encode(strings);
+  cudf::dictionary_column_view slice{cudf::slice(populated->view(), {1, 1})[0]};
+  ASSERT_TRUE(slice.is_empty());
+  ASSERT_GT(slice.keys().size(), 0);
+
+  // Decode before slicing because decoding an empty dictionary yields type EMPTY.
+  auto decoded = cudf::dictionary::decode(populated->view());
+  auto flat    = cudf::slice(decoded->view(), {1, 1})[0];
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*to_upper(flat), dictionary_to_upper(slice, 2).output);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*to_lower(flat), dictionary_to_lower(slice, 2).output);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*strip(flat), dictionary_trim(slice, 2).output);
+  for (auto const* t : {&target, &invalid_target}) {
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*starts_with(flat, *t), *dictionary_starts_with(slice, *t));
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*ends_with(flat, *t), *dictionary_ends_with(slice, *t));
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*contains(flat, *t), *dictionary_contains(slice, *t));
+  }
+
   cudf::column_view empty_strings = keys;
   for (auto d : {empty->view(), encoded->view()}) {
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(*starts_with(empty_strings, invalid_target),

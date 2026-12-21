@@ -29,10 +29,14 @@ using pattern    = string_scalar const&;
 using projection = dictionary_string_result;
 using result     = std::unique_ptr<cudf::column>;
 
-bool has_keys(dict const& d)
+void validate_key_type(dict const& d)
 {
   JNI_EXPECTS(d.parent().num_children() == 0 || d.keys_type().id() == type_id::STRING,
               "Expected STRING dictionary keys");
+}
+
+bool has_keys(dict const& d)
+{
   JNI_EXPECTS(d.keys_size() || d.size() == d.null_count(), "Missing dictionary keys");
   return d.keys_size() != 0;
 }
@@ -49,8 +53,11 @@ column_view with_keys(dict const& d, column_view keys)
 
 projection transform(dict const& d, size_type limit, stream_ref stream, resource mr, auto op)
 {
+  validate_key_type(d);
   result storage;
-  if (!has_keys(d)) {
+  if (d.is_empty()) {
+    storage = cudf::make_empty_column(type_id::STRING);
+  } else if (!has_keys(d)) {
     storage = cudf::make_column_from_scalar(string_scalar{"", false, stream}, d.size(), stream, mr);
   } else if (d.keys_size() <= limit) {
     storage = op(d.keys(), stream, mr);
@@ -69,11 +76,12 @@ using predicate = result(cudf::strings_column_view const&,
 
 result gather(dict const& d, pattern target, stream_ref stream, resource mr, predicate op)
 {
+  validate_key_type(d);
+  if (d.is_empty()) { return cudf::make_empty_column(type_id::BOOL8); }
+
   auto const keyed = has_keys(d);
-  // cuDF validates the target only for non-empty inputs. Mirror that when we skip the lookup.
-  if (!keyed && !d.is_empty()) {
-    JNI_EXPECTS(target.is_valid(stream), "Parameter target must be valid.");
-  }
+  // Validate the target ourselves when we skip the cuDF lookup.
+  if (!keyed) { JNI_EXPECTS(target.is_valid(stream), "Parameter target must be valid."); }
   auto const lookup =
     keyed ? op(d.keys(), target, stream, cudf::get_current_device_resource_ref()) : nullptr;
   auto mask = cudf::copy_bitmask(d.parent(), stream, mr);
