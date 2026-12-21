@@ -33,6 +33,7 @@ struct Predicates : cudf::test::BaseFixture {
     auto output_mr = rmm::mr::statistics_resource_adaptor{mr()};
     auto result    = spark_binary_operation(a, b, kind, stream, output_mr);
     stream.synchronize();
+    EXPECT_EQ(expected.null_count(), result->null_count());
     EXPECT_EQ(output_mr.get_bytes_counter().value, result->alloc_size());
     if (kind == op::EQUAL_NULL_SAFE) { EXPECT_FALSE(result->nullable()); }
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *result);
@@ -120,6 +121,27 @@ TEST_F(Predicates, CartesianProducts)
   shifts<int32_t>();
   shifts<int64_t>();
   check(col<int>{1, 2}, col<int>{{1, 0}, {1, 0}}, op::SHIFT_LEFT, col<int>{{2, 0}, {1, 0}});
+}
+
+TEST_F(Predicates, MultiBlockValidity)
+{
+  for (int const n : {257, 513}) {
+    SCOPED_TRACE(n);
+    std::vector<int> values(n);
+    std::vector<int> shifted(n);
+    std::vector<bool> valid(n, true);
+    for (int i = 0; i < n; ++i) {
+      values[i]  = i;
+      shifted[i] = i * 2;
+    }
+    // Straddle warp and block boundaries, including the last partial block.
+    for (int const i : {31, 32, 255, 256, 257, 512}) {
+      if (i < n) { valid[i] = false; }
+    }
+    col<int> input(values.begin(), values.end(), valid.begin());
+    col<int> expected(shifted.begin(), shifted.end(), valid.begin());
+    check(input, cudf::numeric_scalar<int>{1, true, stream}, op::SHIFT_LEFT, expected);
+  }
 }
 
 TEST_F(Predicates, Coalesce)
