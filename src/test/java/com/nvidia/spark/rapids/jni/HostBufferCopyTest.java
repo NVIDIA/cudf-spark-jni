@@ -16,15 +16,43 @@
 package com.nvidia.spark.rapids.jni;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 
+import java.io.IOException;
 import java.nio.BufferOverflowException;
 import java.nio.ByteBuffer;
 import java.nio.ReadOnlyBufferException;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.util.Random;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class HostBufferCopyTest {
+  @Test
+  @EnabledOnOs(OS.LINUX)
+  void selectsStreamingStoresForDisjointDirectCopies() throws IOException {
+    // Check CPU capabilities independently of the native dispatch and JVM vectorization flags.
+    String arch = System.getProperty("os.arch");
+    boolean avx2 = false;
+    if ("amd64".equals(arch) || "x86_64".equals(arch)) {
+      try (Stream<String> lines = Files.lines(Paths.get("/proc/cpuinfo"))) {
+        String flags = lines.filter(line -> line.startsWith("flags")).findFirst()
+            .orElseThrow(() -> new AssertionError("Missing x86 CPU flags in /proc/cpuinfo"));
+        avx2 = flags.matches(".*\\bavx2\\b.*");
+      }
+    }
+
+    for (int length : new int[] {4095, 4096, 4097, 65536}) {
+      ByteBuffer src = ByteBuffer.allocateDirect(length);
+      ByteBuffer dst = ByteBuffer.allocateDirect(length);
+      assertEquals(avx2 && length >= 4096, HostBufferCopy.copy(dst, src),
+          "Streaming selection for " + length + " bytes on " + arch);
+    }
+  }
+
   @Test
   void copiesOnlyRemainingBytes() {
     byte[] data = new byte[65728];
