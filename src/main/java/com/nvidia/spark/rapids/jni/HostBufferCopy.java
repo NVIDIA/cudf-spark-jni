@@ -22,7 +22,7 @@ import java.nio.BufferOverflowException;
 import java.nio.ByteBuffer;
 import java.nio.ReadOnlyBufferException;
 
-/** Synchronous host copies for data that is not expected to be reused in the CPU cache. */
+/** Synchronous copies between caller-owned host buffers. */
 public final class HostBufferCopy {
   static {
     NativeDepsLoader.loadNativeDeps();
@@ -31,13 +31,20 @@ public final class HostBufferCopy {
   private HostBufferCopy() {}
 
   /**
-   * Copies all remaining source bytes, advancing both positions as in {@link ByteBuffer#put(ByteBuffer)}.
-   * Both buffers and any external owners must remain valid and exclusively accessible until return.
-   * Distinct views may overlap. No buffer or address is retained.
+   * Copies all remaining source bytes, advancing both positions as in
+   * {@link ByteBuffer#put(ByteBuffer)}. Prefer this method when the CPU is unlikely to
+   * read the destination soon, for example when the next consumer is a GPU.
    *
-   * @return true if the copy used non-temporal stores; false if it completed with ordinary stores
+   * <p>For large, disjoint direct buffers, non-temporal stores can reduce cache pollution
+   * and memory traffic by avoiding reads of destination cache lines that will be overwritten.
+   * Other copies, including overlapping views, still complete synchronously.
+   * Keep both buffers and their backing storage valid and exclusively accessible until return.
+   * No buffer or address is retained.
+   *
+   * @return true if the JNI non-temporal path was selected; false if the copy completed
+   *     via {@code memmove} or {@code ByteBuffer.put}
    */
-  public static boolean copy(ByteBuffer destination, ByteBuffer source) {
+  public static boolean copyPreferNonTemporal(ByteBuffer destination, ByteBuffer source) {
     if (source == destination) {
       throw new IllegalArgumentException("Source and destination must be different buffers");
     }

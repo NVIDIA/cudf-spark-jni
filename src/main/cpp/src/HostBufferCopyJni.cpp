@@ -43,7 +43,9 @@ char* checked_address(JNIEnv* env, jobject buffer, jint offset, jint length)
 }
 
 #if defined(__x86_64__)
-// Only stream whole cache lines. The caller guarantees at least one page of disjoint data.
+// Stream only complete, aligned cache lines to limit cache pollution and avoid fetching
+// old destination data on a write miss (read for ownership). Use memcpy for partial lines.
+// The caller guarantees at least 4 KiB of disjoint data.
 __attribute__((target("avx2"))) void stream_copy(char* dst, char const* src, std::size_t size)
 {
   constexpr std::size_t line = 64;

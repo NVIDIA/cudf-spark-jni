@@ -48,7 +48,7 @@ class HostBufferCopyTest {
     for (int length : new int[] {4095, 4096, 4097, 65536}) {
       ByteBuffer src = ByteBuffer.allocateDirect(length);
       ByteBuffer dst = ByteBuffer.allocateDirect(length);
-      assertEquals(avx2 && length >= 4096, HostBufferCopy.copy(dst, src),
+      assertEquals(avx2 && length >= 4096, HostBufferCopy.copyPreferNonTemporal(dst, src),
           "Streaming selection for " + length + " bytes on " + arch);
     }
   }
@@ -68,7 +68,7 @@ class HostBufferCopyTest {
         ByteBuffer dst = ByteBuffer.allocateDirect(length + 128);
         dst.position(offset);
         dst.limit(offset + length);
-        boolean streamed = HostBufferCopy.copy(dst, src);
+        boolean streamed = HostBufferCopy.copyPreferNonTemporal(dst, src);
         if (length < 4096) {
           assertFalse(streamed);
         }
@@ -96,7 +96,7 @@ class HostBufferCopyTest {
       src.limit(srcOffset + 8192);
       dst.position(7);
       System.arraycopy(expected, srcOffset, expected, 7, 8192);
-      assertFalse(HostBufferCopy.copy(dst, src));
+      assertFalse(HostBufferCopy.copyPreferNonTemporal(dst, src));
       dst.clear();
       assertEquals(ByteBuffer.wrap(expected), dst);
     }
@@ -108,11 +108,13 @@ class HostBufferCopyTest {
     src.put(0, (byte) 1);
     ByteBuffer dst = ByteBuffer.allocateDirect(16);
     dst.limit(15);
-    assertThrows(BufferOverflowException.class, () -> HostBufferCopy.copy(dst, src));
+    assertThrows(BufferOverflowException.class,
+        () -> HostBufferCopy.copyPreferNonTemporal(dst, src));
     dst.clear();
     assertThrows(ReadOnlyBufferException.class,
-        () -> HostBufferCopy.copy(dst.asReadOnlyBuffer(), src));
-    assertThrows(IllegalArgumentException.class, () -> HostBufferCopy.copy(src, src));
+        () -> HostBufferCopy.copyPreferNonTemporal(dst.asReadOnlyBuffer(), src));
+    assertThrows(IllegalArgumentException.class,
+        () -> HostBufferCopy.copyPreferNonTemporal(src, src));
     assertEquals(0, dst.position());
     assertEquals(0, src.position());
     assertEquals(ByteBuffer.allocate(16), dst);
@@ -122,10 +124,10 @@ class HostBufferCopyTest {
   void copiesBetweenHeapAndDirect() {
     ByteBuffer src = ByteBuffer.wrap(new byte[]{1, 2, 3});
     ByteBuffer direct = ByteBuffer.allocateDirect(3);
-    assertFalse(HostBufferCopy.copy(direct, src));
+    assertFalse(HostBufferCopy.copyPreferNonTemporal(direct, src));
     direct.flip();
     ByteBuffer dst = ByteBuffer.allocate(3);
-    assertFalse(HostBufferCopy.copy(dst, direct));
+    assertFalse(HostBufferCopy.copyPreferNonTemporal(dst, direct));
     assertArrayEquals(src.array(), dst.array());
     assertEquals(3, src.position());
     assertEquals(3, dst.position());
