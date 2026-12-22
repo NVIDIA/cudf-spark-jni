@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -19,29 +19,29 @@
 #include <cudf/utilities/default_stream.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/stream>
 
 namespace cudf_spark_jni {
 
 /**
- * @brief Generate a column of UUIDs (String type) with `rowCount` rows.
- * Spark uses `Truly Random or Pseudo-Random` UUID type which is described in
- * the section 4.4 of [RFC4122](https://datatracker.ietf.org/doc/html/rfc4122),
- * The variant in UUID is 2 and the version in UUID is 4. This implementation
- * generates UUIDs in the same format, but does not generate the same UUIDs as
- * Spark. This function is deterministic, meaning that it will generate
- * the same UUIDs for the same seed and row count.
+ * @brief Generate a column of RFC 4122 v4 UUID strings with `row_count` rows.
+ * Uses a stateless counter-based PRNG keyed by `(seed, start_index + i)`, so output is
+ * deterministic and independent of batch boundaries (does not match Spark CPU values).
  *
- * E.g.: "123e4567-e89b-12d3-a456-426614174000"
- *
- * @param rowCount Number of UUIDs to generate
+ * @param row_count Number of UUIDs to generate (must be positive)
  * @param seed Seed for random number generation
- * @return ColumnVector containing UUIDs
+ * @param start_index Non-negative starting index in the deterministic UUID sequence; must satisfy
+ *   `start_index + row_count - 1 <= std::numeric_limits<long>::max()`
+ * @param stream CUDA stream used for device memory operations and kernel launches
+ * @param mr Device memory resource used to allocate the returned column's device memory
+ * @return Column containing UUIDs
  */
 std::unique_ptr<cudf::column> random_uuids(
   int row_count,
   long seed,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  long start_index                 = 0L,
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 }  // namespace cudf_spark_jni

@@ -23,13 +23,14 @@ target_compile_options(
 )
 
 target_link_libraries(
-  cudf_spark_jni_datagen PUBLIC cudf::cudf nvtx3::nvtx3-cpp
+  cudf_spark_jni_datagen PUBLIC cudf::cudf nvtx3::nvtx3-cpp cudf_spark::internal_support
 )
 
 target_include_directories(
   cudf_spark_jni_datagen
   PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>" "$<BUILD_INTERFACE:${CUDF_DIR}/cpp>"
          "$<BUILD_INTERFACE:${CUDF_DIR}/cpp/include>"
+         "$<BUILD_INTERFACE:${CUDF_SPARK_JNI_SOURCE_DIR}/src>"
 )
 
 ###################################################################################################

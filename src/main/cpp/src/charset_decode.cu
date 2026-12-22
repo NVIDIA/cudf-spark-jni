@@ -15,6 +15,7 @@
  */
 
 #include "charset_decode.hpp"
+#include "definitions.hpp"
 #include "nvtx_ranges.hpp"
 
 #include <cudf/column/column_factories.hpp>
@@ -26,6 +27,7 @@
 #include <rmm/device_scalar.hpp>
 
 #include <cuda/atomic>
+#include <cuda/memory_resource>
 #include <cuda/stream>
 
 #include <stdexcept>
@@ -204,17 +206,17 @@ struct gbk_decode_fn {
 decode_result decode_gbk(cudf::column_view const& input,
                          error_action action,
                          cuda::stream_ref stream,
-                         rmm::device_async_resource_ref mr)
+                         cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(input.type().id() == cudf::type_id::LIST,
-               "Input must be LIST type (BinaryType)",
-               std::invalid_argument);
+  JNI_EXPECTS(input.type().id() == cudf::type_id::LIST,
+              "Input must be LIST type (BinaryType)",
+              std::invalid_argument);
   cudf::lists_column_view list_col(input);
   auto const child = list_col.child();
-  CUDF_EXPECTS(child.type().id() == cudf::type_id::UINT8,
-               "Input must be LIST<UINT8> (BinaryType)",
-               std::invalid_argument);
-  CUDF_EXPECTS(
+  JNI_EXPECTS(child.type().id() == cudf::type_id::UINT8,
+              "Input must be LIST<UINT8> (BinaryType)",
+              std::invalid_argument);
+  JNI_EXPECTS(
     !child.nullable(), "Child column of binary column must be non-nullable", std::invalid_argument);
 
   auto const num_rows = input.size();
@@ -259,15 +261,15 @@ decode_result decode_charset(cudf::column_view const& input,
                              charset_type charset,
                              error_action action,
                              cuda::stream_ref stream,
-                             rmm::device_async_resource_ref mr)
+                             cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
-  CUDF_EXPECTS(action == error_action::REPLACE || action == error_action::REPORT,
-               "Unsupported error action for decode",
-               std::invalid_argument);
+  JNI_EXPECTS(action == error_action::REPLACE || action == error_action::REPORT,
+              "Unsupported error action for decode",
+              std::invalid_argument);
   switch (charset) {
     case charset_type::GBK: return decode_gbk(input, action, stream, mr);
-    default: CUDF_FAIL("Unsupported charset type for decode");
+    default: JNI_FAIL("Unsupported charset type for decode");
   }
 }
 

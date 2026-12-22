@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include "definitions.hpp"
+
 #include <cudf/column/column_device_view.cuh>
 #include <cudf/column/column_view.hpp>
 #include <cudf/detail/row_operator/hashing.cuh>
@@ -56,10 +58,10 @@ struct java_big_decimal_bytes {
 inline void check_dictionaries_hashable(cudf::column_view const& col)
 {
   if (col.type().id() == cudf::type_id::DICTIONARY32) {
-    CUDF_EXPECTS(col.num_children() == 0 ||
-                   col.child(cudf::dictionary_column_view::keys_column_index).type().id() ==
-                     cudf::type_id::STRING,
-                 "Hashing only supports DICTIONARY32 columns with STRING keys");
+    JNI_EXPECTS(col.num_children() == 0 ||
+                  col.child(cudf::dictionary_column_view::keys_column_index).type().id() ==
+                    cudf::type_id::STRING,
+                "Hashing only supports DICTIONARY32 columns with STRING keys");
     return;
   }
   for (auto child = col.child_begin(); child != col.child_end(); ++child) {

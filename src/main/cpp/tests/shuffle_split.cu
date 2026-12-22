@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 #include "shuffle_split.hpp"
 #include "test_utilities.hpp"
 #include "utilities/iterator.cuh"
@@ -30,6 +32,7 @@
 #include <cub/device/device_memcpy.cuh>
 #include <cuda/buffer>
 #include <cuda/functional>
+#include <cuda/memory_resource>
 #include <cuda/stream>
 
 struct ShuffleSplitTests : public cudf::test::BaseFixture {};
@@ -52,9 +55,9 @@ cudf_spark_jni::shuffle_split_result reshape_partitions(
   cudf::device_span<size_t const> partition_offsets,
   std::vector<int> const& remaps,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(remaps.size() == partition_offsets.size() - 1, "Invaid remaps vector size");
+  JNI_EXPECTS(remaps.size() == partition_offsets.size() - 1, "Invaid remaps vector size");
   auto temp_mr = cudf::get_current_device_resource_ref();
 
   // generate new partition offsets
@@ -133,26 +136,26 @@ auto run_split(cudf::table_view const& tbl,
                std::vector<cudf::size_type> const& remaps = {})
 {
   auto [split_data, split_metadata] = cudf_spark_jni::shuffle_split(
-    tbl, splits, cudf::get_default_stream(), rmm::mr::get_current_device_resource_ref());
+    tbl, splits, cudf::get_default_stream(), cudf::get_current_device_resource_ref());
 
   // maybe reshape the results
   if (remaps.size() > 0) {
-    CUDF_EXPECTS(remaps.size() == splits.size() + 1, "Invalid remap vector size");
-    CUDF_EXPECTS(remaps.size() == split_data.offsets.size() - 1, "Invaid remaps vector size");
+    JNI_EXPECTS(remaps.size() == splits.size() + 1, "Invalid remap vector size");
+    JNI_EXPECTS(remaps.size() == split_data.offsets.size() - 1, "Invaid remaps vector size");
     auto reshaped_table = reshape_table(tbl, splits, remaps);
     auto reshaped_data  = reshape_partitions(
       {static_cast<uint8_t*>(split_data.partitions->data()), split_data.partitions->size()},
       split_data.offsets,
       remaps,
       cudf::get_default_stream(),
-      rmm::mr::get_current_device_resource_ref());
+      cudf::get_current_device_resource_ref());
 
     auto result = cudf_spark_jni::shuffle_assemble(
       split_metadata,
       {static_cast<uint8_t*>(reshaped_data.partitions->data()), reshaped_data.partitions->size()},
       reshaped_data.offsets,
       cudf::get_default_stream(),
-      rmm::mr::get_current_device_resource_ref());
+      cudf::get_current_device_resource_ref());
 
     CUDF_TEST_EXPECT_TABLES_EQUAL(*reshaped_table, make_table_view(result));
 
@@ -164,7 +167,7 @@ auto run_split(cudf::table_view const& tbl,
     {static_cast<uint8_t*>(split_data.partitions->data()), split_data.partitions->size()},
     split_data.offsets,
     cudf::get_default_stream(),
-    rmm::mr::get_current_device_resource_ref());
+    cudf::get_current_device_resource_ref());
 
   CUDF_TEST_EXPECT_TABLES_EQUAL(tbl, make_table_view(result));
   return result;
@@ -435,7 +438,7 @@ TEST_F(ShuffleSplitTests, PurgeNulls)
   auto validity_buffer = cudf::create_null_mask(1,
                                                 cudf::mask_state::UNINITIALIZED,
                                                 cudf::get_default_stream(),
-                                                rmm::mr::get_current_device_resource_ref());
+                                                cudf::get_current_device_resource_ref());
   auto col             = std::make_unique<cudf::column>(
     cudf::data_type{cudf::type_to_id<float>()},
     0,
@@ -443,12 +446,12 @@ TEST_F(ShuffleSplitTests, PurgeNulls)
                                                cudf::get_current_device_resource_ref()},
     std::move(validity_buffer),
     0);
-  CUDF_EXPECTS(col->nullable(), "Expected a nullable input column");
+  JNI_EXPECTS(col->nullable(), "Expected a nullable input column");
 
   cudf::table_view tbl{{*col}};
   auto result = run_split(tbl, {});
-  CUDF_EXPECTS(!make_table_view(result).column(0).nullable(),
-               "Got a nullable column when none was expected");
+  JNI_EXPECTS(!make_table_view(result).column(0).nullable(),
+              "Got a nullable column when none was expected");
 }
 
 TEST_F(ShuffleSplitTests, EmptyOffsets)
@@ -467,7 +470,7 @@ TEST_F(ShuffleSplitTests, EmptyOffsets)
                                       0,
                                       cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
   cudf::lists_column_view lcv(*col0);
-  CUDF_EXPECTS(lcv.child().num_children() == 0, "String column is expected to have no offsets");
+  JNI_EXPECTS(lcv.child().num_children() == 0, "String column is expected to have no offsets");
 
   // list<list<int>> with empty inner list
   cudf::test::lists_column_wrapper<int> list0{};
@@ -884,8 +887,8 @@ TEST_F(ShuffleSplitTests, MixedValidity)
 
   auto run_mixed_null_split =
     [stream, mr](int num_rows, std::vector<int> const& splits, std::vector<bool> const& has_nulls) {
-      CUDF_EXPECTS(has_nulls.size() == splits.size() + 1,
-                   "Invalid set of splits and has_nulls vectors");
+      JNI_EXPECTS(has_nulls.size() == splits.size() + 1,
+                  "Invalid set of splits and has_nulls vectors");
 
       auto value_iter =
         cudf_spark_jni::util::make_counting_transform_iterator(0, [](int i) { return i; });
@@ -924,20 +927,35 @@ TEST_F(ShuffleSplitTests, MixedValidity)
       rmm::device_uvector<uint8_t> full{total_size, stream, mr};
       rmm::device_uvector<size_t> full_offsets{partition_views.size() + 1, stream, mr};
       std::vector<size_t> h_full_offsets(partition_views.size() + 1);
+      std::vector<void*> dsts;
+      std::vector<void const*> srcs;
+      std::vector<std::size_t> sizes;
+      dsts.reserve(partition_views.size() + 1);
+      srcs.reserve(partition_views.size() + 1);
+      sizes.reserve(partition_views.size() + 1);
+
       size_t pos = 0;
       for (size_t idx = 0; idx < partition_views.size(); idx++) {
-        cudaMemcpy(static_cast<uint8_t*>(full.data()) + pos,
-                   shuf[idx].result.partitions->data(),
-                   shuf[idx].result.partitions->size(),
-                   cudaMemcpyDefault);
+        auto const part_bytes = shuf[idx].result.partitions->size();
+        if (part_bytes > 0) {
+          dsts.push_back(static_cast<uint8_t*>(full.data()) + pos);
+          srcs.push_back(shuf[idx].result.partitions->data());
+          sizes.push_back(part_bytes);
+        }
         h_full_offsets[idx] = pos;
-        pos += shuf[idx].result.partitions->size();
+        pos += part_bytes;
       }
       h_full_offsets[partition_views.size()] = pos;
-      cudaMemcpy(full_offsets.data(),
-                 h_full_offsets.data(),
-                 sizeof(size_t) * h_full_offsets.size(),
-                 cudaMemcpyDefault);
+      if (!h_full_offsets.empty()) {
+        dsts.push_back(full_offsets.data());
+        srcs.push_back(h_full_offsets.data());
+        sizes.push_back(sizeof(size_t) * h_full_offsets.size());
+      }
+      if (!dsts.empty()) {
+        JNI_CUDA_TRY(cudf_spark_jni::memcpy_batch_async(
+          dsts.data(), srcs.data(), sizes.data(), dsts.size(), stream));
+        stream.sync();
+      }
 
       cudf_spark_jni::shuffle_split_metadata md;
       md.col_info.push_back({cudf::type_id::INT32, 0});

@@ -16,9 +16,11 @@
 
 #pragma once
 
+#include "definitions.hpp"
+
 #include <cudf/utilities/error.hpp>
 
-#include <get_json_object.hpp>
+#include <cudf_spark/get_json_object.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -93,7 +95,7 @@ inline multi_paths nested_build_paths(std::vector<nested_prefix_entry> const& ta
     }
     paths.push_back(std::move(p));
   }
-  CUDF_EXPECTS(paths.size() == expect, "Nested path count drifted");
+  JNI_EXPECTS(paths.size() == expect, "Nested path count drifted");
   return paths;
 }
 
@@ -506,7 +508,7 @@ inline multi_paths flat_wide_124_build_paths() { return numbered_build_paths(124
 /// @brief Depth-two paths with round-robin roots and globally numbered children
 inline multi_paths flat_wide_rooted_build_paths(std::size_t num_paths, std::size_t num_roots)
 {
-  CUDF_EXPECTS(num_roots > 0, "wide few-root shapes need at least one root");
+  JNI_EXPECTS(num_roots > 0, "wide few-root shapes need at least one root");
   multi_paths paths;
   paths.reserve(num_paths);
   for (std::size_t p = 0; p < num_paths; ++p) {
@@ -588,13 +590,13 @@ inline std::vector<std::string> flat_wide_rooted_build_rows(std::mt19937_64& rng
                                                             multi_paths const& paths,
                                                             std::size_t row_bytes)
 {
-  CUDF_EXPECTS(member_count >= num_roots, "rows must carry every rooted path's parent member");
+  JNI_EXPECTS(member_count >= num_roots, "rows must carry every rooted path's parent member");
   // Preserve query order within each root; child names are unique by path index.
   auto const children = detail::group_rooted_children(paths, num_roots);
   // One-byte fillers limit overshoot; the 600-member and 768-path rows still exceed 10 KiB.
   auto const rooted_bytes = detail::estimate_rooted_row_bytes(children);
-  CUDF_EXPECTS(rooted_bytes < 2 * row_bytes,
-               "rooted children exceed the row budget; widen row_bytes or trim members");
+  JNI_EXPECTS(rooted_bytes < 2 * row_bytes,
+              "rooted children exceed the row budget; widen row_bytes or trim members");
   std::vector<std::string> rows;
   rows.reserve(num_rows);
   for (std::size_t r = 0; r < num_rows; ++r) {
@@ -740,8 +742,8 @@ inline std::size_t dense_band_row_bytes(std::size_t member_count)
 /// @brief Require a nonzero count and its exact width (e.g. 150 members cannot use 10 KiB)
 inline void expect_dense_band_row_bytes(std::size_t member_count, std::size_t row_bytes)
 {
-  CUDF_EXPECTS(row_bytes == dense_band_row_bytes(member_count) && member_count != 0,
-               "member-dense row_bytes is not the declared dense band width");
+  JNI_EXPECTS(row_bytes == dense_band_row_bytes(member_count) && member_count != 0,
+              "member-dense row_bytes is not the declared dense band width");
 }
 
 namespace detail {
@@ -786,7 +788,7 @@ inline dense_layout_spec make_dense_layout_spec(dense_layout layout)
               "dense nested-parent band leaves no byte for the member values",
               "dense nested-parent row width drifted from the requested band"};
   }
-  CUDF_FAIL("unhandled dense_layout");
+  JNI_FAIL("unhandled dense_layout");
 }
 
 struct dense_row_plan {
@@ -802,9 +804,9 @@ inline dense_row_plan make_dense_row_plan(std::size_t member_count,
                                           dense_layout layout)
 {
   auto const spec = make_dense_layout_spec(layout);
-  CUDF_EXPECTS(member_count > 0, spec.empty_error);
+  JNI_EXPECTS(member_count > 0, spec.empty_error);
   if (spec.nested) {
-    CUDF_EXPECTS(num_paths <= member_count, "dense nested-parent paths exceed the child count");
+    JNI_EXPECTS(num_paths <= member_count, "dense nested-parent paths exceed the child count");
   }
 
   // Quotes and colon cost five bytes per member; commas cost one fewer than the count.
@@ -815,12 +817,12 @@ inline dense_row_plan make_dense_row_plan(std::size_t member_count,
   auto const value_budget  = row_bytes - fixed;
   auto const fixed_budget  = queried_count * 4 + filler_count;
   // Nested rows reserve four bytes per queried child even when all children are queried.
-  if (spec.nested) { CUDF_EXPECTS(value_budget >= fixed_budget, spec.value_error); }
+  if (spec.nested) { JNI_EXPECTS(value_budget >= fixed_budget, spec.value_error); }
   auto const fixed_queried = filler_count > 0 && value_budget >= fixed_budget;
   auto const random_budget =
     (fixed_queried || spec.nested) ? value_budget - queried_count * 4 : value_budget;
   auto const random_count = fixed_queried ? filler_count : member_count;
-  if (!fixed_queried) { CUDF_EXPECTS(random_budget >= random_count, spec.value_error); }
+  if (!fixed_queried) { JNI_EXPECTS(random_budget >= random_count, spec.value_error); }
   return {spec, fixed_queried, random_budget / random_count, random_budget % random_count};
 }
 
@@ -865,7 +867,7 @@ inline std::vector<std::string> dense_build_rows(std::mt19937_64& rng,
       append_dense_member(row, rng, plan, r, m, num_paths);
     }
     row += plan.spec.closing;
-    CUDF_EXPECTS(row.size() == row_bytes, plan.spec.width_error);
+    JNI_EXPECTS(row.size() == row_bytes, plan.spec.width_error);
     rows.push_back(std::move(row));
   }
   return rows;
@@ -923,7 +925,7 @@ inline std::string k_padded_key(std::size_t index)
 inline std::string sig_collide_key(std::size_t index)
 {
   static constexpr char base62[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-  CUDF_EXPECTS(index < 62 * 62, "sig_collide_key index exceeds two-character base62 capacity");
+  JNI_EXPECTS(index < 62 * 62, "sig_collide_key index exceeds two-character base62 capacity");
   std::string key = "aaaa00bbbb";
   key[4]          = base62[index / 62];
   key[5]          = base62[index % 62];
@@ -935,8 +937,8 @@ inline multi_paths partitioned_cap_build_paths(std::size_t num_paths,
                                                std::size_t num_roots,
                                                std::size_t total_members = 768)
 {
-  CUDF_EXPECTS(num_roots > 0 && total_members % num_roots == 0 && num_paths <= total_members,
-               "partitioned-cap shape requires total_members divisible by num_roots");
+  JNI_EXPECTS(num_roots > 0 && total_members % num_roots == 0 && num_paths <= total_members,
+              "partitioned-cap shape requires total_members divisible by num_roots");
   auto const per_root = total_members / num_roots;
   multi_paths paths;
   paths.reserve(num_paths);
@@ -953,8 +955,8 @@ inline std::vector<std::string> partitioned_cap_build_rows(std::size_t num_rows,
                                                            std::size_t num_roots,
                                                            std::size_t total_members = 768)
 {
-  CUDF_EXPECTS(num_roots > 0 && total_members % num_roots == 0,
-               "partitioned-cap shape requires total_members divisible by num_roots");
+  JNI_EXPECTS(num_roots > 0 && total_members % num_roots == 0,
+              "partitioned-cap shape requires total_members divisible by num_roots");
   auto const per_root = total_members / num_roots;
   std::string row     = "{";
   for (std::size_t r = 0; r < num_roots; ++r) {

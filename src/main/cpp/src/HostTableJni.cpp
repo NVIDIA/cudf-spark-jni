@@ -16,6 +16,7 @@
 
 #include "cuda_memcpy.hpp"
 #include "cudf_jni_apis.hpp"
+#include "definitions.hpp"
 #include "host_table_view.hpp"
 #include "jni_utils.hpp"
 
@@ -96,7 +97,7 @@ template <typename T>
 uint8_t* enqueue_copy_to_host(
   T const* src, uint8_t* dest, std::size_t size, uint8_t const* dest_end, batched_copies& copies)
 {
-  CUDF_EXPECTS(size <= static_cast<std::size_t>(dest_end - dest), "buffer overflow");
+  JNI_EXPECTS(size <= static_cast<std::size_t>(dest_end - dest), "buffer overflow");
   // Skip zero-size copies so the CUDA <13 and legacy default-stream fallback never sees empty
   // entries.
   if (size > 0) {
@@ -120,7 +121,7 @@ uint8_t* layout_host_column(cudf::column_view const& dev_col,
     host_data              = bp;
     auto const data_size   = get_data_size(dev_col, stream);
     auto const padded_size = pad_size(data_size);
-    CUDF_EXPECTS(padded_size <= static_cast<std::size_t>(bp_end - bp), "buffer overflow");
+    JNI_EXPECTS(padded_size <= static_cast<std::size_t>(bp_end - bp), "buffer overflow");
     // Zero padding tails on the CPU before submitting any async D2H copy so CPU zeroing cannot
     // race a deferred GPU write on the same cache line (within a column, or across adjacent
     // columns when the host buffer is not 64-byte aligned).
@@ -164,11 +165,11 @@ std::unique_ptr<host_table_view> to_host_table_async(cudf::table_view const& dev
     // All CPU padding fills and bounds checks have completed above; submit all D2H copies in one
     // batch. memcpy_batch_async drains the stream on failure before returning, so unwinding to
     // Java (which closes the host buffer) is safe.
-    CUDF_CUDA_TRY(cudf_spark_jni::memcpy_batch_async(copies.dsts.data(),
-                                                     copies.srcs.data(),
-                                                     copies.sizes.data(),
-                                                     copies.dsts.size(),
-                                                     cuda::stream_ref{stream}));
+    JNI_CUDA_TRY(cudf_spark_jni::memcpy_batch_async(copies.dsts.data(),
+                                                    copies.srcs.data(),
+                                                    copies.sizes.data(),
+                                                    copies.dsts.size(),
+                                                    cuda::stream_ref{stream}));
   }
   return host_table;
 }

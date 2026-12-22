@@ -20,7 +20,6 @@
 
 #include <rmm/aligned.hpp>
 #include <rmm/detail/error.hpp>
-#include <rmm/resource_ref.hpp>
 
 #include <cuda/cmath>
 #include <cuda/memory_resource>
@@ -97,7 +96,7 @@ static_assert(
 // cuda::mr::synchronous_resource_with<cuda::mr::host_accessible>.
 //
 // No stream ordering: pageable memory does not support async operations —
-// cudaMemcpyAsync with pageable memory is synchronous on the CPU side.
+// asynchronous copies with pageable memory are synchronous on the CPU side.
 //
 // Pre-touching all backing pages at construction time amortizes first-touch
 // page-fault cost, so DtoH copies into pool-allocated buffers reach near-pinned

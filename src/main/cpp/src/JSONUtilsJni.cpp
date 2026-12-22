@@ -15,12 +15,15 @@
  */
 
 #include "cudf_jni_apis.hpp"
-#include "get_json_object.hpp"
+#include "definitions.hpp"
 #include "json_utils.hpp"
 
 #include <cudf/strings/strings_column_view.hpp>
 #include <cudf/types.hpp>
 #include <cudf/utilities/traits.hpp>
+
+#include <cudf_spark/get_json_object.hpp>
+#include <cudf_spark/json_path.hpp>
 
 #include <algorithm>
 #include <bit>
@@ -52,7 +55,7 @@ jlongArray get_json_object_multiple_paths(JNIEnv* env,
   std::vector<path_type> paths;
   {
     auto const path_offsets = cudf::jni::native_jintArray(env, j_path_offsets).to_vector();
-    CUDF_EXPECTS(path_offsets.size() > 1, "Invalid path offsets.");
+    JNI_EXPECTS(path_offsets.size() > 1, "Invalid path offsets.");
     auto const type_nums  = cudf::jni::native_jbyteArray(env, j_type_nums).to_vector();
     auto const name_array = cudf::jni::native_jstringArray(env, j_names);
     for (int i = 0; i < name_array.size(); ++i) {
@@ -130,6 +133,22 @@ std::vector<jbyte> decimal_digit_values_for_schema(JNIEnv* env,
 }  // namespace
 
 extern "C" {
+
+JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_JSONUtils_initIdentifierPartTable(
+  JNIEnv* env, jclass, jbyteArray j_identifier_part_values)
+{
+  JNI_NULL_CHECK(env, j_identifier_part_values, "j_identifier_part_values is null", );
+  JNI_TRY
+  {
+    cudf::jni::auto_set_device(env);
+    // One upload of the active JVM's identifier-part table per process, from lazy
+    // initialization by JSONUtils.IdentifierPartTableHolder on the first getJsonObject* call.
+    cudf_spark_jni::initialize_identifier_part_table(
+      cudf::jni::native_jbyteArray(env, j_identifier_part_values).to_vector(),
+      cudf::get_default_stream());
+  }
+  JNI_CATCH(env, );
+}
 
 JNIEXPORT jint JNICALL Java_com_nvidia_spark_rapids_jni_JSONUtils_getMaxJSONPathDepth(JNIEnv* env,
                                                                                       jclass)
@@ -356,11 +375,11 @@ Java_com_nvidia_spark_rapids_jni_JSONUtils_fromJSONToStructs(JNIEnv* env,
     auto const decimal_digit_values =
       decimal_digit_values_for_schema(env, j_decimal_digit_values, types);
 
-    CUDF_EXPECTS(col_names.size() > 0, "Invalid schema data: col_names.");
-    CUDF_EXPECTS(col_names.size() == num_children.size(), "Invalid schema data: num_children.");
-    CUDF_EXPECTS(col_names.size() == types.size(), "Invalid schema data: types.");
-    CUDF_EXPECTS(col_names.size() == scales.size(), "Invalid schema data: scales.");
-    CUDF_EXPECTS(col_names.size() == precisions.size(), "Invalid schema data: precisions.");
+    JNI_EXPECTS(col_names.size() > 0, "Invalid schema data: col_names.");
+    JNI_EXPECTS(col_names.size() == num_children.size(), "Invalid schema data: num_children.");
+    JNI_EXPECTS(col_names.size() == types.size(), "Invalid schema data: types.");
+    JNI_EXPECTS(col_names.size() == scales.size(), "Invalid schema data: scales.");
+    JNI_EXPECTS(col_names.size() == precisions.size(), "Invalid schema data: precisions.");
 
     return cudf::jni::ptr_as_jlong(
       cudf_spark_jni::from_json_to_structs(cudf::strings_column_view{*input_cv},
@@ -411,10 +430,10 @@ Java_com_nvidia_spark_rapids_jni_JSONUtils_convertFromStrings(JNIEnv* env,
     auto const decimal_digit_values =
       decimal_digit_values_for_schema(env, j_decimal_digit_values, types);
 
-    CUDF_EXPECTS(num_children.size() > 0, "Invalid schema data: num_children.");
-    CUDF_EXPECTS(num_children.size() == types.size(), "Invalid schema data: types.");
-    CUDF_EXPECTS(num_children.size() == scales.size(), "Invalid schema data: scales.");
-    CUDF_EXPECTS(num_children.size() == precisions.size(), "Invalid schema data: precisions.");
+    JNI_EXPECTS(num_children.size() > 0, "Invalid schema data: num_children.");
+    JNI_EXPECTS(num_children.size() == types.size(), "Invalid schema data: types.");
+    JNI_EXPECTS(num_children.size() == scales.size(), "Invalid schema data: scales.");
+    JNI_EXPECTS(num_children.size() == precisions.size(), "Invalid schema data: precisions.");
 
     return cudf::jni::ptr_as_jlong(
       cudf_spark_jni::convert_from_strings(cudf::strings_column_view{*input_cv},

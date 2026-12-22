@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2023-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -13,8 +13,6 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-
-#include <rmm/resource_ref.hpp>
 
 #include <cuda/memory_resource>
 
@@ -656,7 +654,7 @@ class full_thread_state {
  */
 class spark_resource_adaptor_impl {
  public:
-  spark_resource_adaptor_impl(JNIEnv* env, cuda::mr::any_resource<cuda::mr::device_accessible> mr)
+  spark_resource_adaptor_impl(JNIEnv* env, cuda::mr::any_device_resource mr)
     : resource{std::move(mr)}
   {
     if (env->GetJavaVM(&jvm) < 0) { throw std::runtime_error("GetJavaVM failed"); }
@@ -1203,7 +1201,7 @@ class spark_resource_adaptor_impl {
   }
 
  private:
-  cuda::mr::any_resource<cuda::mr::device_accessible> resource;
+  cuda::mr::any_device_resource resource;
 
   // The state mutex must be held when modifying the state of threads or tasks
   // it must never be held when calling into the child resource or after returning
@@ -2894,7 +2892,7 @@ Java_com_nvidia_spark_rapids_jni_RmmSparkDeallocationFailureTest_00024Child_trig
     set_global_logger(std::make_shared<spark_resource_adaptor_logger>(logger, true));
 
     auto adaptor = cuda::mr::make_shared_resource<spark_resource_adaptor_impl>(
-      env, cuda::mr::any_resource<cuda::mr::device_accessible>{test_deallocate_noop_resource{}});
+      env, cuda::mr::any_device_resource{test_deallocate_noop_resource{}});
 
     auto const tid = static_cast<long>(pthread_self());
     adaptor->start_dedicated_task_thread(tid, 1);

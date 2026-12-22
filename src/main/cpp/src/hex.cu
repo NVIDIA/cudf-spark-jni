@@ -15,6 +15,7 @@
  */
 
 #include "cast_string.hpp"
+#include "definitions.hpp"
 #include "nvtx_ranges.hpp"
 
 #include <cudf/column/column_device_view.cuh>
@@ -36,6 +37,7 @@
 #include <cuda/atomic>
 #include <cuda/buffer>
 #include <cuda/functional>
+#include <cuda/memory_resource>
 #include <cuda/std/execution>
 #include <cuda/stream>
 #include <thrust/binary_search.h>
@@ -318,7 +320,7 @@ void for_each_hex_row(hex_decode_fn const& decode,
 
 std::unique_ptr<cudf::column> bytes_to_hex(cudf::strings_column_view const& input,
                                            cuda::stream_ref stream,
-                                           rmm::device_async_resource_ref mr)
+                                           cuda::mr::device_resource_ref mr)
 {
   if (input.is_empty()) { return cudf::make_empty_column(cudf::type_id::STRING); }
 
@@ -352,7 +354,7 @@ std::unique_ptr<cudf::column> bytes_to_hex(cudf::strings_column_view const& inpu
 
 std::unique_ptr<cudf::column> hex_to_bytes(cudf::strings_column_view const& input,
                                            cuda::stream_ref stream,
-                                           rmm::device_async_resource_ref mr)
+                                           cuda::mr::device_resource_ref mr)
 {
   if (input.is_empty()) {
     return cudf::make_empty_lists_column(cudf::data_type{cudf::type_id::UINT8});
@@ -419,7 +421,7 @@ std::unique_ptr<cudf::column> hex_to_bytes(cudf::strings_column_view const& inpu
                                                      stream,
                                                      mr);
     auto const d_compact_offsets = compact_offsets->mutable_view().begin<cudf::size_type>();
-    CUDF_CUDA_TRY(cudaMemsetAsync(d_compact_offsets, 0, sizeof(cudf::size_type), stream.get()));
+    JNI_CUDA_TRY(cudaMemsetAsync(d_compact_offsets, 0, sizeof(cudf::size_type), stream.get()));
     thrust::inclusive_scan(policy, sizes, sizes + input.size(), d_compact_offsets + 1);
     auto compact = cuda::device_buffer<uint8_t>(
       stream,
@@ -456,7 +458,7 @@ std::unique_ptr<cudf::column> hex_to_bytes(cudf::strings_column_view const& inpu
 
 std::unique_ptr<cudf::column> bytes_to_hex(cudf::strings_column_view const& input,
                                            cuda::stream_ref stream,
-                                           rmm::device_async_resource_ref mr)
+                                           cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return detail::bytes_to_hex(input, stream, mr);
@@ -464,7 +466,7 @@ std::unique_ptr<cudf::column> bytes_to_hex(cudf::strings_column_view const& inpu
 
 std::unique_ptr<cudf::column> hex_to_bytes(cudf::strings_column_view const& input,
                                            cuda::stream_ref stream,
-                                           rmm::device_async_resource_ref mr)
+                                           cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return detail::hex_to_bytes(input, stream, mr);

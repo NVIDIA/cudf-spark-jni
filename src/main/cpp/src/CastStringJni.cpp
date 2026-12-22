@@ -16,6 +16,7 @@
 
 #include "cast_string.hpp"
 #include "cudf_jni_apis.hpp"
+#include "definitions.hpp"
 #include "dtype_utils.hpp"
 #include "jni_utils.hpp"
 
@@ -128,6 +129,42 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_CastStrings_toFloat(
     cudf::strings_column_view scv{*std::bit_cast<cudf::column_view const*>(input_column)};
     return cudf::jni::release_as_jlong(cudf_spark_jni::string_to_float(
       cudf::jni::make_data_type(j_dtype, 0), scv, ansi_enabled, cudf::get_default_stream()));
+  }
+  CATCH_CAST_EXCEPTION(env, 0);
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_nvidia_spark_rapids_jni_CastStrings_parseCsvFloat(JNIEnv* env,
+                                                           jclass,
+                                                           jlong input_column,
+                                                           jint j_dtype,
+                                                           jstring j_nan_value,
+                                                           jstring j_negative_inf,
+                                                           jstring j_positive_inf)
+{
+  JNI_NULL_CHECK(env, input_column, "input column is null", 0);
+  JNI_NULL_CHECK(env, j_nan_value, "nanValue is null", 0);
+  JNI_NULL_CHECK(env, j_negative_inf, "negativeInf is null", 0);
+  JNI_NULL_CHECK(env, j_positive_inf, "positiveInf is null", 0);
+
+  JNI_TRY
+  {
+    cudf::jni::auto_set_device(env);
+
+    auto const nan_jstr      = cudf::jni::native_jstring(env, j_nan_value);
+    auto const neg_inf_jstr  = cudf::jni::native_jstring(env, j_negative_inf);
+    auto const pos_inf_jstr  = cudf::jni::native_jstring(env, j_positive_inf);
+    auto const to_std_string = [](cudf::jni::native_jstring const& jstr) {
+      return jstr.size_bytes() == 0 ? std::string{} : std::string(jstr.get(), jstr.size_bytes());
+    };
+    cudf_spark_jni::csv_float_parse_options const options{
+      .nan_value    = to_std_string(nan_jstr),
+      .negative_inf = to_std_string(neg_inf_jstr),
+      .positive_inf = to_std_string(pos_inf_jstr),
+    };
+    cudf::strings_column_view const scv{*std::bit_cast<cudf::column_view const*>(input_column)};
+    return cudf::jni::release_as_jlong(cudf_spark_jni::parse_csv_float_strings(
+      cudf::jni::make_data_type(j_dtype, 0), scv, options, cudf::get_default_stream()));
   }
   CATCH_CAST_EXCEPTION(env, 0);
 }
@@ -317,8 +354,8 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_CastStrings_bytesToHex(
       switch (col.type().id()) {
         case cudf::type_id::LIST: {
           auto const lv = cudf::lists_column_view(col);
-          CUDF_EXPECTS(lv.child().type().id() == cudf::type_id::UINT8,
-                       "bytesToHex: LIST child must be UINT8 (BinaryType)");
+          JNI_EXPECTS(lv.child().type().id() == cudf::type_id::UINT8,
+                      "bytesToHex: LIST child must be UINT8 (BinaryType)");
           return cudf::column_view(cudf::data_type{cudf::type_id::STRING},
                                    col.size(),
                                    lv.child().head<char>(),
@@ -328,7 +365,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_CastStrings_bytesToHex(
                                    {lv.offsets()});
         }
         case cudf::type_id::STRING: return col;
-        default: CUDF_FAIL("bytesToHex: unsupported input type, expected STRING or LIST<INT8>");
+        default: JNI_FAIL("bytesToHex: unsupported input type, expected STRING or LIST<INT8>");
       }
     }();
     auto const input = cudf::strings_column_view{str_col};

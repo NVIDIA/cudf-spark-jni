@@ -15,6 +15,7 @@
  */
 
 #include "cudf_jni_apis.hpp"
+#include "definitions.hpp"
 
 #include <cudf/io/config_utils.hpp>
 #include <cudf/io/datasource.hpp>
@@ -56,18 +57,18 @@ void read_ranges(JNIEnv* env,
   cudf::jni::native_jlongArray const file_offsets(env, j_file_offsets);
   cudf::jni::native_jlongArray const lengths(env, j_lengths);
   cudf::jni::native_jlongArray const dst_addresses(env, j_dst_addresses);
-  CUDF_EXPECTS(file_offsets.size() == lengths.size() && dst_addresses.size() == lengths.size(),
-               "range arrays must have the same length");
+  JNI_EXPECTS(file_offsets.size() == lengths.size() && dst_addresses.size() == lengths.size(),
+              "range arrays must have the same length");
 
   // Validate every range before starting any read, so a bad range fails the call without writing
   // to the destination. The length check is written as a subtraction so it cannot overflow.
   auto const file_size = source.size();
   for (int i = 0; i < lengths.size(); ++i) {
-    CUDF_EXPECTS(file_offsets[i] >= 0 && lengths[i] >= 0 &&
-                   static_cast<std::size_t>(file_offsets[i]) <= file_size &&
-                   static_cast<std::size_t>(lengths[i]) <=
-                     file_size - static_cast<std::size_t>(file_offsets[i]),
-                 "read range is outside the file");
+    JNI_EXPECTS(file_offsets[i] >= 0 && lengths[i] >= 0 &&
+                  static_cast<std::size_t>(file_offsets[i]) <= file_size &&
+                  static_cast<std::size_t>(lengths[i]) <=
+                    file_size - static_cast<std::size_t>(file_offsets[i]),
+                "read range is outside the file");
   }
 
   // Each started read and the length it should return.
@@ -151,7 +152,7 @@ JNIEXPORT jboolean JNICALL Java_com_nvidia_spark_rapids_jni_NativeFileSource_isD
   JNI_NULL_CHECK(env, j_handle, "file source is null", false);
   JNI_TRY
   {
-    CUDF_EXPECTS(j_size >= 0, "read size must not be negative");
+    JNI_EXPECTS(j_size >= 0, "read size must not be negative");
     return as_source(j_handle)->is_device_read_direct(static_cast<std::size_t>(j_size));
   }
   JNI_CATCH(env, false);
@@ -202,7 +203,7 @@ Java_com_nvidia_spark_rapids_jni_NativeFileSource_readToDevice(JNIEnv* env,
   {
     cudf::jni::auto_set_device(env);
     auto* const source = as_source(j_handle);
-    CUDF_EXPECTS(source->supports_device_read(), "file source does not support device reads");
+    JNI_EXPECTS(source->supports_device_read(), "file source does not support device reads");
     cuda::stream_ref const stream{reinterpret_cast<cudaStream_t>(j_stream)};
     read_ranges(env,
                 *source,

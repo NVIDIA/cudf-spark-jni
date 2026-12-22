@@ -6,7 +6,9 @@
 set -euo pipefail
 
 cd "$GITHUB_WORKSPACE/source"
-[[ "$(git rev-parse HEAD)" = "$APPROVED_SHA" ]]
+[[ "$MERGE_SHA" =~ ^[0-9a-f]{40}$ && "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$APPROVED_SHA" =~ ^[0-9a-f]{40}$ ]]
+[[ "$(git --no-replace-objects rev-parse --verify 'HEAD^{commit}')" == "$MERGE_SHA" ]]
+[[ "$(git --no-replace-objects show -s --format=%P HEAD)" == "$BASE_SHA $APPROVED_SHA" ]]
 [[ -z "${SONAR_TOKEN:-}" ]]
 [[ -z "${GITHUB_RUNNER_ADMIN_TOKEN:-}" ]]
 

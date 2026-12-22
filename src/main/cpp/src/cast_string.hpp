@@ -24,8 +24,7 @@
 #include <cudf/utilities/memory_resource.hpp>
 #include <cudf/utilities/span.hpp>
 
-#include <rmm/resource_ref.hpp>
-
+#include <cuda/memory_resource>
 #include <cuda/stream>
 
 #include <cstdint>
@@ -86,7 +85,7 @@ std::unique_ptr<cudf::column> string_to_integer(
   bool ansi_mode,
   bool strip,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Convert a string column into an decimal column.
@@ -108,7 +107,7 @@ std::unique_ptr<cudf::column> string_to_decimal(
   bool ansi_mode,
   bool strip,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Convert a string column into a decimal column with JSON-specific zero handling.
@@ -163,34 +162,75 @@ std::unique_ptr<cudf::column> string_to_float(
   cudf::strings_column_view const& string_col,
   bool ansi_mode,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
+
+/**
+ * @brief Configurable special floating-point literal tokens for Apache Spark CSV parsing.
+ *
+ * Matches Apache Spark's `CSVOptions` defaults (`nanValue`, `negativeInf`, `positiveInf`).
+ */
+struct csv_float_parse_options {
+  std::string nan_value    = "NaN";
+  std::string negative_inf = "-Inf";
+  std::string positive_inf = "Inf";
+};
+
+/**
+ * @brief Parse a CSV string column into a floating-point column matching Apache Spark's
+ *        `UnivocityParser` semantics for `FloatType` and `DoubleType`.
+ *
+ * Each non-null input string is first compared byte-for-byte (case-sensitively and without
+ * whitespace trimming) against `options.nan_value`, `options.negative_inf`, and
+ * `options.positive_inf`, in that precedence order. If none match, leading and trailing ASCII
+ * characters `<= 0x20` are trimmed, an optional leading `+` or `-` sign is accepted, special
+ * literals are restricted to exact case-sensitive `NaN` and `Infinity`, and decimal numeric
+ * strings are parsed with the shared `string_to_float` decimal parser (inheriting its existing
+ * decimal-only syntax and rounding behavior rather than hexadecimal float literals or exact
+ * arbitrary-precision Java rounding). Input nulls and invalid strings produce nulls.
+ *
+ * @throws cudf::logic_error If dtype is not FLOAT32 or FLOAT64, a non-empty input has
+ *         non-INT32 offsets, or the combined token size exceeds INT32_MAX.
+ *
+ * @param dtype Output floating-point data type (`FLOAT32` or `FLOAT64`).
+ * @param string_col Input CSV string column (sliced views are supported).
+ * @param options Configurable CSV `nanValue`, `negativeInf`, and `positiveInf` tokens.
+ * @param stream Stream on which to operate.
+ * @param mr Memory resource for returned column.
+ * @return A `FLOAT32` or `FLOAT64` column with nulls for null or invalid inputs.
+ */
+[[nodiscard]] std::unique_ptr<cudf::column> parse_csv_float_strings(
+  cudf::data_type dtype,
+  cudf::strings_column_view const& string_col,
+  csv_float_parse_options const& options = {},
+  cuda::stream_ref stream                = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr       = cudf::get_current_device_resource_ref());
 
 std::unique_ptr<cudf::column> format_float(
   cudf::column_view const& input,
   int const digits,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 std::unique_ptr<cudf::column> float_to_string(
   cudf::column_view const& input,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 [[nodiscard]] std::unique_ptr<cudf::column> float_to_string(
   cudf::column_view const& input,
   bool json_string,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 std::unique_ptr<cudf::column> decimal_to_non_ansi_string(
   cudf::column_view const& input,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 std::unique_ptr<cudf::column> long_to_binary_string(
   cudf::column_view const& input,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Parse a timestamp string column into an intermediate struct column.
@@ -220,8 +260,8 @@ std::unique_ptr<cudf::column> parse_timestamp_strings(
   cudf::column_view const& tz_name_to_index_map,
   cudf::table_view const& tz_info_table,
   cudf_spark_jni::spark_system const& spark_system,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Parse date string column to date column, first trim the input strings.
@@ -242,8 +282,8 @@ std::unique_ptr<cudf::column> parse_timestamp_strings(
  */
 std::unique_ptr<cudf::column> parse_strings_to_date(
   cudf::strings_column_view const& input,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Caller-resolved JDK compatibility options for timestamp formats.
@@ -288,14 +328,17 @@ struct timestamp_parse_timezone {
  * `GpuToTimestamp` for compatible patterns; the legacy `REMOVE_WHITESPACE_FROM_MONTH_DAY`
  * rewrite is folded into the state machine.
  *
- * Pattern letters follow JDK conventions: `y`/`M`/`d`/`H`/`m`/`s`. Lowercase
- * `m` is minute, not month. Non-year letter runs must have length 2; longer
- * runs (e.g. `MMM` for month name) are rejected because this kernel does not
- * implement text forms. A space in the pattern matches exactly one ' ' in the
- * input; 'T' is rejected as the date/time separator under both policies (unlike
- * the format-less cast). CORRECTED additionally supports the quoted literal
- * `'T'`, fractional seconds (`S` through nine `S`s), and offsets `X`, `XX`,
- * `XXX`. By default, fractions accept 1 to the specified number of digits,
+ * Pattern letters follow JDK conventions: `y`/`M`/`d`/`H`/`m`/`s`/`a`. Lowercase
+ * `m` is minute, not month. Non-year numeric letter runs must have length 2; other
+ * lengths (e.g. `MMM` for month name) are rejected because this kernel does not
+ * implement text forms. `a` has width one, matches AM/PM case-insensitively, and is
+ * supported at most once and only without an explicit hour field; it resolves Spark's
+ * missing hour to 0 for AM or 12 for PM. Formats combining `a` with repeated numeric
+ * fields are rejected. A space in the pattern matches exactly one ' ' in the input;
+ * 'T' is rejected as the date/time separator under both policies (unlike the format-less
+ * cast). CORRECTED additionally supports the quoted literal `'T'`, fractional seconds
+ * (`S` through nine `S`s), and offsets `X`, `XX`, `XXX`.
+ * By default, fractions accept 1 to the specified number of digits,
  * truncated to microseconds. Compatibility options may relax the minimum width
  * and permit offset seconds. X permits optional minutes, XX requires minutes
  * without a colon, and XXX requires a colon. All accept Z for zero offset. These
@@ -308,10 +351,11 @@ struct timestamp_parse_timezone {
  * fields require exactly two digits. In LEGACY
  * mode, non-year digit fields are 1 or 2 digits unless adjacent to another
  * digit field (in which case widths are exact to disambiguate). Parsed values
- * are wall-clock UTC; timezone rebasing remains the caller's responsibility —
- * in LEGACY mode the trailing non-digit rule silently accepts (and discards)
- * any non-digit suffix including 'Z', so callers must not infer a UTC offset
- * from a trailing 'Z'.
+ * are wall-clock UTC; timezone rebasing remains the caller's responsibility.
+ * In LEGACY mode a numeric-ended pattern silently accepts a trailing non-digit
+ * suffix, while a text- or literal-ended pattern accepts any suffix, matching
+ * SimpleDateFormat's partially consumed parse. Callers must not infer a UTC
+ * offset from a trailing 'Z'.
  *
  * @throws cudf_spark_jni::cast_error If CORRECTED rejects a row that LEGACY accepts while
  *                                       exception policy is enabled.
@@ -334,8 +378,8 @@ struct timestamp_parse_timezone {
   bool legacy,
   bool exception_policy,
   timestamp_format_parse_options options,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Compatibility overload using default timestamp format options.
@@ -347,8 +391,8 @@ struct timestamp_parse_timezone {
   std::string const& format,
   bool legacy,
   bool exception_policy,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Parse CORRECTED expression timestamps with checked arithmetic after timezone resolution.
@@ -360,8 +404,10 @@ struct timestamp_parse_timezone {
  * Supports the numeric fields, fractions, offsets and literals of the non-checked CORRECTED
  * parser. Every year field must use exactly yyyy and supports signed/extended years with
  * DateTimeFormatter's EXCEEDS_PAD rules, including patterns without fractions or offsets.
- * Month/day/hour/minute/second fields require exactly two digits. Every repeated field must
- * agree; fractions are compared before microsecond truncation.
+ * Month/day/hour/minute/second fields require exactly two digits. A width-one `a` without
+ * an hour field may appear at most once and resolves case-insensitive AM to hour 0 and PM
+ * to hour 12. Formats combining `a` with repeated numeric fields are rejected. Otherwise,
+ * every repeated field must agree; fractions are compared before microsecond truncation.
  *
  * @param input The input string column.
  * @param format Spark format pattern.
@@ -381,8 +427,8 @@ struct timestamp_parse_timezone {
   std::string const& format,
   timestamp_format_parse_options options,
   timestamp_parse_timezone timezone,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 struct csv_date_parse_options {
   bool enable_fallback;
@@ -422,8 +468,8 @@ struct csv_date_parse_options {
   cudf::strings_column_view const& input,
   std::optional<std::string> const& format,
   csv_date_parse_options options,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Convert a strings column to its hexadecimal representation.
@@ -439,7 +485,7 @@ struct csv_date_parse_options {
 std::unique_ptr<cudf::column> bytes_to_hex(
   cudf::strings_column_view const& input,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Decode hexadecimal strings into binary lists of bytes.
@@ -454,6 +500,6 @@ std::unique_ptr<cudf::column> bytes_to_hex(
 std::unique_ptr<cudf::column> hex_to_bytes(
   cudf::strings_column_view const& input,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 }  // namespace cudf_spark_jni

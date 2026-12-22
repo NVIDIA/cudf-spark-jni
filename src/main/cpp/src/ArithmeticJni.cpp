@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -15,10 +15,11 @@
  */
 
 #include "cudf_jni_apis.hpp"
-#include "exception_with_row_index.hpp"
+#include "exception_with_row_index_jni.hpp"
 #include "jni_utils.hpp"
-#include "multiply.hpp"
-#include "round_float.hpp"
+
+#include <cudf_spark/multiply.hpp>
+#include <cudf_spark/round_float.hpp>
 
 #include <bit>
 

@@ -15,11 +15,13 @@
  */
 
 #include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 #include "memory_utils.hpp"
 
 #include <cudf/utilities/error.hpp>
 #include <cudf/utilities/span.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda_runtime_api.h>
 
 namespace cudf_spark_jni {
@@ -87,7 +89,7 @@ std::vector<std::unique_ptr<rmm::device_buffer>> copy_packed_async(
   std::span<std::span<uint8_t const> const> buffers,
   pack_plan const& plan,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   // Allocate every pack before queueing any copy, so a failed allocation leaves nothing in flight.
   std::vector<std::unique_ptr<rmm::device_buffer>> packs;
@@ -114,7 +116,7 @@ std::vector<std::unique_ptr<rmm::device_buffer>> copy_packed_async(
   // Queue the copies in one call; memcpy_batch_async drains `stream` on failure before returning,
   // so the caller can safely free host buffers.
   if (!copies.dsts.empty()) {
-    CUDF_CUDA_TRY(memcpy_batch_async(
+    JNI_CUDA_TRY(memcpy_batch_async(
       copies.dsts.data(), copies.srcs.data(), copies.sizes.data(), copies.dsts.size(), stream));
   }
   return packs;

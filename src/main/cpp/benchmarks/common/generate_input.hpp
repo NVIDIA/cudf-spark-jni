@@ -16,9 +16,13 @@
 
 #pragma once
 
+#include "definitions.hpp"
+
 #include <cudf/table/table.hpp>
 #include <cudf/utilities/span.hpp>
 #include <cudf/utilities/traits.hpp>
+
+#include <cuda/std/type_traits>
 
 #include <map>
 #include <optional>
@@ -70,14 +74,15 @@ distribution_id default_distribution_id()
   return distribution_id::GEOMETRIC;
 }
 
-template <typename T, std::enable_if_t<!std::is_unsigned_v<T> && cudf::is_numeric<T>()>* = nullptr>
+template <typename T,
+          std::enable_if_t<!cuda::std::is_unsigned_v<T> && cudf::is_numeric<T>()>* = nullptr>
 distribution_id default_distribution_id()
 {
   return distribution_id::NORMAL;
 }
 
 template <typename T,
-          std::enable_if_t<!std::is_same_v<T, bool> && std::is_unsigned_v<T> &&
+          std::enable_if_t<!std::is_same_v<T, bool> && cuda::std::is_unsigned_v<T> &&
                            cudf::is_numeric<T>()>* = nullptr>
 distribution_id default_distribution_id()
 {
@@ -407,13 +412,13 @@ class data_profile {
 
   void set_bool_probability_true(double p)
   {
-    CUDF_EXPECTS(p >= 0. and p <= 1., "probability must be in range [0...1]");
+    JNI_EXPECTS(p >= 0. and p <= 1., "probability must be in range [0...1]");
     bool_probability_true = p;
   }
   void set_null_probability(std::optional<double> p)
   {
-    CUDF_EXPECTS(p.value_or(0.) >= 0. and p.value_or(0.) <= 1.,
-                 "probability must be in range [0...1]");
+    JNI_EXPECTS(p.value_or(0.) >= 0. and p.value_or(0.) <= 1.,
+                "probability must be in range [0...1]");
     null_probability = p;
   }
   void set_cardinality(cudf::size_type c) { cardinality = c; }
@@ -421,7 +426,7 @@ class data_profile {
 
   void set_list_depth(cudf::size_type max_depth)
   {
-    CUDF_EXPECTS(max_depth > 0, "List depth must be positive");
+    JNI_EXPECTS(max_depth > 0, "List depth must be positive");
     list_dist_desc.max_depth = max_depth;
   }
 
@@ -429,13 +434,13 @@ class data_profile {
 
   void set_struct_depth(cudf::size_type max_depth)
   {
-    CUDF_EXPECTS(max_depth > 0, "Struct depth must be positive");
+    JNI_EXPECTS(max_depth > 0, "Struct depth must be positive");
     struct_dist_desc.max_depth = max_depth;
   }
 
   void set_struct_types(cudf::host_span<cudf::type_id const> types)
   {
-    CUDF_EXPECTS(
+    JNI_EXPECTS(
       std::none_of(
         types.begin(), types.end(), [](auto& type) { return type == cudf::type_id::STRUCT; }),
       "Cannot include STRUCT as its own subtype");
@@ -444,7 +449,7 @@ class data_profile {
 
   void set_string_char_range(unsigned char lower, unsigned char upper)
   {
-    CUDF_EXPECTS(lower <= upper, "Lower bound must be <= upper bound");
+    JNI_EXPECTS(lower <= upper, "Lower bound must be <= upper bound");
     string_dist_desc.char_lower = lower;
     string_dist_desc.char_upper = upper;
   }

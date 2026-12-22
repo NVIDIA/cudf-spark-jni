@@ -16,6 +16,7 @@
 
 #include "bloom_filter.hpp"
 #include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 #include "hash/murmur_hash.cuh"
 #include "nvtx_ranges.hpp"
 
@@ -38,6 +39,7 @@
 #include <cuda/buffer>
 #include <cuda/cmath>
 #include <cuda/functional>
+#include <cuda/memory_resource>
 #include <cuda/std/execution>
 #include <cuda/std/utility>
 #include <cuda/stream>
@@ -72,11 +74,11 @@ __device__ inline cuda::std::pair<int64_t, cudf::bitmask_type> gpu_bit_to_word_m
 // V1: combined hash is 32-bit int, loop from 1..num_hashes
 // V2: combined hash is 64-bit long, seeded with h1*INT32_MAX, loop from 0..num_hashes-1
 template <int Version, bool nullable>
-CUDF_KERNEL void gpu_bloom_filter_put(cudf::bitmask_type* const bloom_filter,
-                                      int64_t bloom_filter_bits,
-                                      cudf::column_device_view input,
-                                      cudf::size_type num_hashes,
-                                      int32_t seed)
+JNI_KERNEL void gpu_bloom_filter_put(cudf::bitmask_type* const bloom_filter,
+                                     int64_t bloom_filter_bits,
+                                     cudf::column_device_view input,
+                                     cudf::size_type num_hashes,
+                                     int32_t seed)
 {
   size_t const tid = threadIdx.x + blockIdx.x * blockDim.x;
   if (tid >= input.size()) { return; }
@@ -164,7 +166,7 @@ void pack_bloom_filter_header(cudf::device_span<uint8_t> buf,
     bloom_filter_header_v1 raw = {byte_swap_int32(header.version),
                                   byte_swap_int32(header.num_hashes),
                                   byte_swap_int32(header.num_longs)};
-    CUDF_CUDA_TRY(memcpy_async(buf.data(), &raw, bloom_filter_header_v1_size_bytes, stream));
+    JNI_CUDA_TRY(memcpy_async(buf.data(), &raw, bloom_filter_header_v1_size_bytes, stream));
     // The batch API defers reading `raw`; the sync guarantees that deferred read completes
     // before `raw` is destroyed at scope exit.
     stream.sync();
@@ -173,7 +175,7 @@ void pack_bloom_filter_header(cudf::device_span<uint8_t> buf,
                                   byte_swap_int32(header.num_hashes),
                                   byte_swap_int32(seed),
                                   byte_swap_int32(header.num_longs)};
-    CUDF_CUDA_TRY(memcpy_async(buf.data(), &raw, bloom_filter_header_v2_size_bytes, stream));
+    JNI_CUDA_TRY(memcpy_async(buf.data(), &raw, bloom_filter_header_v2_size_bytes, stream));
     // The batch API defers reading `raw`; the sync guarantees that deferred read completes
     // before `raw` is destroyed at scope exit.
     stream.sync();
@@ -197,25 +199,25 @@ void pack_bloom_filter_header(cudf::device_span<uint8_t> buf,
 std::tuple<bloom_filter_header, cudf::device_span<cudf::bitmask_type const>, int64_t, int32_t>
 unpack_bloom_filter(cudf::device_span<uint8_t const> bloom_filter, cuda::stream_ref stream)
 {
-  CUDF_EXPECTS(bloom_filter.size() >= static_cast<size_t>(bloom_filter_header_v1_size_bytes),
-               "Encountered truncated bloom filter");
+  JNI_EXPECTS(bloom_filter.size() >= static_cast<size_t>(bloom_filter_header_v1_size_bytes),
+              "Encountered truncated bloom filter");
 
   int32_t raw_ints[4] = {};
   auto const read_size =
     std::min(bloom_filter.size(), static_cast<size_t>(bloom_filter_header_v2_size_bytes));
 
-  // TODO (future): Consider using pinned host memory for cudaMemcpyAsync.
+  // TODO (future): Consider using pinned host memory for the header read.
   // Refer to https://github.com/NVIDIA/cudf-spark-jni/issues/4407.
-  CUDF_CUDA_TRY(memcpy_async(raw_ints, bloom_filter.data(), read_size, stream));
+  JNI_CUDA_TRY(memcpy_async(raw_ints, bloom_filter.data(), read_size, stream));
   stream.sync();
 
   int const version = byte_swap_int32(raw_ints[0]);
-  CUDF_EXPECTS(version == bloom_filter_version_1 || version == bloom_filter_version_2,
-               "Unexpected bloom filter version");
+  JNI_EXPECTS(version == bloom_filter_version_1 || version == bloom_filter_version_2,
+              "Unexpected bloom filter version");
 
   auto const hdr_size = bloom_filter_header_size_for_version(version);
-  CUDF_EXPECTS(bloom_filter.size() >= static_cast<size_t>(hdr_size),
-               "Encountered truncated bloom filter header");
+  JNI_EXPECTS(bloom_filter.size() >= static_cast<size_t>(hdr_size),
+              "Encountered truncated bloom filter header");
 
   bloom_filter_header header;
   header.version    = version;
@@ -233,7 +235,7 @@ unpack_bloom_filter(cudf::device_span<uint8_t const> bloom_filter, cuda::stream_
   auto const bloom_filter_bits = static_cast<int64_t>(header.num_longs) * 64;
   auto const num_bitmask_words = static_cast<size_t>(header.num_longs) * 2;
 
-  CUDF_EXPECTS(bloom_filter_bits > 0, "Invalid empty bloom filter size");
+  JNI_EXPECTS(bloom_filter_bits > 0, "Invalid empty bloom filter size");
 
   return {header,
           {reinterpret_cast<cudf::bitmask_type const*>(bloom_filter.data() + hdr_size),
@@ -285,8 +287,8 @@ std::tuple<int32_t, int32_t> get_bloom_filter_stride(int version, int bloom_filt
   auto const bloom_filter_size = static_cast<int64_t>(bloom_filter_longs) * sizeof(int64_t);
   auto const hdr_size          = bloom_filter_header_size_for_version(version);
   auto const buf_size          = hdr_size + bloom_filter_size;
-  CUDF_EXPECTS(buf_size <= std::numeric_limits<int32_t>::max(),
-               "Bloom filter buffer size exceeds int32 range");
+  JNI_EXPECTS(buf_size <= std::numeric_limits<int32_t>::max(),
+              "Bloom filter buffer size exceeds int32 range");
   return {static_cast<int32_t>(bloom_filter_size), static_cast<int32_t>(buf_size)};
 }
 
@@ -307,13 +309,13 @@ std::unique_ptr<cudf::list_scalar> bloom_filter_create(int version,
                                                        int bloom_filter_longs,
                                                        int seed,
                                                        cuda::stream_ref stream,
-                                                       rmm::device_async_resource_ref mr)
+                                                       cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
-  CUDF_EXPECTS(version == bloom_filter_version_1 || version == bloom_filter_version_2,
-               "Bloom filter version must be 1 or 2");
-  CUDF_EXPECTS(num_hashes > 0, "Bloom filter hash count must be positive");
-  CUDF_EXPECTS(bloom_filter_longs > 0, "Bloom filter bit count must be positive");
+  JNI_EXPECTS(version == bloom_filter_version_1 || version == bloom_filter_version_2,
+              "Bloom filter version must be 1 or 2");
+  JNI_EXPECTS(num_hashes > 0, "Bloom filter hash count must be positive");
+  JNI_EXPECTS(bloom_filter_longs > 0, "Bloom filter bit count must be positive");
 
   auto [bloom_filter_size, buf_size] = get_bloom_filter_stride(version, bloom_filter_longs);
   auto const hdr_size                = bloom_filter_header_size_for_version(version);
@@ -334,7 +336,7 @@ std::unique_ptr<cudf::list_scalar> bloom_filter_create(int version,
                            stream,
                            (version == bloom_filter_version_1 ? 0 : seed));
 
-  CUDF_CUDA_TRY(cudaMemsetAsync(
+  JNI_CUDA_TRY(cudaMemsetAsync(
     static_cast<uint8_t*>(buf.data()) + hdr_size, 0, bloom_filter_size, stream.get()));
 
   return std::make_unique<cudf::list_scalar>(
@@ -353,12 +355,12 @@ void bloom_filter_put(cudf::list_scalar& bloom_filter,
                       cuda::stream_ref stream)
 {
   SRJ_FUNC_RANGE();
-  CUDF_EXPECTS(input.type().id() == cudf::type_id::INT64,
-               "Bloom filter put requires an INT64 input column");
+  JNI_EXPECTS(input.type().id() == cudf::type_id::INT64,
+              "Bloom filter put requires an INT64 input column");
   auto [header, buffer, bloom_filter_bits, seed] = unpack_bloom_filter(bloom_filter.view(), stream);
   auto const hdr_size = bloom_filter_header_size_for_version(header.version);
-  CUDF_EXPECTS(static_cast<size_t>(bloom_filter.view().size()) == (buffer.size() * 4) + hdr_size,
-               "Encountered invalid/mismatched bloom filter buffer data");
+  JNI_EXPECTS(static_cast<size_t>(bloom_filter.view().size()) == (buffer.size() * 4) + hdr_size,
+              "Encountered invalid/mismatched bloom filter buffer data");
 
   // bloom_filter is non-const, so mutable access to the underlying data is valid.
   // list_scalar::view() returns a const column_view, requiring const_cast here.
@@ -367,7 +369,7 @@ void bloom_filter_put(cudf::list_scalar& bloom_filter,
   constexpr int block_size = 256;
   auto const num_blocks =
     cuda::ceil_div(static_cast<cudf::thread_index_type>(input.size()), block_size);
-  CUDF_EXPECTS(num_blocks > 0, "num_blocks must be > 0");
+  JNI_EXPECTS(num_blocks > 0, "num_blocks must be > 0");
   auto d_input = cudf::column_device_view::create(input);
 
   auto launch = [&](auto version_tag, auto nullable_tag) {
@@ -377,8 +379,8 @@ void bloom_filter_put(cudf::list_scalar& bloom_filter,
   };
 
   if (header.version == bloom_filter_version_1) {
-    CUDF_EXPECTS(bloom_filter_bits <= std::numeric_limits<int32_t>::max(),
-                 "V1 bloom filter bit count exceeds int32 range");
+    JNI_EXPECTS(bloom_filter_bits <= std::numeric_limits<int32_t>::max(),
+                "V1 bloom filter bit count exceeds int32 range");
     if (input.has_nulls()) {
       launch(std::integral_constant<int, 1>{}, std::true_type{});
     } else {
@@ -395,7 +397,7 @@ void bloom_filter_put(cudf::list_scalar& bloom_filter,
 
 std::unique_ptr<cudf::list_scalar> bloom_filter_merge(cudf::column_view const& bloom_filters,
                                                       cuda::stream_ref stream,
-                                                      rmm::device_async_resource_ref mr)
+                                                      cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   cudf::lists_column_view lcv(bloom_filters);
@@ -405,7 +407,7 @@ std::unique_ptr<cudf::list_scalar> bloom_filter_merge(cudf::column_view const& b
   // seed; we use these to validate total size and to build the merged output.
   auto [header, buffer, bloom_filter_bits, seed] = unpack_bloom_filter(lcv.child(), stream);
   auto const hdr_size = bloom_filter_header_size_for_version(header.version);
-  CUDF_EXPECTS(
+  JNI_EXPECTS(
     static_cast<size_t>(lcv.child().size()) == (buffer.size() * 4 + static_cast<size_t>(hdr_size)) *
                                                  static_cast<size_t>(bloom_filters.size()),
     "Encountered invalid/mismatched bloom filter buffer data");
@@ -428,7 +430,7 @@ std::unique_ptr<cudf::list_scalar> bloom_filter_merge(cudf::column_view const& b
   }
 
   auto dv = cudf::column_device_view::create(bloom_filters);
-  CUDF_EXPECTS(
+  JNI_EXPECTS(
     thrust::all_of(
       rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
       thrust::make_counting_iterator(1),
@@ -482,15 +484,15 @@ std::unique_ptr<cudf::list_scalar> bloom_filter_merge(cudf::column_view const& b
 std::unique_ptr<cudf::column> bloom_filter_probe(cudf::column_view const& input,
                                                  cudf::device_span<uint8_t const> bloom_filter,
                                                  cuda::stream_ref stream,
-                                                 rmm::device_async_resource_ref mr)
+                                                 cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
-  CUDF_EXPECTS(input.type().id() == cudf::type_id::INT64,
-               "Bloom filter probe requires an INT64 input column");
+  JNI_EXPECTS(input.type().id() == cudf::type_id::INT64,
+              "Bloom filter probe requires an INT64 input column");
   auto [header, buffer, bloom_filter_bits, seed] = unpack_bloom_filter(bloom_filter, stream);
   auto const hdr_size = bloom_filter_header_size_for_version(header.version);
-  CUDF_EXPECTS(bloom_filter.size() == static_cast<size_t>((buffer.size() * 4) + hdr_size),
-               "Encountered invalid/mismatched bloom filter buffer data");
+  JNI_EXPECTS(bloom_filter.size() == static_cast<size_t>((buffer.size() * 4) + hdr_size),
+              "Encountered invalid/mismatched bloom filter buffer data");
 
   auto out = cudf::make_fixed_width_column(cudf::data_type{cudf::type_id::BOOL8},
                                            input.size(),
@@ -500,8 +502,8 @@ std::unique_ptr<cudf::column> bloom_filter_probe(cudf::column_view const& input,
                                            mr);
 
   if (header.version == bloom_filter_version_1) {
-    CUDF_EXPECTS(bloom_filter_bits <= std::numeric_limits<int32_t>::max(),
-                 "V1 bloom filter bit count exceeds int32 range");
+    JNI_EXPECTS(bloom_filter_bits <= std::numeric_limits<int32_t>::max(),
+                "V1 bloom filter bit count exceeds int32 range");
     thrust::transform(
       rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
       input.begin<int64_t>(),
@@ -523,7 +525,7 @@ std::unique_ptr<cudf::column> bloom_filter_probe(cudf::column_view const& input,
 std::unique_ptr<cudf::column> bloom_filter_probe(cudf::column_view const& input,
                                                  cudf::list_scalar& bloom_filter,
                                                  cuda::stream_ref stream,
-                                                 rmm::device_async_resource_ref mr)
+                                                 cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return bloom_filter_probe(input, bloom_filter.view(), stream, mr);

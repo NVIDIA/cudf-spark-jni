@@ -14,6 +14,9 @@
  * limitations under the License.
  */
 
+#include "cuda_memcpy.hpp"
+#include "definitions.hpp"
+
 #include <cudf_test/base_fixture.hpp>
 #include <cudf_test/column_wrapper.hpp>
 #include <cudf_test/iterator_utilities.hpp>
@@ -25,6 +28,7 @@
 #include <cudf/copying.hpp>
 #include <cudf/strings/convert/convert_floats.hpp>
 #include <cudf/utilities/error.hpp>
+#include <cudf/utilities/memory_resource.hpp>
 #include <cudf/utilities/span.hpp>
 
 #include <rmm/cuda_stream.hpp>
@@ -33,12 +37,14 @@
 #include <rmm/mr/cuda_async_memory_resource.hpp>
 
 #include <cuda/buffer>
+#include <cuda/memory_resource>
 
 #include <cast_string.hpp>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -76,7 +82,7 @@ constexpr timestamp_test_api timestamp_test_apis[] = {timestamp_test_api::correc
 std::unique_ptr<column> parse_timestamp_for_test(timestamp_test_api api,
                                                  strings_column_view input,
                                                  cuda::stream_ref stream,
-                                                 rmm::device_async_resource_ref mr)
+                                                 cuda::mr::device_resource_ref mr)
 {
   auto const format = "yyyy-MM-dd HH:mm:ss";
   if (api == timestamp_test_api::checked) {
@@ -507,6 +513,280 @@ TEST_F(ParseTimestampWithFormatTests, ExplicitJdkCompatibilityOptions)
   }
 }
 
+TEST_F(ParseTimestampWithFormatTests, AmPmWithoutHour)
+{
+  constexpr int64_t zero    = 0;
+  constexpr int64_t noon    = 43'200'000'000;
+  constexpr int64_t morning = 671'000'000;
+  constexpr int64_t evening = 43'871'000'000;
+
+  auto const am_pm          = test::strings_column_wrapper{"AM", "PM", "am", "XM"};
+  auto const am_pm_expected = test::fixed_width_column_wrapper<timestamp_us>(
+    {zero, noon, zero, zero}, {true, true, true, false});
+  for (bool const legacy : {false, true}) {
+    auto const result = cudf_spark_jni::parse_timestamp_strings_with_format(
+      strings_column_view{am_pm}, "a", legacy, false);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), am_pm_expected);
+  }
+
+  auto const minute_second = test::strings_column_wrapper{"11:11 AM", "11:11 PM"};
+  auto const minute_second_expected =
+    test::fixed_width_column_wrapper<timestamp_us>{morning, evening};
+  for (bool const legacy : {false, true}) {
+    auto const result = cudf_spark_jni::parse_timestamp_strings_with_format(
+      strings_column_view{minute_second}, "mm:ss a", legacy, false);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), minute_second_expected);
+  }
+
+  auto const trailing_literal = test::strings_column_wrapper{"PM-", "PM-1"};
+  auto const corrected_trailing =
+    test::fixed_width_column_wrapper<timestamp_us>({noon, zero}, {true, false});
+  auto const legacy_trailing = test::fixed_width_column_wrapper<timestamp_us>{noon, noon};
+  auto const corrected       = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{trailing_literal}, "a-", false, false);
+  auto const legacy = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{trailing_literal}, "a-", true, false);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(corrected->view(), corrected_trailing);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(legacy->view(), legacy_trailing);
+
+  auto const leading_literal  = test::strings_column_wrapper{"-AM", "-PM"};
+  auto const leading_expected = test::fixed_width_column_wrapper<timestamp_us>{zero, noon};
+  for (bool const legacy_policy : {false, true}) {
+    auto const result = cudf_spark_jni::parse_timestamp_strings_with_format(
+      strings_column_view{leading_literal}, "-a", legacy_policy, false);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), leading_expected);
+  }
+
+  EXPECT_THROW(
+    static_cast<void>(cudf_spark_jni::parse_csv_date_strings(strings_column_view{am_pm}, "a", {})),
+    std::invalid_argument);
+  EXPECT_THROW(static_cast<void>(cudf_spark_jni::parse_csv_date_strings(
+                 strings_column_view{am_pm}, "yyyy-MM-dd a", {})),
+               std::invalid_argument);
+
+  for (auto const* format : {"mm:mm a", "a mm:mm", "yyyy/yyyy a"}) {
+    SCOPED_TRACE(format);
+    for (int policy = 0; policy < 3; ++policy) {
+      EXPECT_THROW(static_cast<void>(cudf_spark_jni::parse_timestamp_strings_with_format(
+                     strings_column_view{am_pm}, format, policy == 1, policy == 2)),
+                   std::invalid_argument);
+    }
+    EXPECT_THROW(static_cast<void>(cudf_spark_jni::parse_timestamp_strings_with_format_checked(
+                   strings_column_view{am_pm}, format, {}, {})),
+                 std::invalid_argument);
+  }
+}
+
+TEST_F(ParseTimestampWithFormatTests, AmPmWhitespaceAndDigitLiteralBoundaries)
+{
+  constexpr int64_t zero                = 0;
+  constexpr int64_t noon                = 43'200'000'000;
+  constexpr int64_t evening             = 43'871'000'000;
+  constexpr int64_t legacy_short_minute = 43'271'000'000;
+  auto const expect_exception           = [](char const* input, char const* format) {
+    auto const strings = test::strings_column_wrapper{input};
+    EXPECT_THROW(static_cast<void>(cudf_spark_jni::parse_timestamp_strings_with_format(
+                   strings_column_view{strings}, format, false, true)),
+                 cudf_spark_jni::cast_error);
+  };
+
+  auto const trailing_space =
+    test::strings_column_wrapper{"11:11 PM ", " 11:11 PM ", "11:11 PM", "1:11 PM "};
+  auto const corrected_trailing = test::fixed_width_column_wrapper<timestamp_us>(
+    {evening, zero, zero, zero}, {true, false, false, false});
+  auto const legacy_trailing = test::fixed_width_column_wrapper<timestamp_us>(
+    {evening, evening, zero, legacy_short_minute}, {true, true, false, true});
+  auto const corrected = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{trailing_space}, "mm:ss a ", false, false);
+  auto const legacy = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{trailing_space}, "mm:ss a ", true, false);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(corrected->view(), corrected_trailing);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(legacy->view(), legacy_trailing);
+  EXPECT_THROW(static_cast<void>(cudf_spark_jni::parse_timestamp_strings_with_format(
+                 strings_column_view{trailing_space}, "mm:ss a ", false, true)),
+               cudf_spark_jni::cast_error);
+
+  auto const space_literal = test::strings_column_wrapper{" 11:11 PM", "11:11 PM"};
+  auto const space_expected =
+    test::fixed_width_column_wrapper<timestamp_us>({evening, zero}, {true, false});
+  auto const dash_literal = test::strings_column_wrapper{" -11:11 PM", "-11:11 PM"};
+  auto const dash_expected =
+    test::fixed_width_column_wrapper<timestamp_us>({zero, evening}, {false, true});
+  for (bool const legacy_policy : {false, true}) {
+    auto const space_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+      strings_column_view{space_literal}, " mm:ss a", legacy_policy, false);
+    auto const dash_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+      strings_column_view{dash_literal}, "-mm:ss a", legacy_policy, false);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(space_result->view(), space_expected);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(dash_result->view(), dash_expected);
+  }
+  auto const exception_space = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{space_literal}, " mm:ss a", false, true);
+  auto const exception_dash = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{dash_literal}, "-mm:ss a", false, true);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(exception_space->view(), space_expected);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(exception_dash->view(), dash_expected);
+
+  auto const numeric_literal = test::strings_column_wrapper{"111", "1112"};
+  auto const corrected_numeric =
+    test::fixed_width_column_wrapper<timestamp_us>({int64_t{11'000'000}, zero}, {true, false});
+  auto const legacy_numeric =
+    test::fixed_width_column_wrapper<timestamp_us>({zero, zero}, {false, false});
+  auto const corrected_numeric_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{numeric_literal}, "ss1", false, false);
+  auto const legacy_numeric_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{numeric_literal}, "ss1", true, false);
+  auto const exception_numeric_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{numeric_literal}, "ss1", false, true);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(corrected_numeric_result->view(), corrected_numeric);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(legacy_numeric_result->view(), legacy_numeric);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(exception_numeric_result->view(), corrected_numeric);
+
+  auto const text_literal = test::strings_column_wrapper{"PM1", "PM12"};
+  auto const corrected_text =
+    test::fixed_width_column_wrapper<timestamp_us>({noon, zero}, {true, false});
+  auto const legacy_text           = test::fixed_width_column_wrapper<timestamp_us>{noon, noon};
+  auto const corrected_text_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{text_literal}, "a1", false, false);
+  auto const legacy_text_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{text_literal}, "a1", true, false);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(corrected_text_result->view(), corrected_text);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(legacy_text_result->view(), legacy_text);
+  EXPECT_THROW(static_cast<void>(cudf_spark_jni::parse_timestamp_strings_with_format(
+                 strings_column_view{text_literal}, "a1", false, true)),
+               cudf_spark_jni::cast_error);
+
+  auto const newline_text = test::strings_column_wrapper{"\nPM", "\nPM ", "\nPM1", " \nPM"};
+  auto const corrected_newline_text = test::fixed_width_column_wrapper<timestamp_us>(
+    {noon, zero, zero, zero}, {true, false, false, false});
+  auto const legacy_newline_text = test::fixed_width_column_wrapper<timestamp_us>(
+    {noon, noon, noon, zero}, {true, true, true, false});
+  auto const corrected_newline_text_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{newline_text}, "\na", false, false);
+  auto const legacy_newline_text_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{newline_text}, "\na", true, false);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(corrected_newline_text_result->view(), corrected_newline_text);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(legacy_newline_text_result->view(), legacy_newline_text);
+  expect_exception("\nPM ", "\na");
+  expect_exception("\nPM1", "\na");
+
+  auto const space_newline = test::strings_column_wrapper{" \nPM", "\nPM"};
+  auto const space_newline_expected =
+    test::fixed_width_column_wrapper<timestamp_us>({noon, zero}, {true, false});
+  for (auto const& [legacy_policy, exception_policy] :
+       {std::pair{false, false}, std::pair{true, false}, std::pair{false, true}}) {
+    auto const result = cudf_spark_jni::parse_timestamp_strings_with_format(
+      strings_column_view{space_newline}, " \na", legacy_policy, exception_policy);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), space_newline_expected);
+  }
+
+  auto const newline_time = test::strings_column_wrapper{"\n11:11 PM", "\n1:11 PM"};
+  auto const corrected_newline_time =
+    test::fixed_width_column_wrapper<timestamp_us>({evening, zero}, {true, false});
+  auto const legacy_newline_time =
+    test::fixed_width_column_wrapper<timestamp_us>{evening, legacy_short_minute};
+  auto const corrected_newline_time_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{newline_time}, "\nmm:ss a", false, false);
+  auto const legacy_newline_time_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{newline_time}, "\nmm:ss a", true, false);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(corrected_newline_time_result->view(), corrected_newline_time);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(legacy_newline_time_result->view(), legacy_newline_time);
+  expect_exception("\n1:11 PM", "\nmm:ss a");
+
+  auto const numeric_first_newline = test::strings_column_wrapper{"\n11:11 PM", " \n11:11 PM"};
+  auto const all_invalid =
+    test::fixed_width_column_wrapper<timestamp_us>({zero, zero}, {false, false});
+  for (auto const& [legacy_policy, exception_policy] :
+       {std::pair{false, false}, std::pair{true, false}, std::pair{false, true}}) {
+    auto const result = cudf_spark_jni::parse_timestamp_strings_with_format(
+      strings_column_view{numeric_first_newline}, "mm:ss a", legacy_policy, exception_policy);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), all_invalid);
+  }
+
+  expect_exception("  11:11 PM", " mm:ss a");
+  expect_exception(" 11:11 PM ", " mm:ss a");
+  expect_exception("- 11:11 PM", "-mm:ss a");
+
+  auto const text_then_numeric =
+    test::strings_column_wrapper{"PM 11:11", "PM  11:11", " PM 11:11", "PM 11:11 ", "PM 11:111"};
+  auto const corrected_text_then_numeric = test::fixed_width_column_wrapper<timestamp_us>(
+    {evening, zero, zero, zero, zero}, {true, false, false, false, false});
+  auto const legacy_text_then_numeric = test::fixed_width_column_wrapper<timestamp_us>(
+    {evening, evening, zero, evening, zero}, {true, true, false, true, false});
+  auto const corrected_text_then_numeric_result =
+    cudf_spark_jni::parse_timestamp_strings_with_format(
+      strings_column_view{text_then_numeric}, "a mm:ss", false, false);
+  auto const legacy_text_then_numeric_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{text_then_numeric}, "a mm:ss", true, false);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(corrected_text_then_numeric_result->view(),
+                                 corrected_text_then_numeric);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(legacy_text_then_numeric_result->view(), legacy_text_then_numeric);
+  expect_exception("PM  11:11", "a mm:ss");
+  expect_exception("PM 11:11 ", "a mm:ss");
+
+  constexpr int64_t eleven_seconds = 11'000'000;
+  auto const delimited_digit       = test::strings_column_wrapper{"11-1", "11-12"};
+  auto const corrected_delimited_digit =
+    test::fixed_width_column_wrapper<timestamp_us>({eleven_seconds, zero}, {true, false});
+  auto const legacy_delimited_digit =
+    test::fixed_width_column_wrapper<timestamp_us>{eleven_seconds, eleven_seconds};
+  auto const corrected_delimited_digit_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{delimited_digit}, "ss-1", false, false);
+  auto const legacy_delimited_digit_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{delimited_digit}, "ss-1", true, false);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(corrected_delimited_digit_result->view(),
+                                 corrected_delimited_digit);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(legacy_delimited_digit_result->view(), legacy_delimited_digit);
+  expect_exception("11-12", "ss-1");
+
+  auto const non_terminal_digit = test::strings_column_wrapper{"111 PM", "1112 PM"};
+  auto const corrected_non_terminal_digit =
+    test::fixed_width_column_wrapper<timestamp_us>({int64_t{43'211'000'000}, zero}, {true, false});
+  auto const corrected_non_terminal_digit_result =
+    cudf_spark_jni::parse_timestamp_strings_with_format(
+      strings_column_view{non_terminal_digit}, "ss1 a", false, false);
+  auto const legacy_non_terminal_digit_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{non_terminal_digit}, "ss1 a", true, false);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(corrected_non_terminal_digit_result->view(),
+                                 corrected_non_terminal_digit);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(legacy_non_terminal_digit_result->view(), all_invalid);
+
+  auto const packed_digit = test::strings_column_wrapper{"11111", "111112"};
+  auto const corrected_packed_digit =
+    test::fixed_width_column_wrapper<timestamp_us>({int64_t{671'000'000}, zero}, {true, false});
+  auto const corrected_packed_digit_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{packed_digit}, "mmss1", false, false);
+  auto const legacy_packed_digit_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{packed_digit}, "mmss1", true, false);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(corrected_packed_digit_result->view(), corrected_packed_digit);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(legacy_packed_digit_result->view(), all_invalid);
+}
+
+TEST_F(ParseTimestampWithFormatTests, AmPmWithExtendedTokens)
+{
+  constexpr int64_t zero       = 0;
+  auto const fraction          = test::strings_column_wrapper{"PM.123", "AM.000", "PM.12"};
+  auto const fraction_expected = test::fixed_width_column_wrapper<timestamp_us>{
+    int64_t{43'200'123'000}, zero, int64_t{43'200'120'000}};
+  auto const fraction_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{fraction}, "a.SSS", false, false);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(fraction_result->view(), fraction_expected);
+
+  auto const offset = test::strings_column_wrapper{"PM +08", "AM -05"};
+  auto const offset_expected =
+    test::fixed_width_column_wrapper<timestamp_us>{14'400'000'000, 18'000'000'000};
+  auto const offset_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{offset}, "a X", false, false);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(offset_result->view(), offset_expected);
+
+  auto const date = test::strings_column_wrapper{"1970-01-01TPM", "1970-01-01TAM"};
+  auto const date_expected =
+    test::fixed_width_column_wrapper<timestamp_us>{int64_t{43'200'000'000}, zero};
+  auto const date_result = cudf_spark_jni::parse_timestamp_strings_with_format(
+    strings_column_view{date}, "yyyy-MM-dd'T'a", false, false);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(date_result->view(), date_expected);
+}
+
 TEST_F(ParseTimestampWithFormatTests, NonzeroOffsetInputView)
 {
   auto const strings = test::strings_column_wrapper({"outside",
@@ -577,17 +857,17 @@ TEST_F(ParseTimestampWithFormatTests, TokenUploadCompletesBeforeOutputAllocation
         auto* ptr = upstream.allocate(allocation_stream, bytes, alignment);
         // Delay each upload without depending on the parser's allocation count. The final
         // marker must finish before output allocation can unwind host token storage.
-        auto const status = cudaLaunchHostFunc(
+        auto const launch_status = cudaLaunchHostFunc(
           allocation_stream.get(),
           [](void* state) {
             std::this_thread::sleep_for(std::chrono::milliseconds{100});
             static_cast<std::atomic<int>*>(state)->fetch_add(1);
           },
           &completed);
-        if (status != cudaSuccess) {
+        if (launch_status != cudaSuccess) {
           upstream.deallocate(allocation_stream, ptr, bytes, alignment);
         }
-        CUDF_CUDA_TRY(status);
+        JNI_CUDA_TRY(launch_status);
         ++submitted;
         return ptr;
       },
@@ -1452,12 +1732,12 @@ TYPED_TEST(StringToIntegerTests, Ansi)
     {0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1});
   strings_column_view scv{strings};
 
-  constexpr bool is_signed_type = std::is_signed_v<TypeParam>;
+  constexpr bool is_signed_type = cuda::std::is_signed_v<TypeParam>;
 
   try {
     cudf_spark_jni::string_to_integer(
       data_type{type_to_id<TypeParam>()}, scv, true, true, cudf::get_default_stream());
-    CUDF_EXPECTS(false, "expected exception!");
+    JNI_EXPECTS(false, "expected exception!");
   } catch (cudf_spark_jni::cast_error& e) {
     auto const row = [&]() {
       if constexpr (is_signed_type) {
@@ -2214,7 +2494,8 @@ TYPED_TEST(StringToFloatTests, InvalidValues)
 
 TYPED_TEST(StringToFloatTests, ANSIInvalids)
 {
-  cudf::test::strings_column_wrapper in[] = {{"A"}, {"."}, {"e"}};
+  cudf::test::strings_column_wrapper in[] = {
+    {"A"}, {"."}, {"e"}, {"infx"}, {"infinityx"}, {"INFINITY AND BEYOND"}, {std::string(40, ' ')}};
 
   for (auto& col : in) {
     try {
@@ -2222,11 +2503,73 @@ TYPED_TEST(StringToFloatTests, ANSIInvalids)
                                                           strings_column_view{col},
                                                           true,
                                                           cudf::get_default_stream());
-      CUDF_EXPECTS(false, "expected exception!");
+      JNI_EXPECTS(false, "expected exception!");
     } catch (cudf_spark_jni::cast_error& e) {
       EXPECT_EQ(e.get_row_number(), 0);
     }
   }
+}
+
+TYPED_TEST(StringToFloatTests, InfAndNoDigitAcrossWindows)
+{
+  std::vector<std::string> const valid_inputs{std::string(29, ' ') + "inf",
+                                              std::string(31, ' ') + "inf",
+                                              std::string(32, ' ') + "inf",
+                                              std::string(40, ' ') + "inf",
+                                              std::string(25, ' ') + "Infinity",
+                                              std::string(28, ' ') + "Infinity",
+                                              std::string(31, ' ') + "+inf",
+                                              std::string(31, ' ') + "-Infinity",
+                                              std::string(32, ' ') + "-Infinity",
+                                              "inf" + std::string(30, ' '),
+                                              "Infinity" + std::string(30, ' '),
+                                              "+Infinity" + std::string(29, ' ')};
+  auto const valid_in =
+    cudf::test::strings_column_wrapper{valid_inputs.begin(), valid_inputs.end()};
+  auto const pos_inf = std::numeric_limits<TypeParam>::infinity();
+  auto const neg_inf = -std::numeric_limits<TypeParam>::infinity();
+  test::fixed_width_column_wrapper<TypeParam> const expected_valid{
+    {pos_inf,
+     pos_inf,
+     pos_inf,
+     pos_inf,
+     pos_inf,
+     pos_inf,
+     pos_inf,
+     neg_inf,
+     neg_inf,
+     pos_inf,
+     pos_inf,
+     pos_inf},
+    {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}};
+  for (bool ansi : {false, true}) {
+    auto const result = cudf_spark_jni::string_to_float(data_type{type_to_id<TypeParam>()},
+                                                        strings_column_view{valid_in},
+                                                        ansi,
+                                                        cudf::get_default_stream());
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected_valid);
+  }
+
+  std::vector<std::string> const invalid_inputs{std::string(32, ' '),
+                                                std::string(40, ' '),
+                                                std::string(40, ' ') + "+",
+                                                std::string(40, ' ') + "-",
+                                                std::string(40, ' ') + "f",
+                                                std::string(40, ' ') + ".",
+                                                std::string(40, ' ') + "e5",
+                                                std::string(31, ' ') + "+ ",
+                                                std::string(31, ' ') + "infx",
+                                                std::string(28, ' ') + "Infinityx",
+                                                "inff",
+                                                "infinityd",
+                                                "naninf"};
+  auto const invalid_in =
+    cudf::test::strings_column_wrapper{invalid_inputs.begin(), invalid_inputs.end()};
+  auto const result = cudf_spark_jni::string_to_float(data_type{type_to_id<TypeParam>()},
+                                                      strings_column_view{invalid_in},
+                                                      false,
+                                                      cudf::get_default_stream());
+  EXPECT_EQ(result->null_count(), static_cast<size_type>(invalid_inputs.size()));
 }
 
 TYPED_TEST(StringToFloatTests, TrickyValues)
@@ -2375,4 +2718,439 @@ TYPED_TEST(StringToFloatTests, ANSIMultiRowWarpPositions)
     EXPECT_EQ(e.get_row_number(), 1);
     EXPECT_EQ(e.get_string_with_error(), "bad_slice");
   }
+}
+
+TYPED_TEST(StringToFloatTests, ParseCsvFloatDefaultOptions)
+{
+  constexpr TypeParam nan = std::numeric_limits<TypeParam>::quiet_NaN();
+  constexpr TypeParam inf = std::numeric_limits<TypeParam>::infinity();
+
+  cudf::test::strings_column_wrapper in{"NaN",
+                                        "NAN",
+                                        "nan",
+                                        "+NaN",
+                                        "-NaN",
+                                        "+nan",
+                                        "-nan",
+                                        "Inf",
+                                        "+Inf",
+                                        "-Inf",
+                                        "INF",
+                                        "+INF",
+                                        "-INF",
+                                        "inf",
+                                        "+inf",
+                                        "-inf",
+                                        "Infinity",
+                                        "+Infinity",
+                                        "-Infinity",
+                                        "infinity",
+                                        "INFINITY",
+                                        "-infinity",
+                                        " NaN ",
+                                        " +NaN ",
+                                        " -NaN ",
+                                        " Inf ",
+                                        " -Inf ",
+                                        " Infinity ",
+                                        " +Infinity ",
+                                        " -Infinity ",
+                                        "\t\r\nNaN\v\f",
+                                        "\t-Infinity\r\n",
+                                        "NaNf",
+                                        "Infinityd",
+                                        "1.25",
+                                        "-0.0",
+                                        " 1e500 ",
+                                        " -1e500 ",
+                                        "",
+                                        "   ",
+                                        "+",
+                                        "-",
+                                        ".",
+                                        "invalid"};
+
+  test::fixed_width_column_wrapper<TypeParam> expected(
+    {nan,
+     TypeParam{0},
+     TypeParam{0},
+     nan,
+     nan,
+     TypeParam{0},
+     TypeParam{0},
+     inf,
+     TypeParam{0},
+     -inf,
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0},
+     inf,
+     inf,
+     -inf,
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0},
+     nan,
+     nan,
+     nan,
+     TypeParam{0},
+     TypeParam{0},
+     inf,
+     inf,
+     -inf,
+     nan,
+     -inf,
+     TypeParam{0},
+     TypeParam{0},
+     static_cast<TypeParam>(1.25),
+     static_cast<TypeParam>(-0.0),
+     inf,
+     -inf,
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0}},
+    {1, 0, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0,
+     1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0});
+
+  auto const result = cudf_spark_jni::parse_csv_float_strings(
+    data_type{type_to_id<TypeParam>()}, strings_column_view{in}, {}, cudf::get_default_stream());
+
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
+}
+
+TYPED_TEST(StringToFloatTests, ParseCsvFloatCustomTokensAndPrecedence)
+{
+  constexpr TypeParam nan = std::numeric_limits<TypeParam>::quiet_NaN();
+  constexpr TypeParam inf = std::numeric_limits<TypeParam>::infinity();
+
+  {
+    cudf_spark_jni::csv_float_parse_options const opts{
+      .nan_value = "NOT_A_NUM", .negative_inf = "NEG_INF", .positive_inf = "POS_INF"};
+    cudf::test::strings_column_wrapper in{"NOT_A_NUM",
+                                          " NOT_A_NUM ",
+                                          "not_a_num",
+                                          "NEG_INF",
+                                          " NEG_INF ",
+                                          "POS_INF",
+                                          " POS_INF ",
+                                          "Inf",
+                                          "-Inf",
+                                          "NaN",
+                                          "Infinity",
+                                          "-Infinity",
+                                          "42.5"};
+    test::fixed_width_column_wrapper<TypeParam> expected({nan,
+                                                          TypeParam{0},
+                                                          TypeParam{0},
+                                                          -inf,
+                                                          TypeParam{0},
+                                                          inf,
+                                                          TypeParam{0},
+                                                          TypeParam{0},
+                                                          TypeParam{0},
+                                                          nan,
+                                                          inf,
+                                                          -inf,
+                                                          static_cast<TypeParam>(42.5)},
+                                                         {1, 0, 0, 1, 0, 1, 0, 0, 0, 1, 1, 1, 1});
+    auto const result = cudf_spark_jni::parse_csv_float_strings(data_type{type_to_id<TypeParam>()},
+                                                                strings_column_view{in},
+                                                                opts,
+                                                                cudf::get_default_stream());
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
+  }
+
+  // Precedence: nanValue > negativeInf > positiveInf > Java Float/Double.parse*.
+  {
+    cudf_spark_jni::csv_float_parse_options const opts{
+      .nan_value = "1.0", .negative_inf = "Infinity", .positive_inf = "1.0"};
+    cudf::test::strings_column_wrapper in{"1.0", " 1.0 ", "Infinity", " Infinity ", "2.0"};
+    test::fixed_width_column_wrapper<TypeParam> expected(
+      {nan, static_cast<TypeParam>(1.0), -inf, inf, static_cast<TypeParam>(2.0)}, {1, 1, 1, 1, 1});
+    auto const result = cudf_spark_jni::parse_csv_float_strings(data_type{type_to_id<TypeParam>()},
+                                                                strings_column_view{in},
+                                                                opts,
+                                                                cudf::get_default_stream());
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
+  }
+
+  // negativeInf takes precedence over positiveInf when both use the same token.
+  {
+    cudf_spark_jni::csv_float_parse_options const opts{
+      .nan_value = "NA", .negative_inf = "SAME", .positive_inf = "SAME"};
+    cudf::test::strings_column_wrapper in{"NA", "SAME"};
+    test::fixed_width_column_wrapper<TypeParam> expected({nan, -inf}, {1, 1});
+    auto const result = cudf_spark_jni::parse_csv_float_strings(data_type{type_to_id<TypeParam>()},
+                                                                strings_column_view{in},
+                                                                opts,
+                                                                cudf::get_default_stream());
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
+  }
+
+  // Whitespace-containing, UTF-8, and empty custom tokens.
+  {
+    cudf_spark_jni::csv_float_parse_options const opts{
+      .nan_value = "", .negative_inf = " -\xE2\x88\x9E ", .positive_inf = " +\xE2\x88\x9E "};
+    cudf::test::strings_column_wrapper in{
+      "", " ", " -\xE2\x88\x9E ", "-\xE2\x88\x9E", " +\xE2\x88\x9E ", "+\xE2\x88\x9E"};
+    test::fixed_width_column_wrapper<TypeParam> expected(
+      {nan, TypeParam{0}, -inf, TypeParam{0}, inf, TypeParam{0}}, {1, 0, 1, 0, 1, 0});
+    auto const result = cudf_spark_jni::parse_csv_float_strings(data_type{type_to_id<TypeParam>()},
+                                                                strings_column_view{in},
+                                                                opts,
+                                                                cudf::get_default_stream());
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
+  }
+}
+
+TYPED_TEST(StringToFloatTests, ParseCsvFloatLongTokensAndWindowBoundaries)
+{
+  constexpr TypeParam nan = std::numeric_limits<TypeParam>::quiet_NaN();
+  constexpr TypeParam inf = std::numeric_limits<TypeParam>::infinity();
+
+  // Combined token length > 64 bytes forces device-buffer fallback, and individual tokens > 32
+  // bytes exercise multi-window exact matching.
+  std::string const long_nan(40, 'N');
+  std::string const long_neg_inf = std::string(35, '-') + "INFINITY_TOKEN";
+  std::string const long_pos_inf = std::string(35, '+') + "INFINITY_TOKEN";
+  std::string const near_nan     = std::string(39, 'N') + "X";
+
+  cudf_spark_jni::csv_float_parse_options const opts{
+    .nan_value = long_nan, .negative_inf = long_neg_inf, .positive_inf = long_pos_inf};
+
+  std::string const sp30(30, ' ');
+  std::string const sp31(31, ' ');
+  std::string const sp35(35, ' ');
+  cudf::test::strings_column_wrapper in{
+    long_nan,
+    near_nan,
+    long_neg_inf,
+    long_pos_inf,
+    sp30 + "NaN",           // "NaN" straddles byte 32 boundary
+    sp30 + "-Infinity   ",  // '-' at 30, "Infinity" straddles 32
+    sp31 + "-Infinity",     // '-' at 31 (end of first window)
+    sp31 + "+NaN",          // '+' at 31 (end of first window)
+    sp31 + "-1.5",          // '-' at 31 followed by number in next window
+    sp31 + "-",             // lone sign at byte 31
+    sp35 + ".",             // no digits after >32 leading spaces
+    "." + sp35,             // no digits before >32 trailing spaces
+    sp35 + "e10",           // exponent without mantissa after >32 spaces
+    sp35 + "f",             // suffix without digits after >32 spaces
+    sp35,                   // all whitespace >32 bytes
+    sp30 + "Infinity!",     // trailing garbage across window boundary
+    sp30 + "NaNfoo"         // trailing garbage after NaN across boundary
+  };
+
+  test::fixed_width_column_wrapper<TypeParam> expected(
+    {nan,
+     TypeParam{0},
+     -inf,
+     inf,
+     nan,
+     -inf,
+     -inf,
+     nan,
+     static_cast<TypeParam>(-1.5),
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0},
+     TypeParam{0}},
+    {1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0});
+
+  auto const result = cudf_spark_jni::parse_csv_float_strings(
+    data_type{type_to_id<TypeParam>()}, strings_column_view{in}, opts, cudf::get_default_stream());
+
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
+}
+
+TYPED_TEST(StringToFloatTests, ParseCsvFloatInlineAndSpilledTokens)
+{
+  constexpr auto inf = std::numeric_limits<TypeParam>::infinity();
+  constexpr auto nan = std::numeric_limits<TypeParam>::quiet_NaN();
+  std::string const long_nan(40, 'N');
+  std::string const near_nan = std::string(39, 'N') + "X";
+
+  std::string const negative_inf(12, '-');
+  rmm::cuda_stream stream{rmm::cuda_stream::flags::non_blocking};
+
+  // The same multi-window token is stored inline at 64 total bytes and on device at 65.
+  for (auto const total : {64, 65}) {
+    SCOPED_TRACE(total);
+    cudf_spark_jni::csv_float_parse_options const opts{
+      .nan_value    = long_nan,
+      .negative_inf = negative_inf,
+      .positive_inf = std::string(total - long_nan.size() - negative_inf.size(), '+')};
+    test::strings_column_wrapper in{long_nan, near_nan, opts.negative_inf, opts.positive_inf};
+    test::fixed_width_column_wrapper<TypeParam> expected({nan, TypeParam{0}, -inf, inf},
+                                                         {1, 0, 1, 1});
+    cudf::get_default_stream().sync();
+    auto const result = cudf_spark_jni::parse_csv_float_strings(
+      data_type{type_to_id<TypeParam>()}, strings_column_view{in}, opts, stream);
+    stream.synchronize();
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
+  }
+}
+
+TYPED_TEST(StringToFloatTests, ParseCsvFloatInvalidTypes)
+{
+  test::strings_column_wrapper in{"1"};
+  EXPECT_THROW((void)cudf_spark_jni::parse_csv_float_strings(data_type{type_id::INT32},
+                                                             strings_column_view{in}),
+               cudf::logic_error);
+
+  auto const stream      = cudf::get_default_stream();
+  constexpr char chars[] = "12";
+  auto const wide        = make_strings_column(
+    2,
+    test::fixed_width_column_wrapper<int64_t>{0, 1, 2}.release(),
+    cuda::device_buffer<char>{stream, cudf::get_current_device_resource_ref(), chars, chars + 2},
+    0,
+    cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
+  for (auto const& view : {wide->view(), cudf::slice(wide->view(), {1, 2})[0]}) {
+    EXPECT_THROW((void)cudf_spark_jni::parse_csv_float_strings(data_type{type_to_id<TypeParam>()},
+                                                               strings_column_view{view}),
+                 cudf::logic_error);
+  }
+}
+
+// Requires about 4 GiB each of host and device memory. Run with --gtest_also_run_disabled_tests.
+TYPED_TEST(StringToFloatTests, DISABLED_ParseCsvFloatTokenNearInt32Max)
+{
+  // The first length for which advancing past the last 32-byte window overflows int32_t.
+  constexpr size_type length = std::numeric_limits<size_type>::max() - 30;
+  auto const stream          = cudf::get_default_stream();
+  cuda::device_buffer<char> chars(
+    stream, cudf::get_current_device_resource_ref(), length, cuda::no_init);
+  JNI_CUDA_TRY(cudaMemsetAsync(chars.data(), 'x', length, stream.get()));
+  auto const input =
+    make_strings_column(1,
+                        test::fixed_width_column_wrapper<size_type>{0, length}.release(),
+                        std::move(chars),
+                        0,
+                        cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
+
+  cudf_spark_jni::csv_float_parse_options const opts{.positive_inf = std::string(length, 'x')};
+  auto const result = cudf_spark_jni::parse_csv_float_strings(
+    data_type{type_to_id<TypeParam>()}, strings_column_view{input->view()}, opts, stream);
+  test::fixed_width_column_wrapper<TypeParam> expected({std::numeric_limits<TypeParam>::infinity()},
+                                                       {true});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->view(), expected);
+}
+
+TYPED_TEST(StringToFloatTests, ParseCsvFloatEmptyNullsAndSliced)
+{
+  constexpr TypeParam inf = std::numeric_limits<TypeParam>::infinity();
+
+  // Empty column.
+  auto empty =
+    std::make_unique<column>(data_type{type_id::STRING},
+                             0,
+                             cuda::device_buffer<std::byte>{
+                               cudf::get_default_stream(), cudf::get_current_device_resource_ref()},
+                             cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED),
+                             0);
+  auto const empty_res = cudf_spark_jni::parse_csv_float_strings(
+    data_type{type_to_id<TypeParam>()}, strings_column_view{empty->view()});
+  EXPECT_EQ(empty_res->size(), 0);
+
+  // Non-empty underlying bytes on null rows must stay null even if bytes match special tokens.
+  auto const raw =
+    test::strings_column_wrapper{"outside", "NaN", "Inf", "-Inf", "+Inf", "2.5", "outside"}
+      .release();
+  std::vector<bool> const valids{true, false, true, false, true, true, true};
+  auto [null_mask, null_count] = cudf::test::detail::make_null_mask(valids.begin(), valids.end());
+  raw->set_null_mask(null_mask, null_count);
+
+  // A prefix slice retains the parent's offsets and null mask without normalization.
+  auto const prefix        = cudf::slice(raw->view(), {0, 4})[0];
+  auto const prefix_result = cudf_spark_jni::parse_csv_float_strings(
+    data_type{type_to_id<TypeParam>()}, strings_column_view{prefix});
+  test::fixed_width_column_wrapper<TypeParam> prefix_expected(
+    {TypeParam{0}, TypeParam{0}, inf, TypeParam{0}}, {0, 0, 1, 0});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(prefix_result->view(), prefix_expected);
+
+  auto const sliced = cudf::slice(raw->view(), {1, 6})[0];
+  auto const actual = cudf_spark_jni::parse_csv_float_strings(data_type{type_to_id<TypeParam>()},
+                                                              strings_column_view{sliced});
+
+  test::fixed_width_column_wrapper<TypeParam> expected(
+    {TypeParam{0}, inf, TypeParam{0}, TypeParam{0}, static_cast<TypeParam>(2.5)}, {0, 1, 0, 0, 1});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(actual->view(), expected);
+
+  // Non-stream-0 execution.
+  cudf::get_default_stream().sync();
+  rmm::cuda_stream custom_stream{rmm::cuda_stream::flags::non_blocking};
+  auto const stream_res = cudf_spark_jni::parse_csv_float_strings(
+    data_type{type_to_id<TypeParam>()}, strings_column_view{sliced}, {}, custom_stream);
+  custom_stream.synchronize();
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(stream_res->view(), expected);
+}
+
+struct StringToFloatRowIdOverflowTest : public test::BaseFixture {};
+
+TEST_F(StringToFloatRowIdOverflowTest, LargeRowCountNoRowIdOverflow)
+{
+  // (1 << 26) + 1 = 67,108,865 rows is the first row count where threadIdx.x + blockDim.x *
+  // blockIdx.x exceeds INT32_MAX in the final block (256 threads / 8 warps per block).
+  constexpr size_type num_rows = (size_type{1} << 26) + 1;
+  auto const stream            = cudf::get_default_stream();
+
+  // First num_rows - 1 rows are empty (""); final row is "Inf".
+  auto const mr = cudf::get_current_device_resource_ref();
+  cuda::device_buffer<size_type> offsets(
+    stream, mr, static_cast<size_t>(num_rows) + 1, cuda::no_init);
+  JNI_CUDA_TRY(
+    cudaMemsetAsync(offsets.data(), 0, offsets.size() * sizeof(size_type), stream.get()));
+  size_type const last_offset = 3;
+  JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
+    offsets.data() + num_rows, &last_offset, sizeof(size_type), stream));
+  auto offsets_col =
+    std::make_unique<column>(data_type{type_id::INT32},
+                             num_rows + 1,
+                             std::move(offsets),
+                             cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED),
+                             0);
+
+  constexpr char const chars_host[3] = {'I', 'n', 'f'};
+  cuda::device_buffer<char> chars_buf(stream, mr, chars_host, chars_host + sizeof(chars_host));
+  auto input = make_strings_column(num_rows,
+                                   std::move(offsets_col),
+                                   std::move(chars_buf),
+                                   0,
+                                   cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
+
+  auto check_result = [&](std::unique_ptr<column> const& out) {
+    ASSERT_EQ(out->size(), num_rows);
+    ASSERT_EQ(out->null_count(), num_rows - 1);
+
+    float last_val = 0.0f;
+    JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
+      &last_val, out->view().data<float>() + (num_rows - 1), sizeof(float), stream));
+    bitmask_type last_word   = 0;
+    size_type const word_idx = (num_rows - 1) / 32;
+    JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
+      &last_word, out->view().null_mask() + word_idx, sizeof(bitmask_type), stream));
+    stream.sync();
+
+    EXPECT_TRUE(std::isinf(last_val) && last_val > 0.0f);
+    EXPECT_EQ((last_word >> ((num_rows - 1) % 32)) & 1u, 1u);
+  };
+
+  auto const csv_out = cudf_spark_jni::parse_csv_float_strings(
+    data_type{type_id::FLOAT32}, strings_column_view{input->view()}, {}, stream);
+  check_result(csv_out);
+
+  auto const cast_out = cudf_spark_jni::string_to_float(
+    data_type{type_id::FLOAT32}, strings_column_view{input->view()}, false, stream);
+  check_result(cast_out);
 }

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023-2025, NVIDIA CORPORATION.
+ * Copyright (c) 2023-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -14,13 +14,15 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
+
 #include <cudf_test/base_fixture.hpp>
 #include <cudf_test/column_utilities.hpp>
 #include <cudf_test/column_wrapper.hpp>
 #include <cudf_test/debug_utilities.hpp>
 #include <cudf_test/table_utilities.hpp>
 
-#include <exception_with_row_index.hpp>
+#include <cudf_spark/exception_with_row_index.hpp>
 #include <parse_uri.hpp>
 
 struct ParseURIProtocolTests : public cudf::test::BaseFixture {};
@@ -137,7 +139,7 @@ cudf::test::strings_column_wrapper get_test_data(test_types t)
          "userinfo@www.nvidia.com/path?query=1&param0=5#Ref",
          "https://www.nvidia.com/path?brokenparam0=1&fakeparam0=5&param0=true",
          "http://nvidia.com?CBA=CBA&C=C"});
-    default: CUDF_FAIL("Test type unsupported!"); return cudf::test::strings_column_wrapper();
+    default: JNI_FAIL("Test type unsupported!"); return cudf::test::strings_column_wrapper();
   }
 }
 }  // namespace

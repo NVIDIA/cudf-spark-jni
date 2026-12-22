@@ -16,6 +16,7 @@
 
 #include "cast_string.hpp"
 #include "cuda_memcpy.hpp"
+#include "definitions.hpp"
 #include "nvtx_ranges.hpp"
 
 #include <cudf/column/column.hpp>
@@ -31,6 +32,7 @@
 #include <cub/warp/warp_reduce.cuh>
 #include <cuda/buffer>
 #include <cuda/cmath>
+#include <cuda/memory_resource>
 #include <cuda/std/algorithm>
 #include <cuda/std/limits>
 #include <cuda/std/optional>
@@ -172,14 +174,14 @@ process_value(bool first_value, T current_val, T const new_digit, bool adding)
  * @param ansi_mode true if ansi mode is required, which is more strict and throws
  */
 template <typename T>
-CUDF_KERNEL void string_to_integer_kernel(T* out,
-                                          bitmask_type* validity,
-                                          char const* const chars,
-                                          size_type const* offsets,
-                                          bitmask_type const* incoming_null_mask,
-                                          size_type num_rows,
-                                          bool ansi_mode,
-                                          bool strip)
+JNI_KERNEL void string_to_integer_kernel(T* out,
+                                         bitmask_type* validity,
+                                         char const* const chars,
+                                         size_type const* offsets,
+                                         bitmask_type const* incoming_null_mask,
+                                         size_type num_rows,
+                                         bool ansi_mode,
+                                         bool strip)
 {
   auto const group = cooperative_groups::this_thread_block();
   auto const warp  = cooperative_groups::tiled_partition<cudf::detail::warp_size>(group);
@@ -478,16 +480,16 @@ __device__ bool is_valid_unquoted_json_zero(char const* chars, int len)
  *                          disables JSON-specific zero handling
  */
 template <typename T>
-CUDF_KERNEL void string_to_decimal_kernel(T* out,
-                                          bitmask_type* validity,
-                                          char const* const chars,
-                                          size_type const* offsets,
-                                          bitmask_type const* incoming_null_mask,
-                                          size_type num_rows,
-                                          int32_t scale,
-                                          int32_t precision,
-                                          bool strip,
-                                          cudf::device_span<int8_t const> json_quote_counts)
+JNI_KERNEL void string_to_decimal_kernel(T* out,
+                                         bitmask_type* validity,
+                                         char const* const chars,
+                                         size_type const* offsets,
+                                         bitmask_type const* incoming_null_mask,
+                                         size_type num_rows,
+                                         int32_t scale,
+                                         int32_t precision,
+                                         bool strip,
+                                         cudf::device_span<int8_t const> json_quote_counts)
 {
   auto const group = cooperative_groups::this_thread_block();
   auto const warp  = cooperative_groups::tiled_partition<cudf::detail::warp_size>(group);
@@ -738,19 +740,19 @@ void validate_ansi_column(column_view const& col,
                       row_valid_fn{col.null_mask(), source_col.null_mask()});
 
     size_type string_bounds[2];
-    CUDF_CUDA_TRY(memcpy_async(&string_bounds,
-                               &source_col.offsets().data<size_type>()[*first_error],
-                               sizeof(size_type) * 2,
-                               stream));
+    JNI_CUDA_TRY(memcpy_async(&string_bounds,
+                              &source_col.offsets().data<size_type>()[*first_error],
+                              sizeof(size_type) * 2,
+                              stream));
     stream.sync();
 
     std::string dest;
     dest.resize(string_bounds[1] - string_bounds[0]);
 
-    CUDF_CUDA_TRY(memcpy_async(dest.data(),
-                               &source_col.chars_begin(stream)[string_bounds[0]],
-                               string_bounds[1] - string_bounds[0],
-                               stream));
+    JNI_CUDA_TRY(memcpy_async(dest.data(),
+                              &source_col.chars_begin(stream)[string_bounds[0]],
+                              string_bounds[1] - string_bounds[0],
+                              stream));
     stream.sync();
 
     throw cast_error(*first_error, dest);
@@ -773,9 +775,9 @@ struct string_to_integer_impl {
                                      bool ansi_mode,
                                      bool strip,
                                      cuda::stream_ref stream,
-                                     rmm::device_async_resource_ref mr)
+                                     cuda::mr::device_resource_ref mr)
   {
-    CUDF_EXPECTS(string_col.offset() == 0, "string_to_integer_impl requires a zero-offset input.");
+    JNI_EXPECTS(string_col.offset() == 0, "string_to_integer_impl requires a zero-offset input.");
 
     if (string_col.size() == 0) {
       return std::make_unique<column>(data_type{type_to_id<T>()},
@@ -824,9 +826,9 @@ struct string_to_integer_impl {
                                      bool ansi_mode,
                                      bool strip,
                                      cuda::stream_ref stream,
-                                     rmm::device_async_resource_ref mr)
+                                     cuda::mr::device_resource_ref mr)
   {
-    CUDF_FAIL("Invalid integer column type");
+    JNI_FAIL("Invalid integer column type");
   }
 };
 
@@ -854,9 +856,9 @@ struct string_to_decimal_impl {
                                      bool strip,
                                      cudf::device_span<int8_t const> json_quote_counts,
                                      cuda::stream_ref stream,
-                                     rmm::device_async_resource_ref mr)
+                                     cuda::mr::device_resource_ref mr)
   {
-    CUDF_EXPECTS(string_col.offset() == 0, "string_to_decimal_impl requires a zero-offset input.");
+    JNI_EXPECTS(string_col.offset() == 0, "string_to_decimal_impl requires a zero-offset input.");
 
     using Type = device_storage_type_t<T>;
 
@@ -901,9 +903,9 @@ struct string_to_decimal_impl {
                                      bool strip,
                                      cudf::device_span<int8_t const> json_quote_counts,
                                      cuda::stream_ref stream,
-                                     rmm::device_async_resource_ref mr)
+                                     cuda::mr::device_resource_ref mr)
   {
-    CUDF_FAIL("Invalid decimal column type");
+    JNI_FAIL("Invalid decimal column type");
   }
 };
 
@@ -926,7 +928,7 @@ std::unique_ptr<column> string_to_integer(data_type dtype,
                                           bool ansi_mode,
                                           bool strip,
                                           cuda::stream_ref stream,
-                                          rmm::device_async_resource_ref mr)
+                                          cuda::mr::device_resource_ref mr)
 {
   if (string_col.offset() != 0) {
     auto const normalized = std::make_unique<cudf::column>(
@@ -958,7 +960,7 @@ std::unique_ptr<column> string_to_decimal(int32_t precision,
                                           bool ansi_mode,
                                           bool strip,
                                           cuda::stream_ref stream,
-                                          rmm::device_async_resource_ref mr)
+                                          cuda::mr::device_resource_ref mr)
 {
   return string_to_decimal(precision, scale, string_col, ansi_mode, strip, {}, stream, mr);
 }
@@ -974,9 +976,9 @@ std::unique_ptr<column> string_to_decimal(int32_t precision,
 {
   SRJ_FUNC_RANGE();
 
-  CUDF_EXPECTS(json_quote_counts.empty() ||
-                 json_quote_counts.size() == static_cast<std::size_t>(string_col.size()),
-               "JSON quote counts must be empty or have one entry per input string.");
+  JNI_EXPECTS(json_quote_counts.empty() ||
+                json_quote_counts.size() == static_cast<std::size_t>(string_col.size()),
+              "JSON quote counts must be empty or have one entry per input string.");
 
   data_type dtype = [precision, scale]() {
     if (precision <= cuda::std::numeric_limits<int32_t>::digits10)
@@ -986,7 +988,7 @@ std::unique_ptr<column> string_to_decimal(int32_t precision,
     else if (precision <= cuda::std::numeric_limits<__int128_t>::digits10)
       return data_type(type_id::DECIMAL128, scale);
     else
-      CUDF_FAIL("Unable to support decimal with precision " + std::to_string(precision));
+      JNI_FAIL("Unable to support decimal with precision " + std::to_string(precision));
   }();
 
   if (string_col.size() == 0) {
