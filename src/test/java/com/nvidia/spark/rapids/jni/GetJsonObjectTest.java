@@ -17,7 +17,9 @@
 package com.nvidia.spark.rapids.jni;
 
 import ai.rapids.cudf.ColumnVector;
+import ai.rapids.cudf.ColumnView;
 import ai.rapids.cudf.CudfException;
+import ai.rapids.cudf.Table;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -30,6 +32,62 @@ import static ai.rapids.cudf.AssertUtils.assertColumnsAreEqual;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class GetJsonObjectTest {
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void rawPathsOnSlice(boolean allowQuotedQuestionMark) {
+    String[] paths = {"$.a[0]", "$[", "$.*", "$[2147483648]", "$['?']", "$.?", "$.x😀", "$.a[0]"};
+    try (ColumnVector input = ColumnVector.fromStrings("{'a':[0]}", null,
+        "{'a':[1],'?':2,'x😀':3}", "{'a':['\\uD800']}", "{}")) {
+      ColumnView[] slices = input.splitAsViews(1);
+      try (ColumnView prefix = slices[0];
+           ColumnView slice = slices[1];
+           ColumnVector a = ColumnVector.fromStrings(null, "1", null, null);
+           ColumnVector q = ColumnVector.fromStrings(null, "2", null, null);
+           ColumnVector emoji = ColumnVector.fromStrings(null, "3", null, null);
+           ColumnVector nulls = ColumnVector.fromStrings(null, null, null, null);
+           Table result = JSONUtils.getJsonObjectMultiplePaths(
+               slice, paths, 1, -1, allowQuotedQuestionMark)) {
+        ColumnVector[] expected = {a, nulls, nulls, nulls, allowQuotedQuestionMark ? q : nulls,
+            q, emoji, a};
+        for (int i = 0; i < paths.length; ++i) {
+          try (ColumnVector single = JSONUtils.getJsonObject(
+              slice, paths[i], allowQuotedQuestionMark)) {
+            assertColumnsAreEqual(expected[i], single);
+            assertColumnsAreEqual(expected[i], result.getColumn(i));
+          }
+        }
+      }
+    }
+  }
+
+  @Test
+  void rawPathValidation() {
+    String deep = "$" + String.join("", Collections.nCopies(JSONUtils.MAX_PATH_DEPTH + 1, ".a"));
+    try (ColumnVector input = ColumnVector.fromStrings("{}")) {
+      assertThrows(CudfException.class, () -> JSONUtils.getJsonObject(input, deep, true));
+      assertThrows(CudfException.class, () -> JSONUtils.getJsonObjectMultiplePaths(
+          input, new String[]{"$.a", deep}, -1, 2, true));
+      assertThrows(IllegalArgumentException.class, () -> JSONUtils.getJsonObjectMultiplePaths(
+          input, new String[0], -1, -1, true));
+      assertThrows(NullPointerException.class, () -> JSONUtils.getJsonObject(input, null, true));
+      assertThrows(NullPointerException.class, () -> JSONUtils.getJsonObjectMultiplePaths(
+          input, new String[]{"$", null}, -1, -1, true));
+    }
+  }
+
+  @Test
+  void rawPathMalformedUtf8() {
+    try (ColumnVector input = ColumnVector.fromUTF8Strings(hexRows(UTF8_INPUT_DOCS));
+         ColumnVector expected = ColumnVector.fromUTF8Strings(hexRows(UTF8_EXPECTED_UNESCAPED));
+         ColumnVector single = JSONUtils.getJsonObject(input, "$.a", true);
+         Table multi = JSONUtils.getJsonObjectMultiplePaths(
+             input, new String[]{"$['a']", "$.a"}, -1, 1, false)) {
+      assertColumnsAreEqual(expected, single);
+      assertColumnsAreEqual(expected, multi.getColumn(0));
+      assertColumnsAreEqual(expected, multi.getColumn(1));
+    }
+  }
+
   /**
    * Test: query is $.k
    */
@@ -748,6 +806,31 @@ public class GetJsonObjectTest {
         assertColumnsAreEqual(expected, actual[0]);
       } finally {
         actual[0].close();
+      }
+    }
+  }
+
+  @Test
+  void lastNonNullSurrogateInvalidatesTuple() {
+    List<List<JSONUtils.PathInstructionJni>> paths = Arrays.asList(
+        Arrays.asList(namedPath("a")), Arrays.asList(namedPath("b")));
+    try (ColumnVector input = ColumnVector.fromStrings(
+        "{\"a\":\"\\uD800\",\"b\":1}", "{\"a\":\"\\uD800\",\"a\":2,\"b\":1}",
+        "{\"b\":1,\"a\":\"\\uDC00\"}", "{\"a\":null,\"b\":1}",
+        "{\"a\":[\"\\uD800\"],\"b\":1}", "{\"a\":2,\"b\":\"\\uD800\"}");
+         ColumnVector a = ColumnVector.fromStrings(null, null, null, null, "[\"\\uD800\"]", null);
+         ColumnVector b = ColumnVector.fromStrings(null, null, null, "1", "1", null);
+         ColumnVector independent = ColumnVector.fromStrings("1", "1", "1", "1", "1", null)) {
+      for (long budget : new long[] {-1, 1}) {
+        ColumnVector[] tuple = JSONUtils.getJsonObjectMultiplePaths(
+            input, paths, budget, -1, JSONUtils.NamedFieldMatchPolicy.LAST_NON_NULL);
+        try (ColumnVector first = tuple[0]; ColumnVector second = tuple[1];
+             ColumnVector onlyB = JSONUtils.getJsonObjectMultiplePaths(input, paths.subList(1, 2),
+                 budget, -1, JSONUtils.NamedFieldMatchPolicy.LAST_NON_NULL)[0]) {
+          assertColumnsAreEqual(a, first);
+          assertColumnsAreEqual(b, second);
+          assertColumnsAreEqual(independent, onlyB);
+        }
       }
     }
   }

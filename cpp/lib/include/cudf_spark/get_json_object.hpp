@@ -63,8 +63,8 @@ void set_identifier_part_bits_for_test(std::span<uint8_t const> values, cuda::st
 std::array<uint8_t, identifier_part_table_bytes> default_identifier_part_bits();
 
 /// @brief Named-field selection policy for Spark `json_tuple`
-/// @note LAST_NON_NULL evaluates each requested field independently (row-wide invalidation
-/// for lone surrogates is tracked in #5756).
+/// @note With LAST_NON_NULL, a lone surrogate in a requested scalar string nulls every
+/// output for that row, even when a later duplicate supplies a valid value.
 enum class named_field_match_policy : int32_t { LAST_NON_NULL = 1 };
 
 /**
@@ -109,6 +109,8 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object_multiple_paths(
 /**
  * @brief Extracts the last non-null occurrence of each named field for Spark `json_tuple`.
  *
+ * A lone surrogate in any requested scalar string nulls the entire tuple, even if a later
+ * duplicate replaces that value. Strings inside arrays and objects remain JSON-escaped.
  * Each path must be one `NAMED` instruction. Null rows return null regardless of retained bytes.
  * @param[in] input               JSON strings
  * @param[in] json_paths          Top-level named paths

@@ -76,7 +76,8 @@ public class JSONUtils {
   /**
    * Additional named-field selection policy for Spark json_tuple.
    * {@link #LAST_NON_NULL} selects the last non-null occurrence of a top-level field and
-   * requires paths containing exactly one {@code NAMED} instruction.
+   * requires paths containing exactly one {@code NAMED} instruction. A lone surrogate in
+   * any requested scalar string nulls the entire tuple, including for earlier duplicates.
    */
   public enum NamedFieldMatchPolicy {
     LAST_NON_NULL(1);
@@ -109,6 +110,41 @@ public class JSONUtils {
       this.index = index;
     }
   }
+
+  /**
+   * Extract a Spark JSONPath, optionally allowing '?' in quoted names (SPARK-46761).
+   * Malformed paths produce nulls. The caller owns the returned column.
+   * @throws CudfException if the path exceeds MAX_PATH_DEPTH
+   */
+  public static ColumnVector getJsonObject(ColumnView input, String path,
+      boolean allowQuotedQuestionMark) {
+    IdentifierPartTableHolder.ensureInitialized();
+    assert input.getType().equals(DType.STRING) : "Input must be of STRING type";
+    return new ColumnVector(getJsonObjectRaw(input.getNativeView(), path, allowQuotedQuestionMark));
+  }
+
+  /**
+   * Extract a nonempty array of Spark JSONPaths in order, with the same syntax and depth
+   * limit as the single-path overload. A positive memoryBudgetBytes limits temporary memory
+   * unless a positive parallelOverride sets the batch size. The caller owns the returned table.
+   * @throws CudfException if any path exceeds MAX_PATH_DEPTH
+   */
+  public static Table getJsonObjectMultiplePaths(ColumnView input, String[] paths,
+      long memoryBudgetBytes, int parallelOverride, boolean allowQuotedQuestionMark) {
+    if (paths.length == 0) {
+      throw new IllegalArgumentException("Expected at least one JSON path");
+    }
+    IdentifierPartTableHolder.ensureInitialized();
+    assert input.getType().equals(DType.STRING) : "Input must be of STRING type";
+    return new Table(getJsonObjectRawPaths(input.getNativeView(), paths,
+        memoryBudgetBytes, parallelOverride, allowQuotedQuestionMark));
+  }
+
+  private static native long getJsonObjectRaw(long input, String path,
+      boolean allowQuotedQuestionMark);
+
+  private static native long[] getJsonObjectRawPaths(long input, String[] paths,
+      long memoryBudgetBytes, int parallelOverride, boolean allowQuotedQuestionMark);
 
   /**
    * Extract a JSON path from a JSON column. The path is processed in a Spark compatible way.

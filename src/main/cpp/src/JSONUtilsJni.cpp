@@ -20,6 +20,8 @@
 
 #include <cudf/strings/strings_column_view.hpp>
 #include <cudf/types.hpp>
+#include <cudf/utilities/default_stream.hpp>
+#include <cudf/utilities/memory_resource.hpp>
 #include <cudf/utilities/traits.hpp>
 
 #include <cudf_spark/get_json_object.hpp>
@@ -29,8 +31,10 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -39,6 +43,15 @@ using path_instruction_type    = cudf_spark_jni::path_instruction_type;
 using named_field_match_policy = cudf_spark_jni::named_field_match_policy;
 
 namespace {
+
+jlongArray release_columns(JNIEnv* env, std::vector<std::unique_ptr<cudf::column>> output)
+{
+  auto out_handles = cudf::jni::native_jlongArray(env, output.size());
+  std::transform(output.begin(), output.end(), out_handles.begin(), [](auto& col) {
+    return cudf::jni::release_as_jlong(col);
+  });
+  return out_handles.get_jArray();
+}
 
 jlongArray get_json_object_multiple_paths(JNIEnv* env,
                                           jlong j_input,
@@ -103,11 +116,7 @@ jlongArray get_json_object_multiple_paths(JNIEnv* env,
       : cudf_spark_jni::get_json_object_multiple_paths(
           cudf::strings_column_view{*input_cv}, paths, memory_budget_bytes, parallel_override);
 
-  auto out_handles = cudf::jni::native_jlongArray(env, output.size());
-  std::transform(output.begin(), output.end(), out_handles.begin(), [](auto& col) {
-    return cudf::jni::release_as_jlong(col);
-  });
-  return out_handles.get_jArray();
+  return release_columns(env, std::move(output));
 }
 
 bool is_valid_match_policy(jint match_policy)
@@ -159,6 +168,60 @@ JNIEXPORT jint JNICALL Java_com_nvidia_spark_rapids_jni_JSONUtils_getMaxJSONPath
     return cudf_spark_jni::MAX_JSON_PATH_DEPTH;
   }
   JNI_CATCH(env, 0);
+}
+
+JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_JSONUtils_getJsonObjectRaw(
+  JNIEnv* env, jclass, jlong input, jstring path, jboolean allow_quoted_question_mark)
+{
+  JNI_NULL_CHECK(env, input, "input column is null", 0);
+  JNI_NULL_CHECK(env, path, "path is null", 0);
+  JNI_TRY
+  {
+    cudf::jni::auto_set_device(env);
+    auto const column = std::bit_cast<cudf::column_view const*>(input);
+    return cudf::jni::release_as_jlong(
+      cudf_spark_jni::get_json_object_from_path(cudf::strings_column_view{*column},
+                                                cudf::jni::native_jstring(env, path),
+                                                cudf::get_default_stream(),
+                                                cudf::get_current_device_resource_ref(),
+                                                allow_quoted_question_mark));
+  }
+  JNI_CATCH(env, 0);
+}
+
+JNIEXPORT jlongArray JNICALL Java_com_nvidia_spark_rapids_jni_JSONUtils_getJsonObjectRawPaths(
+  JNIEnv* env,
+  jclass,
+  jlong input,
+  jobjectArray paths,
+  jlong memory_budget_bytes,
+  jint parallel_override,
+  jboolean allow_quoted_question_mark)
+{
+  JNI_NULL_CHECK(env, input, "input column is null", nullptr);
+  JNI_NULL_CHECK(env, paths, "paths is null", nullptr);
+  JNI_TRY
+  {
+    cudf::jni::auto_set_device(env);
+    auto const column  = std::bit_cast<cudf::column_view const*>(input);
+    auto const strings = cudf::jni::native_jstringArray(env, paths);
+    std::vector<std::string_view> views;
+    views.reserve(strings.size());
+    for (int i = 0; i < strings.size(); ++i) {
+      JNI_NULL_CHECK(env, strings[i].get_jstring(), "path is null", nullptr);
+      views.push_back(strings[i]);
+    }
+    return release_columns(
+      env,
+      cudf_spark_jni::get_json_object_from_paths(cudf::strings_column_view{*column},
+                                                 views,
+                                                 memory_budget_bytes,
+                                                 parallel_override,
+                                                 cudf::get_default_stream(),
+                                                 cudf::get_current_device_resource_ref(),
+                                                 allow_quoted_question_mark));
+  }
+  JNI_CATCH(env, nullptr);
 }
 
 JNIEXPORT jlong JNICALL
