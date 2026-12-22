@@ -67,6 +67,8 @@ TEST_F(SubstringIndexTests, OverlappingDelimiters)
     {"aaaa", "aa", -3, "aa"},
     {"abababa", "aba", 2, "ab"},
     {"abababa", "aba", -2, "ba"},
+    {"||||||", "|||", 3, "||"},
+    {"||||||", "|||", -4, "|||"},
     {"€€€", "€€", 2, "€"},
     {"€€€", "€€", -2, "€"},
     {"aaa", "aa", 3, "aaa"},
