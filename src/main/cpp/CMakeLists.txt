@@ -383,6 +383,7 @@ add_library(
   src/hash/xxhash64.cu
   src/histogram.cu
   src/host_buffer_copy.cpp
+  src/host_table_layout.cu
   src/hyper_log_log_plus_plus.cu
   src/hyper_log_log_plus_plus_host_udf.cu
   src/iceberg/iceberg_bucket.cu
