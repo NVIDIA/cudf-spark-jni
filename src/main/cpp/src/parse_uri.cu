@@ -38,6 +38,7 @@
 #include <cuda/functional>
 #include <cuda/hierarchy>
 #include <cuda/memory_resource>
+#include <cuda/std/limits>
 #include <cuda/std/optional>
 #include <cuda/std/utility>
 #include <cuda/stream>
@@ -263,7 +264,7 @@ bool __device__ validate_ipv6(string_view s)
             address += 10;
             address += c - 'a';
             address_has_hex = true;
-          } else if (c >= 'A' && c <= 'Z') {
+          } else if (c >= 'A' && c <= 'F') {
             address += 10;
             address += c - 'A';
             address_has_hex = true;
@@ -413,11 +414,11 @@ chunk_validity __device__ validate_host(string_view host)
 
 bool __device__ validate_query(string_view query)
 {
-  // query can be alphanum and _-!.~'()*,;:$&+=?/[]@"
+  // query can be alphanum and _-!.~'()*,;:$&+=?/[]@
   return validate_chunk(
     query, cuda::proclaim_return_type<bool>([] __device__(string_view::const_iterator iter) {
       auto const c = *iter;
-      if (c != '!' && c != '"' && c != '$' && !(c >= '&' && c <= ';') && c != '=' &&
+      if (c != '!' && c != '$' && !(c >= '&' && c <= ';') && c != '=' &&
           !(c >= '?' && c <= ']' && c != '\\') && !(c >= 'a' && c <= 'z') && c != '_' && c != '~') {
         return false;
       }
@@ -456,13 +457,15 @@ bool __device__ validate_userinfo(string_view userinfo)
 
 bool __device__ validate_port(string_view port)
 {
-  // port is positive numeric >=0 according to spark...shrug
-  return validate_chunk(
-    port, cuda::proclaim_return_type<bool>([] __device__(string_view::const_iterator iter) {
-      auto const c = *iter;
-      if (c < '0' && c > '9') { return false; }
-      return true;
-    }));
+  // java.net.URI allows an empty port or ASCII digits fitting in a signed int.
+  int64_t value = 0;
+  for (int i = 0; i < port.size_bytes(); ++i) {
+    auto const c = port.data()[i];
+    if (!is_numeric(c)) { return false; }
+    value = value * 10 + (c - '0');
+    if (value > cuda::std::numeric_limits<int32_t>::max()) { return false; }
+  }
+  return true;
 }
 
 bool __device__ validate_path(string_view path)
@@ -599,7 +602,7 @@ uri_parts __device__ validate_uri(char const* str,
 
   // if the first ':' is after the other tokens, this doesn't have a scheme or it is invalid
   bool const has_scheme =
-    (col != -1) && ((slash == -1) || (col < slash)) && ((hash == -1) || (col < hash));
+    (col != -1) && ((slash == -1) || (col < slash)) && ((question == -1) || (col < question));
   if (has_scheme) {
     // we have a scheme up to the :
     ret.scheme = {str, col};
@@ -663,7 +666,10 @@ uri_parts __device__ validate_uri(char const* str,
     }
     auto const path_len = question >= 0 ? question : len;
 
-    if (str[0] == '/' && str[1] == '/') {
+    if (path_len >= 2 && str[0] == '/' && str[1] == '/') {
+      // An empty authority must be followed by a path, query, or fragment.
+      if (len == 2 && hash < 0) { return {}; }
+
       // If we have a '/', we have //authority/path, otherwise we have //authority with no path.
       int next_slash = -1;
       for (int i = 2; i < path_len; ++i) {
@@ -677,66 +683,46 @@ uri_parts __device__ validate_uri(char const* str,
       if (next_slash > 0) { ret.path = {str + next_slash, path_len - next_slash}; }
 
       if (ret.authority.size_bytes() > 0) {
-        auto ipv6_address = ret.authority.size_bytes() > 2 && *ret.authority.begin() == '[';
-        if (!validate_authority(ret.authority, ipv6_address)) {
-          ret.valid = 0;
-          return ret;
-        }
-        ret.valid |= (1 << static_cast<int>(URI_chunks::AUTHORITY));
-
-        // Inspect the authority for userinfo, host, and port
-        char const* auth   = ret.authority.data();
-        auto auth_size     = ret.authority.size_bytes();
-        int amp            = -1;
-        int closingbracket = -1;
-        int last_colon     = -1;
+        auto const auth      = ret.authority.data();
+        auto const auth_size = ret.authority.size_bytes();
+        int host_start       = 0;
+        int last_bracket     = -1;
+        int last_colon       = -1;
         for (int i = 0; i < auth_size; ++i) {
           switch (auth[i]) {
             case '@':
-              if (amp == -1) {
-                amp = i;
-                if (last_colon > 0) { last_colon = -1; }
-                if (closingbracket > 0) { closingbracket = -1; }
-              }
+              if (host_start == 0) { host_start = i + 1; }
               break;
-            case ':': last_colon = amp > 0 ? i - amp - 1 : i; break;
-            case ']':
-              if (closingbracket == -1) closingbracket = amp > 0 ? i - amp : i;
-              break;
+            case ':': last_colon = i; break;
+            case '[':
+            case ']': last_bracket = i; break;
           }
         }
 
-        if (amp > 0) {
-          ret.userinfo = {auth, amp};
-          if (!validate_userinfo(ret.userinfo)) {
-            ret.valid = 0;
-            return ret;
-          }
-          ret.valid |= (1 << static_cast<int>(URI_chunks::USERINFO));
+        bool const ipv6_address = host_start < auth_size && auth[host_start] == '[';
+        if (!validate_authority(ret.authority, ipv6_address)) { return {}; }
+        ret.valid |= (1 << static_cast<int>(URI_chunks::AUTHORITY));
 
-          // skip over the @
-          amp++;
+        if (host_start > 0) {
+          ret.userinfo = {auth, host_start - 1};
+          if (!validate_userinfo(ret.userinfo)) { return {}; }
+        }
 
-          auth += amp;
-          auth_size -= amp;
-        }
-        if (last_colon > 0 && last_colon > closingbracket) {
-          // Found a port, attempt to parse it
-          ret.port = {auth + last_colon + 1, auth_size - last_colon - 1};
-          if (!validate_port(ret.port)) {
-            ret.valid = 0;
-            return ret;
+        bool const has_port = last_colon >= host_start && last_colon > last_bracket;
+        if (has_port) { ret.port = {auth + last_colon + 1, auth_size - last_colon - 1}; }
+        ret.host = {auth + host_start, (has_port ? last_colon : auth_size) - host_start};
+        auto const host_status =
+          ret.host.empty() ? chunk_validity::INVALID : validate_host(ret.host);
+        if (host_status == chunk_validity::FATAL) { return {}; }
+        if (host_status == chunk_validity::VALID && (!has_port || validate_port(ret.port))) {
+          ret.valid |= (1 << static_cast<int>(URI_chunks::HOST));
+          if (host_start > 0) { ret.valid |= (1 << static_cast<int>(URI_chunks::USERINFO)); }
+          if (has_port && !ret.port.empty()) {
+            ret.valid |= (1 << static_cast<int>(URI_chunks::PORT));
           }
-          ret.valid |= (1 << static_cast<int>(URI_chunks::PORT));
-          ret.host = {auth, last_colon};
-        } else {
-          ret.host = {auth, auth_size};
-        }
-        auto host_ret = validate_host(ret.host);
-        switch (host_ret) {
-          case chunk_validity::FATAL: ret.valid = 0; return ret;
-          case chunk_validity::INVALID: ret.host = {}; break;
-          case chunk_validity::VALID: ret.valid |= (1 << static_cast<int>(URI_chunks::HOST)); break;
+        } else if (last_bracket >= 0) {
+          // java.net.URI falls back to a registry-based authority unless it contains brackets.
+          return {};
         }
       }
     } else {

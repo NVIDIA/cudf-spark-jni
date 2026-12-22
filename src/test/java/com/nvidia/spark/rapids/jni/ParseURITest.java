@@ -20,6 +20,7 @@ import java.net.URI;
 import java.net.URISyntaxException;
 
 import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import ai.rapids.cudf.AssertUtils;
@@ -290,6 +291,41 @@ public class ParseURITest {
       String[] expected = {"www.abc.com", null};
       try (ColumnVector expectedCV = ColumnVector.fromStrings(expected)) {
         AssertUtils.assertColumnsAreEqual(expectedCV, result);
+      }
+    }
+  }
+
+  @Test
+  void parseURIEdgeCasesTest() {
+    String[] testData = {
+      "http://user@[::1]:8080/p?q=1", "http://@host/p", "http://@[::1]:80/p",
+      "http://u:p@[fe80::1%eth0]:80/p", "http://@/p",
+      "http://host:abc/p", "http://user@host:x/p?y=1", "http://host:/p",
+      "http://host:65536/p", "http://host:2147483647/p", "http://host:2147483648/p",
+      "http://host:0000000000000001/p", "http://host:%31/p", "http://host:１２/p",
+      "http://[::1]:x/p", "http://[::1]:2147483648/p", "http://[::1]:/p",
+      "http://[::G]/p", "http://[::F]/p", "http://host:[/p",
+      "http://h/p?q=\"1\"", "http://h/p?q=%221%22", "p?a=b:c", "?a=b:c",
+      "http://", "http://?", "http://#", "http:///p", "//",
+      // The next row's leading slash must not turn a single slash into an authority.
+      "/", "/p"
+    };
+    testProtocol(testData);
+    testHost(testData);
+    testPath(testData);
+    testQuery(testData);
+    testQuery(testData, "a");
+  }
+
+  @Test
+  void parseURIEdgeCasesAnsiTest() {
+    for (String invalid : new String[]{"http://[::1]:x/p", "http://[::G]/p",
+        "http://h/p?q=\"1\"", "http://"}) {
+      try (ColumnVector urls = ColumnVector.fromStrings("http://user@[::1]:8080/p",
+          "p?a=b:c", "http://host:abc/p", "http://host:2147483648/p", invalid)) {
+        ExceptionWithRowIndex error = assertThrows(ExceptionWithRowIndex.class,
+            () -> ParseURI.parseURIHost(urls, true).close(), invalid);
+        assertEquals(4, error.getRowIndex(), invalid);
       }
     }
   }
