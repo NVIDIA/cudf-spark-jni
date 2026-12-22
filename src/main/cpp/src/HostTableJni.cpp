@@ -90,14 +90,14 @@ JNIEXPORT jlongArray JNICALL Java_com_nvidia_spark_rapids_jni_HostTable_computeL
   JNI_CATCH(env, nullptr);
 }
 
-JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_HostTable_copyFromTableAsync(
-  JNIEnv* env,
-  jclass,
-  jlong table_handle,
-  jlong layout_handle,
-  jlong host_address,
-  jlong host_size,
-  jlong jstream)
+JNIEXPORT jlong JNICALL
+Java_com_nvidia_spark_rapids_jni_HostTable_copyFromTableAsync(JNIEnv* env,
+                                                              jclass,
+                                                              jlong table_handle,
+                                                              jlong layout_handle,
+                                                              jlong host_address,
+                                                              jlong host_size,
+                                                              jlong jstream)
 {
   JNI_NULL_CHECK(env, table_handle, "table is null", 0);
   JNI_NULL_CHECK(env, layout_handle, "layout is null", 0);
@@ -105,11 +105,11 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_HostTable_copyFromTable
   JNI_TRY
   {
     cudf::jni::auto_set_device(env);
-    auto table       = std::bit_cast<cudf::table_view const*>(table_handle);
-    auto layout      = std::bit_cast<cudf_spark_jni::host_table_layout const*>(layout_handle);
-    auto buffer      = std::bit_cast<uint8_t*>(host_address);
-    auto buffer_size = static_cast<std::size_t>(host_size);
-    auto stream      = std::bit_cast<cudaStream_t>(jstream);
+    auto table           = std::bit_cast<cudf::table_view const*>(table_handle);
+    auto layout          = std::bit_cast<cudf_spark_jni::host_table_layout const*>(layout_handle);
+    auto buffer          = std::bit_cast<uint8_t*>(host_address);
+    auto buffer_size     = static_cast<std::size_t>(host_size);
+    auto stream          = std::bit_cast<cudaStream_t>(jstream);
     auto host_table_view = cudf_spark_jni::to_host_table_async(
       *table, *layout, buffer, buffer_size, cuda::stream_ref{stream});
     return std::bit_cast<jlong>(host_table_view.release());

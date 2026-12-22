@@ -274,11 +274,12 @@ rmm::device_buffer rebase_offsets(T const* offsets,
 {
   auto const mr = cudf::get_current_device_resource_ref();
   rmm::device_buffer rebased(count * sizeof(T), stream, mr);
-  thrust::transform(rmm::exec_policy_nosync(stream, mr),
-                    offsets,
-                    offsets + count,
-                    static_cast<T*>(rebased.data()),
-                    cuda::proclaim_return_type<T>([base] __device__(T value) { return value - base; }));
+  thrust::transform(
+    rmm::exec_policy_nosync(stream, mr),
+    offsets,
+    offsets + count,
+    static_cast<T*>(rebased.data()),
+    cuda::proclaim_return_type<T>([base] __device__(T value) { return value - base; }));
   return rebased;
 }
 
@@ -365,7 +366,8 @@ class host_buffer_builder {
   // Submits every recorded copy in one batch.
   void flush()
   {
-    JNI_CUDA_TRY(memcpy_batch_async(_dsts.data(), _srcs.data(), _sizes.data(), _dsts.size(), _stream));
+    JNI_CUDA_TRY(
+      memcpy_batch_async(_dsts.data(), _srcs.data(), _sizes.data(), _dsts.size(), _stream));
   }
 
  private:
@@ -433,10 +435,8 @@ class host_buffer_builder {
         _offsets.push_back(
           rebase_offsets(static_cast<int64_t const*>(src), count, layout.first, _stream));
       } else {
-        _offsets.push_back(rebase_offsets(static_cast<int32_t const*>(src),
-                                          count,
-                                          static_cast<int32_t>(layout.first),
-                                          _stream));
+        _offsets.push_back(rebase_offsets(
+          static_cast<int32_t const*>(src), count, static_cast<int32_t>(layout.first), _stream));
       }
       src = _offsets.back().data();
     }

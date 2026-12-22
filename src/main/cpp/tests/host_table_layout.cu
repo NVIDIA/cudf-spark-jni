@@ -116,7 +116,8 @@ constexpr cudf::size_type num_rows = 70;
 
 auto validity(int every)
 {
-  return cudf::detail::make_counting_transform_iterator(0, [every](auto i) { return i % every != 0; });
+  return cudf::detail::make_counting_transform_iterator(0,
+                                                        [every](auto i) { return i % every != 0; });
 }
 
 }  // namespace
@@ -144,7 +145,8 @@ TEST_F(HostTableLayoutTest, CopyDoesNotSynchronize)
     list_words[i] = std::to_string(i);
   }
   cudf::test::strings_column_wrapper list_child(list_words.begin(), list_words.end(), validity(4));
-  auto [list_mask, list_nulls] = cudf::test::detail::make_null_mask(validity(6), validity(6) + num_rows);
+  auto [list_mask, list_nulls] =
+    cudf::test::detail::make_null_mask(validity(6), validity(6) + num_rows);
   auto const lists = cudf::make_lists_column(
     num_rows,
     cudf::test::fixed_width_column_wrapper<int32_t>(offsets.begin(), offsets.end()).release(),
