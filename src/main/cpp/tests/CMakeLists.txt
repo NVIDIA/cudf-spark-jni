@@ -112,6 +112,9 @@ ConfigureTest(HASH
     hash.cpp
     hash_pmod.cpp)
 
+ConfigureTest(HOST_TABLE_LAYOUT
+    host_table_layout.cu)
+
 ConfigureTest(BLOOM_FILTER
     bloom_filter.cu)
 

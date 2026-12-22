@@ -17,6 +17,7 @@
 package com.nvidia.spark.rapids.jni;
 
 import ai.rapids.cudf.AssertUtils;
+import ai.rapids.cudf.ColumnView;
 import ai.rapids.cudf.Cuda;
 import ai.rapids.cudf.DType;
 import ai.rapids.cudf.ColumnVector;
@@ -32,6 +33,9 @@ import ai.rapids.cudf.HostColumnVector.StructData;
 import ai.rapids.cudf.HostColumnVector.StructType;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.parallel.Isolated;
@@ -89,6 +93,90 @@ public class HostTableTest {
            Table actual = ht.toTableAsync(stream)) {
         stream.sync();
         AssertUtils.assertTablesAreEqual(expected, actual);
+      }
+    }
+  }
+
+  @Test
+  public void testRoundTripSliced() {
+    // Covers sliced fixed-width, STRING, LIST, map and STRUCT columns, with nulls.
+    try (Table full = buildTable();
+         Table sliced = sliceTable(3, 17, columnsOf(full));
+         Table expected = subTable(full, 3, 17);
+         HostTable ht = HostTable.fromTable(sliced);
+         Table actual = ht.toTable()) {
+      AssertUtils.assertTablesAreEqual(expected, actual);
+    }
+  }
+
+  @Test
+  public void testRoundTripSlicedAsync() {
+    try (Table full = buildTable();
+         Table sliced = sliceTable(5, 21, columnsOf(full));
+         Table expected = subTable(full, 5, 21);
+         HostTable ht = HostTable.fromTableAsync(sliced, Cuda.DEFAULT_STREAM);
+         Table actual = ht.toTableAsync(Cuda.DEFAULT_STREAM)) {
+      AssertUtils.assertTablesAreEqual(expected, actual);
+    }
+  }
+
+  @Test
+  public void testRoundTripSlicedBoundaries() {
+    // A prefix (offset 0 but fewer rows than its buffers and children hold), an empty slice, and
+    // the last row.
+    int[][] ranges = {{0, 9}, {7, 7}, {20, 21}};
+    try (Table full = buildTable()) {
+      for (int[] range : ranges) {
+        try (Table sliced = sliceTable(range[0], range[1], columnsOf(full));
+             Table expected = subTable(full, range[0], range[1]);
+             HostTable ht = HostTable.fromTable(sliced);
+             Table actual = ht.toTable()) {
+          AssertUtils.assertTablesAreEqual(expected, actual);
+        }
+      }
+    }
+  }
+
+  @Test
+  public void testRoundTripSlicedChildren() {
+    // A STRUCT with offset 0 whose children are slices, so every offset is below the top level.
+    // The children are sliced fixed-width, STRING, LIST, map and STRUCT columns, with nulls.
+    try (Table full = buildTable();
+         Table slicedChildren = sliceTable(3, 17, columnsOf(full));
+         Table expectedChildren = subTable(full, 3, 17);
+         ColumnVector expectedStruct = ColumnVector.makeStruct(columnsOf(expectedChildren));
+         Table expected = new Table(expectedStruct);
+         Table input = structTable(columnsOf(slicedChildren));
+         HostTable ht = HostTable.fromTable(input);
+         Table actual = ht.toTable()) {
+      AssertUtils.assertTablesAreEqual(expected, actual);
+    }
+  }
+
+  @Test
+  public void testRoundTripSlicedNested() {
+    // LIST<LIST<STRING>> and LIST<STRUCT<INT32, LIST<INT32>>>, with nulls at every level and null
+    // masks spanning several words, sliced at word boundaries and within words. The rows of every
+    // column below the top level are only known once the offsets above them are read.
+    int[][] ranges = {{3, 67}, {0, 64}, {31, 33}, {32, 64}, {33, 34}, {40, 40}, {69, 70}};
+    try (Table full = buildNestedTable(70)) {
+      for (int[] range : ranges) {
+        try (Table sliced = sliceTable(range[0], range[1], columnsOf(full));
+             Table expected = subTable(full, range[0], range[1]);
+             HostTable ht = HostTable.fromTable(sliced);
+             Table actual = ht.toTable()) {
+          AssertUtils.assertTablesAreEqual(expected, actual);
+        }
+        // The same slices under a STRUCT, whose rows propagate to its children.
+        try (Table sliced = sliceTable(range[0], range[1], columnsOf(full));
+             Table expectedChildren = subTable(full, range[0], range[1]);
+             ColumnVector expectedStruct = ColumnVector.makeStruct(columnsOf(expectedChildren));
+             Table expected = new Table(expectedStruct);
+             Table input = structTable(columnsOf(sliced));
+             HostTable ht = HostTable.fromTable(input);
+             Table actual = ht.toTable()) {
+          AssertUtils.assertTablesAreEqual(expected, actual);
+        }
       }
     }
   }
@@ -670,6 +758,134 @@ public class HostTableTest {
         }
       }
     }
+  }
+
+  private static ColumnVector[] columnsOf(Table table) {
+    ColumnVector[] columns = new ColumnVector[table.getNumberOfColumns()];
+    for (int i = 0; i < columns.length; i++) {
+      columns[i] = table.getColumn(i);
+    }
+    return columns;
+  }
+
+  /** Returns a table of copies of rows [start, end) of the given table. */
+  private static Table subTable(Table table, int start, int end) {
+    ColumnVector[] columns = new ColumnVector[table.getNumberOfColumns()];
+    try {
+      for (int i = 0; i < columns.length; i++) {
+        columns[i] = table.getColumn(i).subVector(start, end);
+      }
+      return new Table(columns);
+    } finally {
+      for (ColumnVector c : columns) {
+        if (c != null) {
+          c.close();
+        }
+      }
+    }
+  }
+
+  /**
+   * Returns a table of zero-copy slices [start, end) of the given columns, so the native column
+   * views have a non-zero offset and, for compound types, unsliced children. The table does not
+   * own the data: the given columns must outlive it.
+   */
+  private static Table sliceTable(int start, int end, ColumnVector... columns) {
+    ColumnVector[] slices = new ColumnVector[columns.length];
+    // Table only takes ColumnVectors, so each slice's view handle is handed to a ColumnVector.
+    // The placeholder only satisfies the buffer argument; the given columns own the memory.
+    try (DeviceMemoryBuffer placeholder = DeviceMemoryBuffer.allocate(1)) {
+      for (int i = 0; i < columns.length; i++) {
+        ColumnView[] views = columns[i].splitAsViews(start, end);
+        views[0].close();
+        views[2].close();
+        try {
+          slices[i] = ColumnVector.fromViewWithContiguousAllocation(views[1].getNativeView(),
+              placeholder);
+        } catch (Throwable t) {
+          views[1].close();
+          throw t;
+        }
+        // slices[i] now owns the view handle, so views[1] must not be closed.
+      }
+      return new Table(slices);
+    } finally {
+      for (ColumnVector c : slices) {
+        if (c != null) {
+          c.close();
+        }
+      }
+    }
+  }
+
+  /**
+   * Returns a single-column table holding a zero-copy STRUCT view of the given columns. The
+   * STRUCT itself has offset 0. The table does not own the data: the given columns must outlive
+   * it.
+   */
+  private static Table structTable(ColumnVector... children) {
+    // As in sliceTable, the view handle is handed to a ColumnVector so it can go in a Table.
+    try (DeviceMemoryBuffer placeholder = DeviceMemoryBuffer.allocate(1)) {
+      ColumnView struct = ColumnView.makeStructView(children);
+      ColumnVector structVector;
+      try {
+        structVector = ColumnVector.fromViewWithContiguousAllocation(struct.getNativeView(),
+            placeholder);
+      } catch (Throwable t) {
+        struct.close();
+        throw t;
+      }
+      // structVector now owns the view handle, so struct must not be closed.
+      try (ColumnVector v = structVector) {
+        return new Table(v);
+      }
+    }
+  }
+
+  /**
+   * Returns a LIST<LIST<STRING>> column and a LIST<STRUCT<INT32, LIST<INT32>>> column of the
+   * given number of rows, with nulls at every level.
+   */
+  private static Table buildNestedTable(int rows) {
+    ListType listsOfStrings = new ListType(true,
+        new ListType(true, new BasicType(true, DType.STRING)));
+    StructType intAndInts = new StructType(true,
+        new BasicType(true, DType.INT32),
+        new ListType(true, new BasicType(true, DType.INT32)));
+    List<?>[] lists = new List<?>[rows];
+    StructData[][] structLists = new StructData[rows][];
+    for (int i = 0; i < rows; i++) {
+      if (i % 7 == 3) {
+        continue;
+      }
+      List<List<String>> inner = new ArrayList<>();
+      for (int j = 0; j < i % 4; j++) {
+        if ((i + j) % 5 == 0) {
+          inner.add(null);
+          continue;
+        }
+        List<String> strings = new ArrayList<>();
+        for (int k = 0; k <= (i + j) % 3; k++) {
+          strings.add((i + j + k) % 6 == 0 ? null : "s" + i + "_" + j + "_" + k);
+        }
+        inner.add(strings);
+      }
+      lists[i] = inner;
+      StructData[] structs = new StructData[i % 3 + 1];
+      for (int j = 0; j < structs.length; j++) {
+        if ((i + j) % 4 == 1) {
+          continue;
+        }
+        List<Integer> ints = (i + j) % 5 == 2 ? null
+            : Arrays.asList(i, (i + j) % 6 == 0 ? null : j, i + j);
+        structs[j] = struct((i + j) % 3 == 0 ? null : i * 10 + j, ints);
+      }
+      structLists[i] = structs;
+    }
+    return new Table.TestBuilder()
+        .column(listsOfStrings, lists)
+        .column(intAndInts, structLists)
+        .build();
   }
 
   private Table buildEmptyTable() {

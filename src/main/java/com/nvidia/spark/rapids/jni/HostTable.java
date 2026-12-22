@@ -43,26 +43,40 @@ public class HostTable implements AutoCloseable {
    * {@link HostTable} (and its host buffer) alive and unmodified until {@code stream} is
    * synchronized; otherwise a pending D2H copy may read freed device memory or write into freed
    * or recycled host memory.
+   * <p>
+   * Only the rows of each column are copied, so sliced columns are not copied whole. Sizing the
+   * host buffer reads back from the device the offsets bounds of STRING columns and of sliced LIST
+   * columns, and the null counts of sliced nullable columns, all in one round trip that
+   * synchronizes {@code stream} once; a table needing none of these does not synchronize. The copy
+   * itself does not synchronize {@code stream}: it enqueues all host copies as one batch, after
+   * small temporary device buffers for sliced columns (a shifted null mask, or offsets rebased to
+   * start at 0).
    * @param table device table to copy
    * @param stream stream to use for the copy
    * @return host table
    */
   public static HostTable fromTableAsync(Table table, Cuda.Stream stream) {
-    long size = bufferSize(table.getNativeView(), stream.getStream());
-    long tableHandle = 0;
-    HostMemoryBuffer hostBuffer = HostMemoryBuffer.allocate(size);
+    long tableView = table.getNativeView();
+    long[] layout = computeLayout(tableView, stream.getStream());
+    long layoutHandle = layout[0];
     try {
-      tableHandle = copyFromTableAsync(table.getNativeView(),
-          hostBuffer.getAddress(), hostBuffer.getLength(), stream.getStream());
-    } catch (Throwable t) {
+      HostMemoryBuffer hostBuffer = HostMemoryBuffer.allocate(layout[1]);
+      long tableHandle;
       try {
-        hostBuffer.close();
-      } catch (Throwable t2) {
-        t.addSuppressed(t2);
+        tableHandle = copyFromTableAsync(tableView, layoutHandle,
+            hostBuffer.getAddress(), hostBuffer.getLength(), stream.getStream());
+      } catch (Throwable t) {
+        try {
+          hostBuffer.close();
+        } catch (Throwable t2) {
+          t.addSuppressed(t2);
+        }
+        throw t;
       }
-      throw t;
+      return new HostTable(tableHandle, hostBuffer);
+    } finally {
+      freeLayout(layoutHandle);
     }
-    return new HostTable(tableHandle, hostBuffer);
   }
 
   /**
@@ -248,10 +262,13 @@ public class HostTable implements AutoCloseable {
     }
   }
 
-  private static native long bufferSize(long tableHandle, long stream);
+  /** Returns {layout handle, host buffer size}. */
+  private static native long[] computeLayout(long tableHandle, long stream);
 
-  private static native long copyFromTableAsync(long tableHandle, long hostAddress, long hostSize,
-                                                long stream);
+  private static native long copyFromTableAsync(long tableHandle, long layoutHandle,
+                                                long hostAddress, long hostSize, long stream);
+
+  private static native void freeLayout(long layoutHandle);
 
   private static native long[] toDeviceColumnViews(long tableHandle, long hostToDevPtrOffset);
 
