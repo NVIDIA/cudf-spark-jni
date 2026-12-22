@@ -32,8 +32,8 @@ public class GpuSubstringIndexUtilsTest {
     @Test
     void minimumCountThrowsForNonNullStrings() {
         try (Scalar delimiter = Scalar.fromString("a")) {
-            for (String s : new String[]{"", "a"}) {
-                try (ColumnVector input = ColumnVector.fromStrings(null, s)) {
+            for (String[] values : new String[][]{{null, ""}, {null, "a"}, {"a"}}) {
+                try (ColumnVector input = ColumnVector.fromStrings(values)) {
                     NegativeArraySizeException error = assertThrows(NegativeArraySizeException.class,
                             () -> GpuSubstringIndexUtils.substringIndex(
                                     input, delimiter, Integer.MIN_VALUE).close());
