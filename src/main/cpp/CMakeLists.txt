@@ -330,6 +330,7 @@ add_library(
   src/DeviceAttrJni.cpp
   src/GpuTimeZoneDBJni.cpp
   src/HistogramJni.cpp
+  src/HostBufferCopyJni.cpp
   src/HostTableJni.cpp
   src/HyperLogLogPlusPlusHostUDFJni.cpp
   src/IpcMemUtilsJni.cpp
@@ -381,6 +382,7 @@ add_library(
   src/hash/sha.cpp
   src/hash/xxhash64.cu
   src/histogram.cu
+  src/host_buffer_copy.cpp
   src/hyper_log_log_plus_plus.cu
   src/hyper_log_log_plus_plus_host_udf.cu
   src/iceberg/iceberg_bucket.cu
