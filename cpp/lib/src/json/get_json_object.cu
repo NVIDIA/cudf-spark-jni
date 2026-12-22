@@ -27,6 +27,7 @@
 #include <cudf/strings/strings_column_view.hpp>
 #include <cudf/strings/utilities.hpp>
 #include <cudf/types.hpp>
+#include <cudf/utilities/bit.hpp>
 #include <cudf/utilities/error.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 #include <cudf/utilities/pinned_memory.hpp>
@@ -804,9 +805,11 @@ __device__ __noinline__ cuda::std::tuple<bool, cudf::size_type, cudf::size_type>
   return {success, success ? root_extent : write_footprint, write_footprint};
 }
 
+// A null range covers both a missing field and a parse failure. Only a discarded
+// invalid string needs to invalidate sibling fields before the final write.
 struct named_path_selection {
-  bool valid;
   char_range value;
+  bool invalid_tuple{};
 };
 
 // Null duplicates preserve an earlier value; serialize only the final selection.
@@ -818,32 +821,40 @@ __device__ named_path_selection select_last_non_null(json_parser& p,
   auto token    = p.next_token();
   if (token == json_token::ERROR) {
     if (p.max_nesting_depth_exceeded()) { set_device_flag(max_path_depth_exceeded); }
-    return {false, selected};
+    return {char_range::null()};
   }
 
-  if (token != json_token::START_OBJECT) { return {false, selected}; }
+  if (token != json_token::START_OBJECT) { return {char_range::null()}; }
 
   while (true) {
     auto const is_name_matched = p.parse_next_token_with_matching(name);
     token                      = p.get_current_token();
     if (token == json_token::ERROR) {
       if (p.max_nesting_depth_exceeded()) { set_device_flag(max_path_depth_exceeded); }
-      return {false, char_range::null()};
+      return {char_range::null()};
     }
     // The first object is validated to its end; trailing input is ignored.
-    if (token == json_token::END_OBJECT) { return {true, selected}; }
+    if (token == json_token::END_OBJECT) { return {selected}; }
 
     token = p.next_token();
     if (token == json_token::ERROR) {
       if (p.max_nesting_depth_exceeded()) { set_device_flag(max_path_depth_exceeded); }
-      return {false, char_range::null()};
+      return {char_range::null()};
     }
     auto const value_begin = p.current_range().data();
     if (!p.try_skip_children()) {
       if (p.max_nesting_depth_exceeded()) { set_device_flag(max_path_depth_exceeded); }
-      return {false, char_range::null()};
+      return {char_range::null()};
     }
     if (is_name_matched && token != json_token::VALUE_NULL) {
+      // Spark writes every requested occurrence. Before discarding a duplicate, check
+      // the raw string that evaluate_path would have written. Nested strings are quoted,
+      // so even unpaired surrogates survive as escapes in objects and arrays.
+      if (selected.size() >= 8 && (selected.data()[0] == '"' || selected.data()[0] == '\'') &&
+          detail::cold_fmt::raw_string_has_lone_surrogate(
+            selected.data() + 1, selected.size() - 1, selected.data()[0])) {
+        return {char_range::null(), true};
+      }
       auto const value_end_range = p.current_range();
       auto const value_end       = value_end_range.data() + value_end_range.size();
       selected = char_range{value_begin, static_cast<cudf::size_type>(value_end - value_begin)};
@@ -908,13 +919,21 @@ __launch_bounds__(block_size, min_block_per_sm) JNI_KERNEL
     if constexpr (use_last_non_null) {
       auto const selection =
         select_last_non_null(p, path.path_commands.front().name, max_path_depth_exceeded);
-      if (selection.valid && !selection.value.is_null()) {
+      bool invalid_tuple = selection.invalid_tuple;
+      if (!selection.value.is_null()) {
         json_parser selected_parser{selection.value};
         cuda::std::tie(is_valid, out_size, write_footprint) =
           evaluate_path<false>(selected_parser,
                                cudf::device_span<path_instruction const>{},
                                dst,
                                max_path_depth_exceeded);
+        invalid_tuple = !is_valid;
+      }
+      if (invalid_tuple) {
+        // Tuple flags follow the depth flag and persist across batches and retries.
+        auto* const any_invalid = max_path_depth_exceeded + 1;
+        set_device_flag(any_invalid + 1 + row_idx);
+        set_device_flag(any_invalid);
       }
     } else {
       cuda::std::tie(is_valid, out_size, write_footprint) =
@@ -2402,32 +2421,242 @@ struct output_segment {
   cudf::data_type offset_type{};
 };
 
+// Only the invalid-row pass reads materialized strings instead of pairs.
+struct rebuild_segment {
+  std::byte const* src_offsets{};
+  char const* src_chars{};
+  cudf::bitmask_type const* src_mask{};
+  cudf::bitmask_type* mask{};
+  unsigned long long bytes{};
+  cudf::size_type valid{};
+  std::byte* offsets{};
+  char* chars{};
+  cudf::data_type src_offset_type{};
+  cudf::data_type offset_type{};
+};
+
+__device__ inline int64_t load_offset(cudf::data_type type,
+                                      std::byte const* base,
+                                      cudf::size_type row)
+{
+  return type.id() == cudf::type_id::INT64 ? reinterpret_cast<int64_t const*>(base)[row]
+                                           : reinterpret_cast<int32_t const*>(base)[row];
+}
+
+struct gather_source {
+  __device__ static cuda::std::pair<bool, cudf::size_type> measure(output_segment const& col,
+                                                                   cudf::size_type row)
+  {
+    auto const pair = col.pairs[row];
+    return {pair.first != nullptr, pair.second};
+  }
+  __device__ static cudf::size_type size_at(output_segment const& col, cudf::size_type row)
+  {
+    return col.pairs[row].second;
+  }
+  __device__ static char const* src_at(output_segment const& col, cudf::size_type row)
+  {
+    return col.pairs[row].first;
+  }
+};
+
+struct rebuild_source {
+  int8_t const* invalid{};
+
+  __device__ cuda::std::pair<bool, cudf::size_type> measure(rebuild_segment const& col,
+                                                            cudf::size_type row) const
+  {
+    if (invalid[row] != 0 || !cudf::bit_value_or(col.src_mask, row, true)) { return {false, 0}; }
+    auto const begin = load_offset(col.src_offset_type, col.src_offsets, row);
+    auto const end   = load_offset(col.src_offset_type, col.src_offsets, row + 1);
+    return {true, static_cast<cudf::size_type>(end - begin)};
+  }
+  __device__ cudf::size_type size_at(rebuild_segment const& col, cudf::size_type row) const
+  {
+    return measure(col, row).second;
+  }
+  // Zero-byte columns never reach Batched memcpy, so src_chars is non-null here.
+  __device__ char const* src_at(rebuild_segment const& col, cudf::size_type row) const
+  {
+    return col.src_chars + load_offset(col.src_offset_type, col.src_offsets, row);
+  }
+};
+
 constexpr int output_block_size = 256;
 
 // Each block owns whole mask words; the descriptors start with zeroed totals.
-JNI_KERNEL void measure_output(output_segment* cols, int64_t tiles, int rows, int tiles_per_path)
+template <typename Segment, typename Source>
+JNI_KERNEL void measure_output(
+  Segment* cols, Source source, int64_t tiles, cudf::size_type rows, int tiles_per_path)
 {
   using reduce = cub::BlockReduce<unsigned long long, output_block_size>;
   __shared__ reduce::TempStorage temp;
   auto const block_idx = cuda::block.index_as<cudf::thread_index_type>(cuda::grid).x;
   auto const stride    = cuda::block.count_as<cudf::thread_index_type>(cuda::grid);
   for (auto tile = block_idx; tile < tiles; tile += stride) {
-    auto& col       = cols[tile / tiles_per_path];
-    auto const row  = (tile % tiles_per_path) * output_block_size + threadIdx.x;
-    auto const pair = row < rows ? col.pairs[row] : row_pair{nullptr, 0};
-    auto const mask = __ballot_sync(0xffffffffu, pair.first != nullptr);
+    auto& col = cols[tile / tiles_per_path];
+    auto const row =
+      static_cast<cudf::size_type>((tile % tiles_per_path) * output_block_size + threadIdx.x);
+    auto const [is_valid, len] =
+      row < rows ? source.measure(col, row) : cuda::std::pair<bool, cudf::size_type>{false, 0};
+    auto const mask = __ballot_sync(0xffffffffu, is_valid);
     if (row < rows && threadIdx.x % warp_size == 0) { col.mask[row / warp_size] = mask; }
-    auto const bytes = reduce(temp).Sum(pair.second);
+    auto const bytes = reduce(temp).Sum(static_cast<unsigned long long>(len));
     __syncthreads();
-    auto const valid = reduce(temp).Sum(pair.first != nullptr);
+    auto const valid = reduce(temp).Sum(static_cast<unsigned long long>(is_valid));
     __syncthreads();
     if (threadIdx.x == 0) {
       cuda::atomic_ref<unsigned long long, cuda::thread_scope_device>{col.bytes}.fetch_add(
         bytes, cuda::memory_order_relaxed);
       cuda::atomic_ref<cudf::size_type, cuda::thread_scope_device>{col.valid}.fetch_add(
-        valid, cuda::memory_order_relaxed);
+        static_cast<cudf::size_type>(valid), cuda::memory_order_relaxed);
     }
   }
+}
+
+// Gather writes accepted or retried paths. Rebuild visits all outputs in order.
+template <typename Segment, typename Source>
+void build_output_segments(Segment* host,
+                           int64_t n,
+                           Segment* d,
+                           Source source,
+                           cudf::size_type rows,
+                           cuda::stream_ref stream,
+                           cuda::mr::device_resource_ref mr,
+                           std::span<std::unique_ptr<cudf::column>> out,
+                           std::span<std::size_t const> ids = {})
+{
+  if (n == 0 || rows == 0) { return; }
+  constexpr bool rebuilding = cuda::std::is_same_v<Source, rebuild_source>;
+  auto const temp_mr        = cudf::get_current_device_resource_ref();
+  auto const bytes          = static_cast<std::size_t>(n) * sizeof(Segment);
+  std::vector<cuda::device_buffer<cudf::bitmask_type>> masks;
+  masks.reserve(static_cast<std::size_t>(n));
+  for (int64_t p = 0; p < n; ++p) {
+    masks.push_back(cudf::create_null_mask(rows, cudf::mask_state::UNINITIALIZED, stream, mr));
+    host[p].mask  = masks.back().data();
+    host[p].bytes = 0;
+    host[p].valid = 0;
+  }
+  cudf_spark_jni::sync_on_throw(stream, [stream, d, host, bytes, rows, n, source] {
+    JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(d, host, bytes, stream));
+    auto const per_path = cuda::ceil_div(rows, output_block_size);
+    auto const tiles    = n * per_path;
+    measure_output<<<std::min<int64_t>(tiles, INT32_MAX), output_block_size, 0, stream.get()>>>(
+      d, source, tiles, rows, per_path);
+    JNI_CHECK_CUDA(stream.get());
+    JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(host, d, bytes, stream));
+    stream.sync();
+  });
+
+  auto const limit = static_cast<unsigned long long>(cudf::strings::get_offset64_threshold());
+  auto const wide  = [limit](Segment const& col) { return col.bytes >= limit; };
+  JNI_EXPECTS(rows < INT32_MAX &&
+                (cudf::strings::is_large_strings_enabled() || std::none_of(host, host + n, wide)),
+              "Size of output exceeds the column size limit",
+              std::overflow_error);
+
+  // Keep replaced columns alive until the copies from their buffers are queued.
+  std::vector<std::unique_ptr<cudf::column>> replaced;
+  int64_t active = 0;
+  for (int64_t p = 0; p < n; ++p) {
+    auto& result = out[rebuilding ? p : ids[p]];
+    auto& col    = host[p];
+    if constexpr (rebuilding) {
+      // Invalidation can only remove values, so equal counts mean no change.
+      if (col.valid == rows - result->null_count()) { continue; }
+      replaced.push_back(std::move(result));
+    }
+    col.offset_type = cudf::data_type{wide(col) ? cudf::type_id::INT64 : cudf::type_id::INT32};
+    auto child      = cudf::make_numeric_column(
+      col.offset_type, rows + 1, cudf::mask_state::UNALLOCATED, stream, mr);
+    cuda::device_buffer<char> chars(stream, mr, col.bytes, cuda::no_init);
+    col.offsets      = child->mutable_view().template head<std::byte>();
+    col.chars        = chars.data();
+    auto const nulls = rows - col.valid;
+    if (nulls == 0) { masks[p] = cuda::device_buffer<cudf::bitmask_type>(stream, mr); }
+    result = cudf::make_strings_column(
+      rows, std::move(child), std::move(chars), nulls, std::move(masks[p]));
+    if (active != p) { host[active] = col; }
+    ++active;
+  }
+  if (active == 0) { return; }
+
+  // Zero-byte columns still need offsets, but have no destination buffer for CUB.
+  auto const end = std::partition(host, host + active, [](auto const& c) { return c.bytes != 0; });
+  auto const active_bytes = static_cast<std::size_t>(active) * sizeof(Segment);
+  cudf_spark_jni::sync_on_throw(stream, [stream, d, host, active_bytes] {
+    JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(d, host, active_bytes, stream));
+    // Only rebuild uses local host storage. Fence its upload, not the scan and copies.
+    if constexpr (rebuilding) { stream.sync(); }
+  });
+  auto const* cols  = d;
+  auto const idx    = cuda::counting_iterator<int64_t>{0};
+  auto const stride = cuda::fast_mod_div<int64_t>{rows};
+  auto const keys =
+    cuda::transform_iterator(idx, [stride] __device__(int64_t i) -> int64_t { return i / stride; });
+  auto const sizes =
+    cuda::transform_iterator(idx, [cols, stride, source] __device__(int64_t i) -> cudf::size_type {
+      return source.size_at(cols[i / stride], static_cast<cudf::size_type>(i % stride));
+    });
+  // Inclusive prefixes write offsets at row + 1 without a sentinel input per path.
+  auto const store = [cols, stride] __device__(int64_t i, int64_t value) -> void {
+    auto const& col = cols[i / stride];
+    auto const row  = static_cast<cudf::size_type>(i % stride);
+    auto const put  = [row, value](auto* target) {
+      if (row == 0) { target[0] = 0; }
+      target[row + 1] = value;
+    };
+    if (col.offset_type.id() == cudf::type_id::INT64) {
+      put(reinterpret_cast<int64_t*>(col.offsets));
+    } else {
+      put(reinterpret_cast<int32_t*>(col.offsets));
+    }
+  };
+  auto const stream_prop = cuda::std::execution::prop{cuda::get_stream_t{}, stream};
+  auto const mr_prop     = cuda::std::execution::prop{cuda::mr::get_memory_resource_t{}, temp_mr};
+  auto const env         = cuda::std::execution::env{stream_prop, mr_prop};
+  auto const target      = cuda::tabulate_output_iterator(store);
+  JNI_CUDA_TRY(cub::DeviceScan::InclusiveScanByKey(
+    keys, sizes, target, cuda::std::plus<int64_t>{}, active * rows, cuda::std::equal_to<>{}, env));
+  if (end != host) {
+    auto const dst = [cols, stride] __device__(int64_t i) -> char* {
+      auto const& col = cols[i / stride];
+      auto const row  = static_cast<cudf::size_type>(i % stride);
+      return col.chars + load_offset(col.offset_type, col.offsets, row);
+    };
+    auto const src =
+      cuda::transform_iterator(idx, [cols, stride, source] __device__(int64_t i) -> char const* {
+        return source.src_at(cols[i / stride], static_cast<cudf::size_type>(i % stride));
+      });
+    auto const dest = cuda::transform_iterator(idx, dst);
+    JNI_CUDA_TRY(cub::DeviceMemcpy::Batched(src, dest, sizes, (end - host) * rows, env));
+  }
+}
+
+void invalidate_output_rows(std::span<std::unique_ptr<cudf::column>> out,
+                            int8_t const* invalid,
+                            cudf::size_type rows,
+                            cuda::stream_ref stream,
+                            cuda::mr::device_resource_ref mr)
+{
+  auto const n = static_cast<int64_t>(out.size());
+  cuda::host_buffer<rebuild_segment> host(
+    stream, cudf::get_pinned_memory_resource(), n, cuda::no_init);
+  rmm::device_uvector<rebuild_segment> d(n, stream);
+  for (int64_t p = 0; p < n; ++p) {
+    auto const view = out[p]->view();
+    auto const sv   = cudf::strings_column_view{view};
+    auto const offs = sv.offsets();
+    // Both gather paths materialize new owning columns, never slices of the input.
+    JNI_EXPECTS(view.offset() == 0 && offs.offset() == 0, "Expected unsliced string outputs");
+    host[p]                 = rebuild_segment{};
+    host[p].src_offsets     = offs.head<std::byte>();
+    host[p].src_chars       = sv.chars_begin(stream);
+    host[p].src_mask        = view.null_mask();
+    host[p].src_offset_type = offs.type();
+  }
+  build_output_segments(host.data(), n, d.data(), rebuild_source{invalid}, rows, stream, mr, out);
 }
 
 }  // namespace
@@ -2436,6 +2665,9 @@ JNI_KERNEL void measure_output(output_segment* cols, int64_t tiles, int rows, in
 struct batch_workspace {
   cuda::stream_ref stream;
   bool needs_sync;
+  // Per-path retry flags, a depth flag, then (only for json_tuple) an invalid-row
+  // summary and one flag per row. Only the prefix through the summary is copied back.
+  std::size_t const max_paths;
   cuda::host_buffer<int8_t> host_flags;
   rmm::device_uvector<int8_t> flags;
   cuda::device_buffer<row_pair> pairs;
@@ -2446,11 +2678,16 @@ struct batch_workspace {
   batch_workspace(std::size_t max_batch,
                   std::size_t rows,
                   bool use_segmented_gather,
+                  bool use_last_non_null,
                   cuda::stream_ref stream)
     : stream(stream),
       needs_sync(use_segmented_gather),
-      host_flags(stream, cudf::get_pinned_memory_resource(), max_batch + 1, cuda::no_init),
-      flags(max_batch + 1, stream),
+      max_paths(max_batch),
+      host_flags(stream,
+                 cudf::get_pinned_memory_resource(),
+                 max_batch + 1 + use_last_non_null,
+                 cuda::no_init),
+      flags(max_batch + 1 + (use_last_non_null ? rows + 1 : 0), stream),
       pairs(stream, cudf::get_current_device_resource_ref(), max_batch * rows, cuda::no_init),
       segment_host(stream,
                    cudf::get_pinned_memory_resource(),
@@ -2459,7 +2696,15 @@ struct batch_workspace {
       segment_device(use_segmented_gather ? max_batch : 0, stream)
   {
     scratch.reserve(max_batch);
+    if (use_last_non_null) {
+      JNI_CUDA_TRY(cudaMemsetAsync(tuple_flags(), 0, rows + 1, stream.get()));
+    }
   }
+
+  // The tuple summary and mask are initialized once and shared by every pass.
+  int8_t* tuple_flags() { return flags.data() + max_paths + 1; }
+
+  bool has_invalid_rows() const { return host_flags[max_paths + 1] != 0; }
 
   batch_workspace(batch_workspace const&)            = delete;
   batch_workspace& operator=(batch_workspace const&) = delete;
@@ -2513,7 +2758,8 @@ struct batch_workspace {
   auto const commands = stage_commands(paths, routes.general, stream);
   // The flag readback orders both kernels and their uploads before any pair access.
   auto const run_pass = [&](path_batch const& pass, grouped_routes const& plan) {
-    auto const n = pass.size();
+    // The tuple mask and summary must stay at fixed offsets even for short retries.
+    auto const n = use_last_non_null ? workspace.max_paths : pass.size();
     JNI_CUDA_TRY(cudaMemsetAsync(workspace.flags.data(), 0, n + 1, stream.get()));
     auto* const depth                  = workspace.flags.data() + n;
     [[maybe_unused]] auto const upload = launch_grouped(input,
@@ -2527,7 +2773,7 @@ struct batch_workspace {
                                                         stream);
     cudf_spark_jni::sync_on_throw(stream, [&] {
       JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
-        workspace.host_flags.data(), workspace.flags.data(), n + 1, stream));
+        workspace.host_flags.data(), workspace.flags.data(), n + 1 + use_last_non_null, stream));
       stream.sync();
     });
     JNI_EXPECTS(workspace.host_flags[n] == 0,
@@ -2547,7 +2793,8 @@ struct batch_workspace {
   if (routes_out != nullptr) { *routes_out = routes.codes; }
   std::vector<std::unique_ptr<cudf::column>> out(count);
   // Materialize only checked pairs; flagged scratch may contain overlapping writes.
-  auto const gather = [&](std::vector<std::size_t> const& ids) {
+  auto const gather = [use_segmented_gather, rows, &workspace, &out, stream, mr](
+                        std::vector<std::size_t> const& ids) {
     if (ids.empty()) { return; }
     if (!use_segmented_gather) {
       JNI_EXPECTS(
@@ -2558,97 +2805,13 @@ struct batch_workspace {
       out[i]          = std::move(cudf::make_strings_column_batch({view}, stream, mr).front());
       return;
     }
-    auto const n       = static_cast<int64_t>(ids.size());
-    auto const temp_mr = cudf::get_current_device_resource_ref();
-    auto& host         = workspace.segment_host;
-    auto& d            = workspace.segment_device;
-    auto const bytes   = static_cast<std::size_t>(n) * sizeof(output_segment);
-    std::vector<cuda::device_buffer<cudf::bitmask_type>> masks;
-    masks.reserve(n);
+    auto const n = static_cast<int64_t>(ids.size());
+    auto& host   = workspace.segment_host;
+    auto& d      = workspace.segment_device;
     for (int64_t p = 0; p < n; ++p) {
-      masks.push_back(cudf::create_null_mask(rows, cudf::mask_state::UNINITIALIZED, stream, mr));
-      host[p] = {workspace.pairs.data() + ids[p] * rows, masks.back().data()};
+      host[p] = output_segment{workspace.pairs.data() + ids[p] * rows, nullptr};
     }
-    cudf_spark_jni::sync_on_throw(stream, [&] {
-      JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(d.data(), host.data(), bytes, stream));
-      auto const per_path = cuda::ceil_div(rows, output_block_size);
-      auto const tiles    = n * per_path;
-      measure_output<<<std::min<int64_t>(tiles, INT32_MAX), output_block_size, 0, stream.get()>>>(
-        d.data(), tiles, rows, per_path);
-      JNI_CHECK_CUDA(stream.get());
-      JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(host.data(), d.data(), bytes, stream));
-      stream.sync();
-    });
-
-    auto const limit = static_cast<unsigned long long>(cudf::strings::get_offset64_threshold());
-    auto const wide  = [limit](output_segment const& col) { return col.bytes >= limit; };
-    JNI_EXPECTS(rows < INT32_MAX && (cudf::strings::is_large_strings_enabled() ||
-                                     std::none_of(host.begin(), host.begin() + n, wide)),
-                "Size of output exceeds the column size limit",
-                std::overflow_error);
-    for (int64_t p = 0; p < n; ++p) {
-      auto& col       = host[p];
-      col.offset_type = cudf::data_type{wide(col) ? cudf::type_id::INT64 : cudf::type_id::INT32};
-      auto child      = cudf::make_numeric_column(
-        col.offset_type, rows + 1, cudf::mask_state::UNALLOCATED, stream, mr);
-      cuda::device_buffer<char> chars(stream, mr, col.bytes, cuda::no_init);
-      col.offsets      = child->mutable_view().head<std::byte>();
-      col.chars        = chars.data();
-      auto const nulls = rows - col.valid;
-      if (nulls == 0) { masks[p] = cuda::device_buffer<cudf::bitmask_type>(stream, mr); }
-      out[ids[p]] = cudf::make_strings_column(
-        rows, std::move(child), std::move(chars), nulls, std::move(masks[p]));
-    }
-
-    // Zero-byte columns still need offsets, but have no destination buffer for CUB.
-    auto const end =
-      std::partition(host.begin(), host.begin() + n, [](auto const& c) { return c.bytes; });
-    cudf_spark_jni::sync_on_throw(stream, [&] {
-      JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(d.data(), host.data(), bytes, stream));
-      auto const* cols  = d.data();
-      auto const idx    = cuda::counting_iterator<int64_t>{0};
-      auto const stride = cuda::fast_mod_div<int64_t>{rows};
-      auto const keys   = cuda::transform_iterator(
-        idx, [stride] __device__(int64_t i) -> int64_t { return i / stride; });
-      auto const pairs_it =
-        cuda::transform_iterator(idx, [cols, stride] __device__(int64_t i) -> row_pair const& {
-          return cols[i / stride].pairs[i % stride];
-        });
-      auto const sizes = cuda::transform_iterator(pairs_it, &row_pair::second);
-      // Inclusive prefixes write offsets at row + 1 without a sentinel input per path.
-      auto const store = [cols, stride] __device__(int64_t i, int64_t value) -> void {
-        auto const& col = cols[i / stride];
-        auto const row  = static_cast<cudf::size_type>(i % stride);
-        auto const put  = [=](auto* target) {
-          if (row == 0) { target[0] = 0; }
-          target[row + 1] = value;
-        };
-        if (col.offset_type.id() == cudf::type_id::INT64) {
-          put(reinterpret_cast<int64_t*>(col.offsets));
-        } else {
-          put(reinterpret_cast<int32_t*>(col.offsets));
-        }
-      };
-      auto const stream_prop = cuda::std::execution::prop{cuda::get_stream_t{}, stream};
-      auto const mr_prop = cuda::std::execution::prop{cuda::mr::get_memory_resource_t{}, temp_mr};
-      auto const env     = cuda::std::execution::env{stream_prop, mr_prop};
-      auto const target  = cuda::tabulate_output_iterator(store);
-      JNI_CUDA_TRY(cub::DeviceScan::InclusiveScanByKey(
-        keys, sizes, target, cuda::std::plus<int64_t>{}, n * rows, cuda::std::equal_to<>{}, env));
-      if (end != host.begin()) {
-        auto const dst = [cols, stride] __device__(int64_t i) -> char* {
-          auto const& col = cols[i / stride];
-          auto const row  = i % stride;
-          return col.chars + (col.offset_type.id() == cudf::type_id::INT64
-                                ? reinterpret_cast<int64_t const*>(col.offsets)[row]
-                                : reinterpret_cast<int32_t const*>(col.offsets)[row]);
-        };
-        auto const src  = cuda::transform_iterator(pairs_it, &row_pair::first);
-        auto const dest = cuda::transform_iterator(idx, dst);
-        JNI_CUDA_TRY(
-          cub::DeviceMemcpy::Batched(src, dest, sizes, (end - host.begin()) * rows, env));
-      }
-    });
+    build_output_segments(host.data(), n, d.data(), gather_source{}, rows, stream, mr, out, ids);
   };
   std::vector<std::size_t> accepted, flagged;
   for (std::size_t i = 0; i < count; ++i) {
@@ -2890,7 +3053,7 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
   // Keep singleton tails and retries of wider requests on the segmented gather.
   auto const use_segmented_gather = max_batch > 1;
   batch_workspace workspace(
-    max_batch, static_cast<std::size_t>(rows), use_segmented_gather, stream);
+    max_batch, static_cast<std::size_t>(rows), use_segmented_gather, use_last_non_null, stream);
   path_batch batch;
   std::vector<char> batch_routes;
   auto* const observed = routes_out == nullptr ? nullptr : &batch_routes;
@@ -2918,7 +3081,13 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object(
       if (routes_out != nullptr) { (*routes_out)[id] = batch_routes[i]; }
     }
   }
-  workspace.sync();
+  if (out.size() > 1 && use_last_non_null && workspace.has_invalid_rows()) {
+    // The invalid-row pass's readback sync also fences workspace.segment_host.
+    invalidate_output_rows(out, workspace.tuple_flags() + 1, rows, stream, mr);
+    workspace.needs_sync = false;
+  } else {
+    workspace.sync();
+  }
   return out;
 }
 }  // namespace detail
