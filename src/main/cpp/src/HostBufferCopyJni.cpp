@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "error.hpp"
 #include "host_buffer_copy.hpp"
 
 #include <jni.h>
@@ -24,21 +25,26 @@ namespace {
 
 char* checked_address(JNIEnv* env, jobject buffer, jint offset, jint length)
 {
-  if (buffer != nullptr && offset >= 0 && length > 0) {
-    auto const size = env->GetDirectBufferCapacity(buffer);
-    if (env->ExceptionCheck()) { return nullptr; }
-    if (static_cast<jlong>(offset) + length <= size) {
-      auto base = static_cast<char*>(env->GetDirectBufferAddress(buffer));
-      if (env->ExceptionCheck()) { return nullptr; }
-      if (base != nullptr) { return base + offset; }
-    }
-  }
-  auto error = env->FindClass("java/lang/IllegalArgumentException");
-  if (error != nullptr) { env->ThrowNew(error, "Invalid direct byte buffer range"); }
-  return nullptr;
+  JNI_NULL_CHECK(env, buffer, "buffer", nullptr);
+  auto const size = env->GetDirectBufferCapacity(buffer);
+  if (env->ExceptionCheck()) { return nullptr; }
+  JNI_ARG_CHECK(env,
+                offset >= 0 && length > 0 && static_cast<jlong>(offset) + length <= size,
+                "Invalid direct byte buffer range",
+                nullptr);
+  auto base = static_cast<char*>(env->GetDirectBufferAddress(buffer));
+  if (env->ExceptionCheck()) { return nullptr; }
+  JNI_ARG_CHECK(env, base != nullptr, "Invalid direct byte buffer address", nullptr);
+  return base + offset;
 }
 
 }  // namespace
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_nvidia_spark_rapids_jni_HostBufferCopy_minStreamSize(JNIEnv*, jclass)
+{
+  return static_cast<jint>(cudf_spark_jni::min_stream_size());
+}
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_nvidia_spark_rapids_jni_HostBufferCopy_copyDirect(JNIEnv* env,

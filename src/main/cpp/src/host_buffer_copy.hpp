@@ -20,6 +20,9 @@
 
 namespace cudf_spark_jni {
 
+/** Minimum eligible copy size in bytes, or zero if streaming stores are unavailable. */
+std::size_t min_stream_size();
+
 /**
  * @brief Copy host bytes synchronously, preferring streaming stores for disjoint ranges.
  *

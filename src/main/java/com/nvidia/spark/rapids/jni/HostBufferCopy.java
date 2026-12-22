@@ -21,11 +21,15 @@ import java.nio.Buffer;
 import java.nio.BufferOverflowException;
 import java.nio.ByteBuffer;
 import java.nio.ReadOnlyBufferException;
+import java.util.Objects;
 
 /** Synchronous copies between caller-owned host buffers. */
 public final class HostBufferCopy {
+  private static final int MIN_STREAM_SIZE;
+
   static {
     NativeDepsLoader.loadNativeDeps();
+    MIN_STREAM_SIZE = minStreamSize();
   }
 
   private HostBufferCopy() {}
@@ -44,31 +48,42 @@ public final class HostBufferCopy {
    * <p>Keep both buffers and their backing storage valid and exclusively accessible until return.
    * No buffer or address is retained.
    *
+   * @param destination writable buffer with space for all remaining source bytes
+   * @param source buffer to read, which may be read-only
    * @return true if the JNI non-temporal path was selected; false if the copy completed
    *     via {@code memmove} or {@code ByteBuffer.put}
+   * @throws NullPointerException if either buffer is null
+   * @throws IllegalArgumentException if the buffers are the same object
+   * @throws ReadOnlyBufferException if the destination is read-only
+   * @throws BufferOverflowException if the destination has insufficient space
    */
   public static boolean copyPreferNonTemporal(ByteBuffer destination, ByteBuffer source) {
+    Objects.requireNonNull(destination, "destination");
+    Objects.requireNonNull(source, "source");
     if (source == destination) {
       throw new IllegalArgumentException("Source and destination must be different buffers");
     }
     if (destination.isReadOnly()) {
       throw new ReadOnlyBufferException();
     }
-    int length = source.remaining();
-    if (length > destination.remaining()) {
+    int src = source.position();
+    int dst = destination.position();
+    int length = source.limit() - src;
+    if (length > destination.limit() - dst) {
       throw new BufferOverflowException();
     }
-    if (length == 0 || !source.isDirect() || !destination.isDirect()) {
+    if (MIN_STREAM_SIZE == 0 || length < MIN_STREAM_SIZE ||
+        !source.isDirect() || !destination.isDirect()) {
       destination.put(source);
       return false;
     }
-    int dst = destination.position();
-    int src = source.position();
     boolean streamed = copyDirect(destination, dst, source, src, length);
     ((Buffer) destination).position(dst + length);
     ((Buffer) source).position(src + length);
     return streamed;
   }
+
+  private static native int minStreamSize();
 
   private static native boolean copyDirect(ByteBuffer destination, int dstOffset,
       ByteBuffer source, int srcOffset, int length);

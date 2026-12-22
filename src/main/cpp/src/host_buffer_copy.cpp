@@ -16,6 +16,7 @@
 
 #include "host_buffer_copy.hpp"
 
+#include <bit>
 #include <cstdint>
 #include <cstring>
 
@@ -29,20 +30,21 @@ namespace {
 #if defined(__x86_64__)
 // Stream only complete, aligned cache lines to limit cache pollution and avoid fetching
 // old destination data on a write miss (read for ownership). Use memcpy for partial lines.
-// The caller guarantees at least 4 KiB of disjoint data.
+// The caller guarantees at least one cache line of disjoint data.
 __attribute__((target("avx2"))) void stream_copy(char* dst, char const* src, std::size_t size)
 {
   constexpr std::size_t line = 64;
-  auto const prefix          = -reinterpret_cast<std::uintptr_t>(dst) % line;
-  std::memcpy(dst, src, prefix);
+  auto const misalignment    = std::bit_cast<std::uintptr_t>(dst) % line;
+  auto const prefix          = misalignment == 0 ? 0 : line - misalignment;
+  if (prefix > 0) { std::memcpy(dst, src, prefix); }
   for (auto i = prefix; i + line <= size; i += line) {
-    auto const lo = _mm256_loadu_si256(reinterpret_cast<__m256i const*>(src + i));
-    auto const hi = _mm256_loadu_si256(reinterpret_cast<__m256i const*>(src + i + 32));
-    _mm256_stream_si256(reinterpret_cast<__m256i*>(dst + i), lo);
-    _mm256_stream_si256(reinterpret_cast<__m256i*>(dst + i + 32), hi);
+    auto const lo = _mm256_loadu_si256(std::bit_cast<__m256i_u const*>(src + i));
+    auto const hi = _mm256_loadu_si256(std::bit_cast<__m256i_u const*>(src + i + 32));
+    _mm256_stream_si256(std::bit_cast<__m256i*>(dst + i), lo);
+    _mm256_stream_si256(std::bit_cast<__m256i*>(dst + i + 32), hi);
   }
   auto const tail = (size - prefix) % line;
-  std::memcpy(dst + size - tail, src + size - tail, tail);
+  if (tail > 0) { std::memcpy(dst + size - tail, src + size - tail, tail); }
   // A consumer may publish the completed buffer to another thread immediately on return.
   _mm_sfence();
 }
@@ -50,23 +52,30 @@ __attribute__((target("avx2"))) void stream_copy(char* dst, char const* src, std
 
 }  // namespace
 
+std::size_t min_stream_size()
+{
+#if defined(__x86_64__)
+  // Amortize JNI, alignment and fence costs over a sufficiently large transfer.
+  static bool const has_avx2 = __builtin_cpu_supports("avx2");
+  return has_avx2 ? 16 * 1024 : 0;
+#else
+  // Explicit STNP and SVE STNT1B showed no consistent benefit on Grace.
+  return 0;
+#endif
+}
+
 bool copy_bytes(char* dst, char const* src, std::size_t size)
 {
 #if defined(__x86_64__)
-  // Amortize alignment and fence costs across large transfers.
-  constexpr std::size_t min_stream_size = 4096;
-  auto const dst_addr                   = reinterpret_cast<std::uintptr_t>(dst);
-  auto const src_addr                   = reinterpret_cast<std::uintptr_t>(src);
-  auto const distance = dst_addr > src_addr ? dst_addr - src_addr : src_addr - dst_addr;
-  if (size >= min_stream_size && distance >= size && __builtin_cpu_supports("avx2")) {
+  auto const threshold = min_stream_size();
+  auto const dst_addr  = std::bit_cast<std::uintptr_t>(dst);
+  auto const src_addr  = std::bit_cast<std::uintptr_t>(src);
+  auto const distance  = dst_addr > src_addr ? dst_addr - src_addr : src_addr - dst_addr;
+  if (threshold != 0 && size >= threshold && distance >= size) {
     stream_copy(dst, src, size);
     return true;
   }
 #endif
-  // On AArch64, use the platform's optimized memmove. CPUs such as
-  // Neoverse V2 can automatically detect streaming writes and avoid
-  // unnecessary cache line allocation. Explicit STNP and SVE STNT1B
-  // showed no consistent advantage over ordinary stores on Grace.
   std::memmove(dst, src, size);
   return false;
 }
