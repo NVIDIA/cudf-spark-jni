@@ -97,6 +97,8 @@ class HostBufferCopyTest {
       dst.position(7);
       System.arraycopy(expected, srcOffset, expected, 7, 8192);
       assertFalse(HostBufferCopy.copyPreferNonTemporal(dst, src));
+      assertEquals(7 + 8192, dst.position());
+      assertEquals(srcOffset + 8192, src.position());
       dst.clear();
       assertEquals(ByteBuffer.wrap(expected), dst);
     }

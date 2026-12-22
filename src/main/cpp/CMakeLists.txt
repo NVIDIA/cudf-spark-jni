@@ -382,6 +382,7 @@ add_library(
   src/hash/sha.cpp
   src/hash/xxhash64.cu
   src/histogram.cu
+  src/host_buffer_copy.cpp
   src/hyper_log_log_plus_plus.cu
   src/hyper_log_log_plus_plus_host_udf.cu
   src/iceberg/iceberg_bucket.cu

@@ -37,8 +37,11 @@ public final class HostBufferCopy {
    *
    * <p>For large, disjoint direct buffers, non-temporal stores can reduce cache pollution
    * and memory traffic by avoiding reads of destination cache lines that will be overwritten.
-   * Other copies, including overlapping views, still complete synchronously.
-   * Keep both buffers and their backing storage valid and exclusively accessible until return.
+   * Overlapping views of a single mapping are supported. Separate mappings of overlapping
+   * file regions are unsupported: their virtual addresses can be disjoint even when the
+   * underlying bytes overlap.
+   *
+   * <p>Keep both buffers and their backing storage valid and exclusively accessible until return.
    * No buffer or address is retained.
    *
    * @return true if the JNI non-temporal path was selected; false if the copy completed
