@@ -178,110 +178,6 @@ bool __device__ validate_scheme(string_view scheme)
   return true;
 }
 
-bool __device__ validate_ipv6(string_view s)
-{
-  constexpr auto max_colons{8};
-
-  if (s.size_bytes() < 2) { return false; }
-
-  bool found_double_colon{false};
-  int open_bracket_count{0};
-  int close_bracket_count{0};
-  int period_count{0};
-  int colon_count{0};
-  int percent_count{0};
-  char previous_char{0};
-  int address{0};
-  int address_char_count{0};
-  bool address_has_hex{false};
-
-  auto const leading_double_colon = [&]() {
-    auto iter = s.begin();
-    if (*iter == '[') iter++;
-    return *iter++ == ':' && *iter == ':';
-  }();
-
-  for (auto iter = s.begin(); iter < s.end(); ++iter) {
-    auto const c = *iter;
-
-    switch (c) {
-      case '[':
-        open_bracket_count++;
-        if (open_bracket_count > 1) { return false; }
-        break;
-      case ']':
-        close_bracket_count++;
-        if (close_bracket_count > 1) { return false; }
-        if ((period_count > 0) && (address_has_hex || address > 255)) { return false; }
-        break;
-      case ':':
-        colon_count++;
-        if (previous_char == ':') {
-          if (found_double_colon) { return false; }
-          found_double_colon = true;
-        }
-        address            = 0;
-        address_has_hex    = false;
-        address_char_count = 0;
-        if (colon_count > max_colons || (colon_count == max_colons && !found_double_colon)) {
-          return false;
-        }
-        // Periods before a colon don't work, periods can be an IPv4 address after this IPv6 address
-        // like [1:2:3:4:5:6:d.d.d.d]
-        if (period_count > 0 || percent_count > 0) { return false; }
-        break;
-      case '.':
-        period_count++;
-        if (percent_count > 0) { return false; }
-        if (period_count > 3) { return false; }
-        if (address_has_hex) { return false; }
-        if (address > 255) { return false; }
-        if (colon_count != 6 && !found_double_colon) { return false; }
-        // Special case of ::1:2:3:4:5:d.d.d.d has 7 colons - but spark says this is invalid
-        // if (colon_count == max_colons && !leading_double_colon) { return false; }
-        if (colon_count >= max_colons) { return false; }
-        address            = 0;
-        address_has_hex    = false;
-        address_char_count = 0;
-        break;
-      case '%':
-        // IPv6 can define a device to use for the routing. This is expressed as '%eth0' at the end
-        // of the address.
-        percent_count++;
-        if (percent_count > 1) { return false; }
-        if ((period_count > 0) && (address_has_hex || address > 255)) { return false; }
-        address            = 0;
-        address_has_hex    = false;
-        address_char_count = 0;
-        break;
-      default:
-        // after % all bets are off as the device name can be nearly anything
-        if (percent_count == 0) {
-          if (address_char_count > 3) { return false; }
-          address_char_count++;
-          address *= 10;
-          if (c >= 'a' && c <= 'f') {
-            address += 10;
-            address += c - 'a';
-            address_has_hex = true;
-          } else if (c >= 'A' && c <= 'F') {
-            address += 10;
-            address += c - 'A';
-            address_has_hex = true;
-          } else if (c >= '0' && c <= '9') {
-            address += c - '0';
-          } else {
-            return false;
-          }
-        }
-        break;
-    }
-    previous_char = c;
-  }
-
-  return true;
-}
-
 bool __device__ validate_ipv4(string_view s)
 {
   // dotted quad (0-255).(0-255).(0-255).(0-255)
@@ -317,6 +213,57 @@ bool __device__ validate_ipv4(string_view s)
   if (dot_count != 3) { return false; }
 
   return true;
+}
+
+bool __device__ validate_ipv6(string_view host)
+{
+  // validate_host has already checked the brackets. The scope ID is not part of the address.
+  auto const data = host.data();
+  int end         = host.size_bytes() - 1;
+  for (int i = 1; i < end; ++i) {
+    if (data[i] != '%') { continue; }
+    if (i + 1 == end) { return false; }
+    for (int j = i + 1; j < end; ++j) {
+      if (!is_alphanum(data[j]) && data[j] != '_' && data[j] != '.') { return false; }
+    }
+    end = i;
+    break;
+  }
+
+  int pos         = 1;
+  int groups      = 0;
+  bool compressed = false;
+  if (pos < end && data[pos] == ':') {
+    if (pos + 1 == end || data[pos + 1] != ':') { return false; }
+    compressed = true;
+    pos += 2;
+  }
+
+  while (pos < end) {
+    int const start = pos;
+    while (pos < end && is_hex(data[pos])) {
+      ++pos;
+    }
+    if (pos < end && data[pos] == '.') {
+      // A trailing IPv4 address occupies two 16-bit groups.
+      if (!validate_ipv4({data + start, end - start})) { return false; }
+      groups += 2;
+      break;
+    }
+    if (pos == start || pos - start > 4) { return false; }
+    ++groups;
+    if (pos == end) { break; }
+    if (data[pos] != ':' || pos + 1 == end) { return false; }
+    ++pos;
+    if (data[pos] == ':') {
+      if (compressed) { return false; }
+      compressed = true;
+      ++pos;
+    }
+  }
+
+  // A single "::" must stand for at least one omitted group.
+  return compressed ? groups < 8 : groups == 8;
 }
 
 bool __device__ validate_domain_name(string_view name)

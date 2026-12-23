@@ -320,7 +320,7 @@ public class ParseURITest {
   @Test
   void parseURIEdgeCasesAnsiTest() {
     for (String invalid : new String[]{"http://[::1]:x/p", "http://[::G]/p",
-        "http://h/p?q=\"1\"", "http://"}) {
+        "http://h/p?q=\"1\"", "http://", "http://user@[1%eth0]/p"}) {
       try (ColumnVector urls = ColumnVector.fromStrings("http://user@[::1]:8080/p",
           "p?a=b:c", "http://host:abc/p", "http://host:2147483648/p", invalid)) {
         ExceptionWithRowIndex error = assertThrows(ExceptionWithRowIndex.class,
@@ -513,6 +513,14 @@ public class ParseURITest {
       "http://[::2:3:4:5:6:7:8]",
       "http://[fe80::7:8%eth0]",
       "http://[fe80::7:8%1]",
+      "http://user@[1%eth0]/p",
+      "http://user@[1:2:3:4:5:6:7%eth0]/p",
+      "http://user@[1:2:3:4:5:6:7:8%eth0]/p",
+      "http://user@[1:2:3:4:5:6:7::8%eth0]/p",
+      "http://user@[::1%eth0]/p",
+      "http://user@[::ffff:192.0.2.1%eth0]/p",
+      "http://user@[::ffff:192.0.2%eth0]/p",
+      "http://user@[fe80::1%]/p",
     };
     
     testProtocol(testData);
