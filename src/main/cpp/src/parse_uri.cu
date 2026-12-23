@@ -38,6 +38,7 @@
 #include <cuda/functional>
 #include <cuda/hierarchy>
 #include <cuda/memory_resource>
+#include <cuda/std/limits>
 #include <cuda/std/optional>
 #include <cuda/std/utility>
 #include <cuda/stream>
@@ -177,110 +178,6 @@ bool __device__ validate_scheme(string_view scheme)
   return true;
 }
 
-bool __device__ validate_ipv6(string_view s)
-{
-  constexpr auto max_colons{8};
-
-  if (s.size_bytes() < 2) { return false; }
-
-  bool found_double_colon{false};
-  int open_bracket_count{0};
-  int close_bracket_count{0};
-  int period_count{0};
-  int colon_count{0};
-  int percent_count{0};
-  char previous_char{0};
-  int address{0};
-  int address_char_count{0};
-  bool address_has_hex{false};
-
-  auto const leading_double_colon = [&]() {
-    auto iter = s.begin();
-    if (*iter == '[') iter++;
-    return *iter++ == ':' && *iter == ':';
-  }();
-
-  for (auto iter = s.begin(); iter < s.end(); ++iter) {
-    auto const c = *iter;
-
-    switch (c) {
-      case '[':
-        open_bracket_count++;
-        if (open_bracket_count > 1) { return false; }
-        break;
-      case ']':
-        close_bracket_count++;
-        if (close_bracket_count > 1) { return false; }
-        if ((period_count > 0) && (address_has_hex || address > 255)) { return false; }
-        break;
-      case ':':
-        colon_count++;
-        if (previous_char == ':') {
-          if (found_double_colon) { return false; }
-          found_double_colon = true;
-        }
-        address            = 0;
-        address_has_hex    = false;
-        address_char_count = 0;
-        if (colon_count > max_colons || (colon_count == max_colons && !found_double_colon)) {
-          return false;
-        }
-        // Periods before a colon don't work, periods can be an IPv4 address after this IPv6 address
-        // like [1:2:3:4:5:6:d.d.d.d]
-        if (period_count > 0 || percent_count > 0) { return false; }
-        break;
-      case '.':
-        period_count++;
-        if (percent_count > 0) { return false; }
-        if (period_count > 3) { return false; }
-        if (address_has_hex) { return false; }
-        if (address > 255) { return false; }
-        if (colon_count != 6 && !found_double_colon) { return false; }
-        // Special case of ::1:2:3:4:5:d.d.d.d has 7 colons - but spark says this is invalid
-        // if (colon_count == max_colons && !leading_double_colon) { return false; }
-        if (colon_count >= max_colons) { return false; }
-        address            = 0;
-        address_has_hex    = false;
-        address_char_count = 0;
-        break;
-      case '%':
-        // IPv6 can define a device to use for the routing. This is expressed as '%eth0' at the end
-        // of the address.
-        percent_count++;
-        if (percent_count > 1) { return false; }
-        if ((period_count > 0) && (address_has_hex || address > 255)) { return false; }
-        address            = 0;
-        address_has_hex    = false;
-        address_char_count = 0;
-        break;
-      default:
-        // after % all bets are off as the device name can be nearly anything
-        if (percent_count == 0) {
-          if (address_char_count > 3) { return false; }
-          address_char_count++;
-          address *= 10;
-          if (c >= 'a' && c <= 'f') {
-            address += 10;
-            address += c - 'a';
-            address_has_hex = true;
-          } else if (c >= 'A' && c <= 'Z') {
-            address += 10;
-            address += c - 'A';
-            address_has_hex = true;
-          } else if (c >= '0' && c <= '9') {
-            address += c - '0';
-          } else {
-            return false;
-          }
-        }
-        break;
-    }
-    previous_char = c;
-  }
-
-  return true;
-}
-
 bool __device__ validate_ipv4(string_view s)
 {
   // dotted quad (0-255).(0-255).(0-255).(0-255)
@@ -316,6 +213,57 @@ bool __device__ validate_ipv4(string_view s)
   if (dot_count != 3) { return false; }
 
   return true;
+}
+
+bool __device__ validate_ipv6(string_view host)
+{
+  // validate_host has already checked the brackets. The scope ID is not part of the address.
+  auto const data = host.data();
+  int end         = host.size_bytes() - 1;
+  for (int i = 1; i < end; ++i) {
+    if (data[i] != '%') { continue; }
+    if (i + 1 == end) { return false; }
+    for (int j = i + 1; j < end; ++j) {
+      if (!is_alphanum(data[j]) && data[j] != '_' && data[j] != '.') { return false; }
+    }
+    end = i;
+    break;
+  }
+
+  int pos         = 1;
+  int groups      = 0;
+  bool compressed = false;
+  if (pos < end && data[pos] == ':') {
+    if (pos + 1 == end || data[pos + 1] != ':') { return false; }
+    compressed = true;
+    pos += 2;
+  }
+
+  while (pos < end) {
+    int const start = pos;
+    while (pos < end && is_hex(data[pos])) {
+      ++pos;
+    }
+    if (pos < end && data[pos] == '.') {
+      // A trailing IPv4 address occupies two 16-bit groups.
+      if (!validate_ipv4({data + start, end - start})) { return false; }
+      groups += 2;
+      break;
+    }
+    if (pos == start || pos - start > 4) { return false; }
+    ++groups;
+    if (pos == end) { break; }
+    if (data[pos] != ':' || pos + 1 == end) { return false; }
+    ++pos;
+    if (data[pos] == ':') {
+      if (compressed) { return false; }
+      compressed = true;
+      ++pos;
+    }
+  }
+
+  // A single "::" must stand for at least one omitted group.
+  return compressed ? groups < 8 : groups == 8;
 }
 
 bool __device__ validate_domain_name(string_view name)
@@ -413,11 +361,11 @@ chunk_validity __device__ validate_host(string_view host)
 
 bool __device__ validate_query(string_view query)
 {
-  // query can be alphanum and _-!.~'()*,;:$&+=?/[]@"
+  // query can be alphanum and _-!.~'()*,;:$&+=?/[]@
   return validate_chunk(
     query, cuda::proclaim_return_type<bool>([] __device__(string_view::const_iterator iter) {
       auto const c = *iter;
-      if (c != '!' && c != '"' && c != '$' && !(c >= '&' && c <= ';') && c != '=' &&
+      if (c != '!' && c != '$' && !(c >= '&' && c <= ';') && c != '=' &&
           !(c >= '?' && c <= ']' && c != '\\') && !(c >= 'a' && c <= 'z') && c != '_' && c != '~') {
         return false;
       }
@@ -456,13 +404,15 @@ bool __device__ validate_userinfo(string_view userinfo)
 
 bool __device__ validate_port(string_view port)
 {
-  // port is positive numeric >=0 according to spark...shrug
-  return validate_chunk(
-    port, cuda::proclaim_return_type<bool>([] __device__(string_view::const_iterator iter) {
-      auto const c = *iter;
-      if (c < '0' && c > '9') { return false; }
-      return true;
-    }));
+  // java.net.URI allows an empty port or ASCII digits fitting in a signed int.
+  int64_t value = 0;
+  for (int i = 0; i < port.size_bytes(); ++i) {
+    auto const c = port.data()[i];
+    if (!is_numeric(c)) { return false; }
+    value = value * 10 + (c - '0');
+    if (value > cuda::std::numeric_limits<int32_t>::max()) { return false; }
+  }
+  return true;
 }
 
 bool __device__ validate_path(string_view path)
@@ -599,7 +549,7 @@ uri_parts __device__ validate_uri(char const* str,
 
   // if the first ':' is after the other tokens, this doesn't have a scheme or it is invalid
   bool const has_scheme =
-    (col != -1) && ((slash == -1) || (col < slash)) && ((hash == -1) || (col < hash));
+    (col != -1) && ((slash == -1) || (col < slash)) && ((question == -1) || (col < question));
   if (has_scheme) {
     // we have a scheme up to the :
     ret.scheme = {str, col};
@@ -663,7 +613,10 @@ uri_parts __device__ validate_uri(char const* str,
     }
     auto const path_len = question >= 0 ? question : len;
 
-    if (str[0] == '/' && str[1] == '/') {
+    if (path_len >= 2 && str[0] == '/' && str[1] == '/') {
+      // An empty authority must be followed by a path, query, or fragment.
+      if (len == 2 && hash < 0) { return {}; }
+
       // If we have a '/', we have //authority/path, otherwise we have //authority with no path.
       int next_slash = -1;
       for (int i = 2; i < path_len; ++i) {
@@ -677,66 +630,46 @@ uri_parts __device__ validate_uri(char const* str,
       if (next_slash > 0) { ret.path = {str + next_slash, path_len - next_slash}; }
 
       if (ret.authority.size_bytes() > 0) {
-        auto ipv6_address = ret.authority.size_bytes() > 2 && *ret.authority.begin() == '[';
-        if (!validate_authority(ret.authority, ipv6_address)) {
-          ret.valid = 0;
-          return ret;
-        }
-        ret.valid |= (1 << static_cast<int>(URI_chunks::AUTHORITY));
-
-        // Inspect the authority for userinfo, host, and port
-        char const* auth   = ret.authority.data();
-        auto auth_size     = ret.authority.size_bytes();
-        int amp            = -1;
-        int closingbracket = -1;
-        int last_colon     = -1;
+        auto const auth      = ret.authority.data();
+        auto const auth_size = ret.authority.size_bytes();
+        int host_start       = 0;
+        int last_bracket     = -1;
+        int last_colon       = -1;
         for (int i = 0; i < auth_size; ++i) {
           switch (auth[i]) {
             case '@':
-              if (amp == -1) {
-                amp = i;
-                if (last_colon > 0) { last_colon = -1; }
-                if (closingbracket > 0) { closingbracket = -1; }
-              }
+              if (host_start == 0) { host_start = i + 1; }
               break;
-            case ':': last_colon = amp > 0 ? i - amp - 1 : i; break;
-            case ']':
-              if (closingbracket == -1) closingbracket = amp > 0 ? i - amp : i;
-              break;
+            case ':': last_colon = i; break;
+            case '[':
+            case ']': last_bracket = i; break;
           }
         }
 
-        if (amp > 0) {
-          ret.userinfo = {auth, amp};
-          if (!validate_userinfo(ret.userinfo)) {
-            ret.valid = 0;
-            return ret;
-          }
-          ret.valid |= (1 << static_cast<int>(URI_chunks::USERINFO));
+        bool const ipv6_address = host_start < auth_size && auth[host_start] == '[';
+        if (!validate_authority(ret.authority, ipv6_address)) { return {}; }
+        ret.valid |= (1 << static_cast<int>(URI_chunks::AUTHORITY));
 
-          // skip over the @
-          amp++;
+        if (host_start > 0) {
+          ret.userinfo = {auth, host_start - 1};
+          if (!validate_userinfo(ret.userinfo)) { return {}; }
+        }
 
-          auth += amp;
-          auth_size -= amp;
-        }
-        if (last_colon > 0 && last_colon > closingbracket) {
-          // Found a port, attempt to parse it
-          ret.port = {auth + last_colon + 1, auth_size - last_colon - 1};
-          if (!validate_port(ret.port)) {
-            ret.valid = 0;
-            return ret;
+        bool const has_port = last_colon >= host_start && last_colon > last_bracket;
+        if (has_port) { ret.port = {auth + last_colon + 1, auth_size - last_colon - 1}; }
+        ret.host = {auth + host_start, (has_port ? last_colon : auth_size) - host_start};
+        auto const host_status =
+          ret.host.empty() ? chunk_validity::INVALID : validate_host(ret.host);
+        if (host_status == chunk_validity::FATAL) { return {}; }
+        if (host_status == chunk_validity::VALID && (!has_port || validate_port(ret.port))) {
+          ret.valid |= (1 << static_cast<int>(URI_chunks::HOST));
+          if (host_start > 0) { ret.valid |= (1 << static_cast<int>(URI_chunks::USERINFO)); }
+          if (has_port && !ret.port.empty()) {
+            ret.valid |= (1 << static_cast<int>(URI_chunks::PORT));
           }
-          ret.valid |= (1 << static_cast<int>(URI_chunks::PORT));
-          ret.host = {auth, last_colon};
-        } else {
-          ret.host = {auth, auth_size};
-        }
-        auto host_ret = validate_host(ret.host);
-        switch (host_ret) {
-          case chunk_validity::FATAL: ret.valid = 0; return ret;
-          case chunk_validity::INVALID: ret.host = {}; break;
-          case chunk_validity::VALID: ret.valid |= (1 << static_cast<int>(URI_chunks::HOST)); break;
+        } else if (last_bracket >= 0) {
+          // java.net.URI falls back to a registry-based authority unless it contains brackets.
+          return {};
         }
       }
     } else {
