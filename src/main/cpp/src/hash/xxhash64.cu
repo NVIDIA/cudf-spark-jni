@@ -21,6 +21,7 @@
 #include <cudf/column/column_factories.hpp>
 #include <cudf/detail/row_operator/hashing.cuh>
 #include <cudf/table/table_device_view.cuh>
+#include <cudf/utilities/concepts.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 
 #include <rmm/exec_policy.hpp>
@@ -351,12 +352,28 @@ class device_row_hasher {
       }
 
       template <typename T>
-        requires(cudf::column_device_view::has_element_accessor<T>())
+        requires(cudf::column_device_view::has_element_accessor<T>() and
+                 not cudf::concepts::dictionary<T>)
       __device__ hash_value_type operator()(cudf::column_device_view const& col,
                                             cudf::size_type row_index) const noexcept
       {
         if (_check_nulls && col.is_null(row_index)) { return _seed; }
         return XXHash_64<T>{_seed}(col.element<T>(row_index));
+      }
+
+      /**
+       * @brief Hashes a DICTIONARY32 element as its STRING key, so a dictionary hashes exactly
+       * like its decoded STRING column. Keys are checked to be STRING on the host.
+       */
+      template <typename T>
+        requires(cudf::concepts::dictionary<T>)
+      __device__ hash_value_type operator()(cudf::column_device_view const& col,
+                                            cudf::size_type row_index) const noexcept
+      {
+        if (_check_nulls && col.is_null(row_index)) { return _seed; }
+        auto const keys      = col.child(cudf::dictionary_column_view::keys_column_index);
+        auto const key_index = col.element<cudf::dictionary32>(row_index).value();
+        return XXHash_64<cudf::string_view>{_seed}(keys.element<cudf::string_view>(key_index));
       }
 
       template <typename T>
@@ -572,6 +589,7 @@ std::unique_ptr<cudf::column> xxhash64(cudf::table_view const& input,
   if (input.num_columns() == 0 || input.num_rows() == 0) { return output; }
 
   check_nested_depth(input);
+  check_dictionaries_hashable(input);
 
   bool const nullable = has_nested_nulls(input);
   auto const input_view =
