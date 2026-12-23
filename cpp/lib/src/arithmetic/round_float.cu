@@ -38,6 +38,7 @@
 #include <cudf_spark/exception_with_row_index.hpp>
 #include <cudf_spark/round_float.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -51,54 +52,93 @@ inline double __device__ generic_round(double d) { return ::round(d); }
 inline float __device__ generic_round_half_even(float f) { return rintf(f); }
 inline double __device__ generic_round_half_even(double d) { return rint(d); }
 
-inline __device__ float generic_modf(float a, float* b) { return modff(a, b); }
-inline __device__ double generic_modf(double a, double* b) { return modf(a, b); }
-
 template <typename T>
 struct half_up_zero {
-  T n;  // unused in the decimal_places = 0 case
+  double n;  // unused in the decimal_places = 0 case
   __device__ T operator()(T e) { return generic_round(e); }
 };
 
 template <typename T>
-struct half_up_positive {
-  T n;
-  __device__ T operator()(T e)
-  {
-    T integer_part;
-    T const fractional_part = generic_modf(e, &integer_part);
-    return integer_part + generic_round(fractional_part * n) / n;
-  }
-};
-
-template <typename T>
-struct half_up_negative {
-  T n;
-  __device__ T operator()(T e) { return generic_round(e / n) * n; }
-};
-
-template <typename T>
 struct half_even_zero {
-  T n;  // unused in the decimal_places = 0 case
+  double n;  // unused in the decimal_places = 0 case
   __device__ T operator()(T e) { return generic_round_half_even(e); }
 };
 
-template <typename T>
-struct half_even_positive {
-  T n;
-  __device__ T operator()(T e)
+template <typename T, cudf::rounding_method Method, bool Positive>
+struct scaled_round;
+
+template <cudf::rounding_method Method, bool Positive>
+struct scaled_round<double, Method, Positive> {
+  double n;
+
+  __device__ double operator()(double x) const
   {
-    T integer_part;
-    T const fractional_part = generic_modf(e, &integer_part);
-    return integer_part + generic_round_half_even(fractional_part * n) / n;
+    auto round_value = [](double v) {
+      return Method == cudf::rounding_method::HALF_UP ? ::round(v) : ::rint(v);
+    };
+    if constexpr (Positive) {
+      double integer;
+      double const fraction = ::modf(x, &integer);
+      return integer + round_value(fraction * n) / n;
+    } else {
+      return round_value(x / n) * n;
+    }
+  }
+};
+
+// Scaling in float can turn a value just below a midpoint into a tie (cudf-spark#17609).
+// Compute both factors in double once per column. The entire FLOAT range fits in double
+// after scaling, so there is no need to split off the integer part.
+template <cudf::rounding_method Method, bool Positive>
+struct scaled_round<float, Method, Positive> {
+  double multiplier;
+  double step;
+  float half_step;
+  float unchanged_above;
+
+  explicit scaled_round(double n) : multiplier(Positive ? n : 1.0 / n), step(Positive ? 1.0 / n : n)
+  {
+    constexpr double max_float = std::numeric_limits<float>::max();
+    half_step                  = static_cast<float>(std::min(0.5 * step, max_float));
+    unchanged_above            = static_cast<float>(std::min(0x1p24 * step, max_float));
+
+    if constexpr (!Positive && Method == cudf::rounding_method::HALF_EVEN) {
+      // A rounded reciprocal can move a true tie, e.g. 650000 / 1e5, off the midpoint.
+      // Round the product in the opposite direction to the reciprocal error. Negating a
+      // low reciprocal makes __dmul_rd round the magnitude up. We restore the sign below.
+      if (std::fma(multiplier, n, -1.0) < 0) { multiplier = -multiplier; }
+    }
+  }
+
+  __device__ float operator()(float x) const
+  {
+    float const magnitude = ::fabsf(x);
+    // Beyond 2^24 steps, even the smaller adjacent FLOAT gap exceeds one step.
+    // The negated comparison also passes NaNs and infinities through unchanged.
+    if (!(magnitude <= unchanged_above)) { return x; }
+    if (magnitude < half_step) { return 0.0f; }
+
+    double rounded;
+    if constexpr (Method == cudf::rounding_method::HALF_UP) {
+      rounded = ::trunc(::fma(static_cast<double>(magnitude), multiplier, 0.5));
+    } else {
+      double const scaled = Positive ? magnitude * multiplier : __dmul_rd(magnitude, multiplier);
+      rounded             = ::rint(scaled);
+    }
+    auto const result = static_cast<float>(rounded * step);
+    // Spark's BigDecimal conversion drops the sign of zero.
+    return result == 0.0f ? 0.0f : ::copysignf(result, x);
   }
 };
 
 template <typename T>
-struct half_even_negative {
-  T n;
-  __device__ T operator()(T e) { return generic_round_half_even(e / n) * n; }
-};
+using half_up_positive = scaled_round<T, cudf::rounding_method::HALF_UP, true>;
+template <typename T>
+using half_up_negative = scaled_round<T, cudf::rounding_method::HALF_UP, false>;
+template <typename T>
+using half_even_positive = scaled_round<T, cudf::rounding_method::HALF_EVEN, true>;
+template <typename T>
+using half_even_negative = scaled_round<T, cudf::rounding_method::HALF_EVEN, false>;
 
 template <typename T, template <typename> typename RoundFunctor>
 std::unique_ptr<cudf::column> round_with(cudf::column_view const& input,
@@ -117,7 +157,10 @@ std::unique_ptr<cudf::column> round_with(cudf::column_view const& input,
                                               mr);
 
   auto out_view = result->mutable_view();
-  T const n     = std::pow(10, std::abs(decimal_places));
+  // At -39 every finite FLOAT rounds to zero. At +45 the step is smaller than even
+  // the subnormal spacing. Bound the exponent before taking its magnitude.
+  if constexpr (std::is_same_v<T, float>) { decimal_places = std::clamp(decimal_places, -39, 45); }
+  double const n = std::pow(10.0, std::abs(static_cast<double>(decimal_places)));
 
   thrust::transform(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
                     input.begin<T>(),

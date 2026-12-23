@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -17,10 +17,14 @@
 package com.nvidia.spark.rapids.jni;
 
 import ai.rapids.cudf.ColumnVector;
+import ai.rapids.cudf.HostColumnVector;
 import ai.rapids.cudf.Scalar;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 
 import static ai.rapids.cudf.AssertUtils.assertColumnsAreEqual;
 
@@ -132,6 +136,66 @@ public class ArithmeticTest {
       assertColumnsAreEqual(expected1, result1);
       assertColumnsAreEqual(expected2, result2);
       assertColumnsAreEqual(expected3, result3);
+    }
+  }
+
+  private static void assertFloatRound(int scale, RoundMode mode, float... values) {
+    try (ColumnVector input = ColumnVector.fromFloats(values);
+         ColumnVector result = Arithmetic.round(input, scale, mode);
+         HostColumnVector host = result.copyToHost()) {
+      for (int i = 0; i < values.length; ++i) {
+        // Match Spark's RoundBase, including the sign of zero.
+        float expected = Float.isFinite(values[i]) ? BigDecimal.valueOf(values[i])
+            .setScale(scale, RoundingMode.valueOf(mode.name())).floatValue() : values[i];
+        Assertions.assertEquals(Float.floatToIntBits(expected),
+            Float.floatToIntBits(host.getFloat(i)), "input=" + values[i] + ", scale=" + scale);
+      }
+    }
+  }
+
+  @Test
+  void roundFloatsNearNegativeScaleMidpoints() {
+    // cudf-spark#17609: adjacent floats straddle 2.5e38, but float division rounds
+    // the lower one to 2.5. The float closest to 0.5e38 is also just below the tie.
+    float below = Float.intBitsToFloat(0x7f3c143f);
+    float above = Math.nextUp(below);
+    assertFloatRound(-38, RoundMode.HALF_UP,
+        below, above, -below, -above, 5e37f, -5e37f, Math.nextUp(5e37f),
+        Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY);
+    assertFloatRound(-1, RoundMode.HALF_UP, 35000004f, -35000004f, 25f, -25f);
+  }
+
+  @Test
+  void broundFloatsNearNegativeScaleMidpoints() {
+    // 5e13f is just above the midpoint. Using a float divisor makes it an exact tie.
+    float above = 5e13f;
+    float below = Math.nextDown(above);
+    assertFloatRound(-14, RoundMode.HALF_EVEN, below, above, -below, -above);
+    // The nearest double reciprocals of 1e5 and 1e6 err in opposite directions.
+    assertFloatRound(-5, RoundMode.HALF_EVEN, 650000f, -650000f, 750000f, -750000f);
+    assertFloatRound(-6, RoundMode.HALF_EVEN, 1500000f, -1500000f, 2500000f, -2500000f);
+  }
+
+  @Test
+  void roundFloatsNearPositiveScaleMidpoints() {
+    // Multiplying these floats by 1e10f creates spurious ties at 515378.5 and 721408.5.
+    float below = Float.intBitsToFloat(0x38582a58);
+    float above = Float.intBitsToFloat(0x38974a53);
+    assertFloatRound(10, RoundMode.HALF_UP, below, -below, Math.nextUp(below), -1e-12f);
+    assertFloatRound(10, RoundMode.HALF_EVEN, above, -above, Math.nextDown(above), -1e-12f);
+    assertFloatRound(1, RoundMode.HALF_EVEN, 1.25f, 1.75f, -1.25f, -1.75f);
+    // The scale factor itself overflows float, even when the rounded result is finite.
+    assertFloatRound(39, RoundMode.HALF_UP, Float.MIN_VALUE, Float.MIN_NORMAL, Float.MAX_VALUE);
+  }
+
+  @Test
+  void roundFloatScaleBounds() {
+    float[] values = {Float.intBitsToFloat(3), -Float.intBitsToFloat(4), Float.MIN_VALUE,
+        -Float.MIN_NORMAL, -0.0f, Float.MAX_VALUE, Float.NaN, Float.NEGATIVE_INFINITY};
+    for (RoundMode mode : RoundMode.values()) {
+      assertFloatRound(44, mode, values);
+      assertFloatRound(309, mode, values);
+      assertFloatRound(-309, mode, values);
     }
   }
 
