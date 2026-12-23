@@ -18,6 +18,7 @@ package com.nvidia.spark.rapids.jni;
 
 import ai.rapids.cudf.*;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Locale;
 
@@ -212,14 +213,16 @@ public class ParquetFooter implements AutoCloseable {
   /**
    * Read a parquet footer from a buffer and filter it like the java code would. The buffer
    * should only include the footer itself. This includes filtering out row groups that do
-   * not fall within the partition and pruning columns that are not needed.
+   * not fall within the partition and pruning columns that are not needed. If multiple file
+   * fields match the same case-insensitive request, row groups are still filtered by range,
+   * but column pruning is skipped. The full file schema and all chunks in the retained row
+   * groups let the caller resolve the original schema and report the ambiguity.
    * @param buffer the buffer to parse the footer out from.
    * @param partOffset for a split the start of the split
    * @param partLength the length of the split
    * @param schema a stripped down schema so the code can verify that the types match what is
    *               expected. The java code does this too.
-   * @param ignoreCase should case be ignored when matching column names. If this is true then
-   *                   names should be converted to lower case before being passed to this.
+   * @param ignoreCase whether to match column names case-insensitively using Locale.ROOT
    * @return a reference to the parsed footer.
    */
   public static ParquetFooter readAndFilter(HostMemoryBuffer buffer,
@@ -239,6 +242,14 @@ public class ParquetFooter implements AutoCloseable {
                 tags.stream().mapToInt(i -> i).toArray(),
                 parentNumChildren,
                 ignoreCase));
+  }
+
+  // NativeParquetJni.cpp looks up this callback by name and signature. Its lowercase mapping
+  // must agree with depthFirstNames and the native ASCII fast path. The arrays carry standard
+  // UTF-8, and the Java decoder replaces malformed input with U+FFFD.
+  private static byte[] lowercaseColumnName(byte[] name) {
+    return new String(name, StandardCharsets.UTF_8).toLowerCase(Locale.ROOT)
+        .getBytes(StandardCharsets.UTF_8);
   }
 
   // Native APIS
