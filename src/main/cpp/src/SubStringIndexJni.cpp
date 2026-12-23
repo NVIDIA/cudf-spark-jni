@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2019-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2019-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -35,6 +35,13 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_GpuSubstringIndexUtils_
     return cudf::jni::release_as_jlong(
       cudf_spark_jni::substring_index(strings_column, *ss_scalar, count));
   }
-  JNI_CATCH(env, 0);
+  JNI_CATCH_BEGIN(env, 0)
+  catch (cudf_spark_jni::substring_index_overflow const& e)
+  {
+    JNI_EXCEPTION_OCCURRED_CHECK(env, 0);
+    JNI_THROW_NEW(env, "java/lang/NegativeArraySizeException", e.what(), 0);
+  }
+  CATCH_SPECIAL_EXCEPTION(env, 0)
+  CATCH_STD_EXCEPTION(env, 0);
 }
 }  // extern "C"
