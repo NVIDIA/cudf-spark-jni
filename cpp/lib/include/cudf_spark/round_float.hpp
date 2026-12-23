@@ -36,7 +36,8 @@ namespace cudf_spark_jni {
  * `numeric::scale` is equivalent to `decimal_places`.
  *
  * For integer and decimal types this calls cudf::round_decimal().
- * Floating point rounding is handled here directly.
+ * For FLOAT32 with nonzero `decimal_places`, any zero result is positive zero.
+ * FLOAT32 at zero decimal places and FLOAT64 do not normalize negative zero.
  *
  * Example:
  * ```

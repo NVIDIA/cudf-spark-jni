@@ -161,7 +161,9 @@ auto brounded = cudf_spark_jni::round(
   input_view, decimal_places, cudf::rounding_method::HALF_EVEN, is_ansi_mode, stream, mr);
 ```
 
-> **Note (Kernel Primitive Scope)**: `cudf_spark_jni::round` is a low-level kernel primitive and does not include every Spark-specific host edge case currently handled in `cudf-spark`'s Scala expression layer (`GpuRoundBase`)—for example, non-ANSI `INT64` `scale = -19` overflow wrapping (`6000000000000000000` rounds to `0` in `libcudf` vs. `-8446744073709551616` in Spark), floating-point `-0.0` normalization and extreme `decimal_places` handling, or Catalyst Decimal output precision/scale adjustments.
+For both rounding modes, `cudf_spark_jni::round` returns positive zero whenever a `FLOAT32` result is zero and `decimal_places` is nonzero. At zero decimal places, `FLOAT32` can return negative zero. For example, rounding `-0.1f` gives `+0.0f` at scale `-1` and `-0.0f` at scale `0`. `FLOAT64` does not normalize negative zero.
+
+The Scala expression layer (`GpuRoundBase`) normalizes zero at scale `0` and handles additional Spark semantics, including extreme scales, Catalyst Decimal precision and scale adjustments, and non-ANSI `INT64` overflow wrapping at scale `-19` (`6000000000000000000` rounds to `0` in `libcudf` and `-8446744073709551616` in Spark).
 
 ### 4. `CASE WHEN`
 

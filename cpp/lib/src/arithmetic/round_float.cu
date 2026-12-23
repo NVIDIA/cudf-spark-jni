@@ -39,6 +39,7 @@
 #include <cudf_spark/round_float.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -140,6 +141,28 @@ using half_even_positive = scaled_round<T, cudf::rounding_method::HALF_EVEN, tru
 template <typename T>
 using half_even_negative = scaled_round<T, cudf::rounding_method::HALF_EVEN, false>;
 
+template <typename T>
+static double rounding_factor(int32_t decimal_places)
+{
+  if constexpr (std::is_same_v<T, float>) {
+    // A one-ULP difference in host pow at scale 32 can change the FLOAT result for
+    // 0x15ae43fd. Use positive powers and let scaled_round compute the reciprocal
+    // because 1.0 / 1e32 and the literal 1e-32 round to different doubles.
+    static constexpr std::array powers_of_ten{
+      1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,  1e8,  1e9,  1e10, 1e11,
+      1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22, 1e23,
+      1e24, 1e25, 1e26, 1e27, 1e28, 1e29, 1e30, 1e31, 1e32, 1e33, 1e34, 1e35,
+      1e36, 1e37, 1e38, 1e39, 1e40, 1e41, 1e42, 1e43, 1e44, 1e45};
+    // At -39 every finite FLOAT rounds to zero. At +45 the step is smaller than
+    // the subnormal spacing. Clamp before taking the magnitude, including for INT_MIN.
+    constexpr int32_t max_scale = 45;
+    static_assert(powers_of_ten.size() == max_scale + 1);
+    return powers_of_ten[std::abs(std::clamp(decimal_places, -39, max_scale))];
+  } else {
+    return std::pow(10.0, std::abs(static_cast<double>(decimal_places)));
+  }
+}
+
 template <typename T, template <typename> typename RoundFunctor>
 std::unique_ptr<cudf::column> round_with(cudf::column_view const& input,
                                          int32_t decimal_places,
@@ -157,16 +180,12 @@ std::unique_ptr<cudf::column> round_with(cudf::column_view const& input,
                                               mr);
 
   auto out_view = result->mutable_view();
-  // At -39 every finite FLOAT rounds to zero. At +45 the step is smaller than even
-  // the subnormal spacing. Bound the exponent before taking its magnitude.
-  if constexpr (std::is_same_v<T, float>) { decimal_places = std::clamp(decimal_places, -39, 45); }
-  double const n = std::pow(10.0, std::abs(static_cast<double>(decimal_places)));
 
   thrust::transform(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
                     input.begin<T>(),
                     input.end<T>(),
                     out_view.begin<T>(),
-                    Functor{n});
+                    Functor{rounding_factor<T>(decimal_places)});
 
   result->set_null_count(input.null_count());
 
