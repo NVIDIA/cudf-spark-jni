@@ -78,8 +78,8 @@ std::unique_ptr<cudf::column> round(
  *   with the first row index where overflow would occur. Otherwise, performs rounding normally.
  * - Non-ANSI mode: Performs rounding normally
  *
- * For non-integral types or positive decimal_places, always delegates to the original round()
- * function.
+ * For non-integral types or non-negative decimal_places, the shared round_impl performs
+ * rounding without an overflow check. Scaled FLOAT32 rounding already returns positive zero.
  *
  * Examples:
  *   - round(127, -2) for ByteType = 100 (OK)
@@ -101,6 +101,29 @@ std::unique_ptr<cudf::column> round(
   int32_t decimal_places,
   cudf::rounding_method method,
   bool is_ansi_mode,
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
+
+/**
+ * @brief Round with optional ANSI overflow checks and Spark floating-point zero normalization.
+ *
+ * @param input Column to round
+ * @param decimal_places Number of decimal places, negative to round left of the decimal point
+ * @param method HALF_UP or HALF_EVEN
+ * @param is_ansi_mode Throw on integral overflow
+ * @param normalize_negative_zero Return positive zero for floating-point results equal to zero.
+ *        If false, retain the existing rounding behavior.
+ * @param stream CUDA stream for allocations and computation
+ * @param mr Device memory resource for the returned column
+ * @return Rounded values
+ * @throws exception_with_row_index on integral overflow in ANSI mode
+ */
+std::unique_ptr<cudf::column> round(
+  cudf::column_view const& input,
+  int32_t decimal_places,
+  cudf::rounding_method method,
+  bool is_ansi_mode,
+  bool normalize_negative_zero,
   cuda::stream_ref stream          = cudf::get_default_stream(),
   cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
