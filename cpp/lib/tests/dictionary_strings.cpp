@@ -1,27 +1,51 @@
 /*
- * SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
  */
 
 #include <cudf_test/base_fixture.hpp>
 #include <cudf_test/column_utilities.hpp>
 #include <cudf_test/column_wrapper.hpp>
+#include <cudf_test/default_stream.hpp>
 #include <cudf_test/iterator_utilities.hpp>
 
 #include <cudf/column/column_factories.hpp>
+#include <cudf/column/column_view.hpp>
 #include <cudf/copying.hpp>
+#include <cudf/dictionary/dictionary_column_view.hpp>
 #include <cudf/dictionary/dictionary_factories.hpp>
 #include <cudf/dictionary/encode.hpp>
+#include <cudf/scalar/scalar.hpp>
 #include <cudf/strings/case.hpp>
 #include <cudf/strings/find.hpp>
 #include <cudf/strings/strip.hpp>
+#include <cudf/types.hpp>
+#include <cudf/utilities/default_stream.hpp>
+#include <cudf/utilities/error.hpp>
+#include <cudf/utilities/memory_resource.hpp>
 
+#include <rmm/cuda_device.hpp>
 #include <rmm/mr/callback_memory_resource.hpp>
 #include <rmm/mr/statistics_resource_adaptor.hpp>
 
+#include <cuda/stream>
+
 #include <cudf_spark/dictionary_strings.hpp>
+#include <gtest/gtest.h>
 
 #include <array>
+#include <cstdint>
 #include <limits>
 
 namespace {
@@ -51,24 +75,26 @@ void check_slice()
   cuda::stream stream{cuda::device_ref{rmm::get_current_cuda_device().value()}};
   auto upstream = cudf::get_current_device_resource_ref();
   rmm::mr::callback_memory_resource resource{
-    [&stream, &upstream](auto s, auto n, auto a, auto) {
-      EXPECT_EQ(s.get(), stream.get());
-      return upstream.allocate(s, n, a);
+    [&stream, &upstream](auto alloc_stream, auto bytes, auto alignment, auto) {
+      EXPECT_EQ(alloc_stream.get(), stream.get());
+      return upstream.allocate(alloc_stream, bytes, alignment);
     },
-    [&upstream](auto s, auto p, auto n, auto a, auto) { upstream.deallocate(s, p, n, a); }};
+    [&upstream](auto alloc_stream, auto ptr, auto bytes, auto alignment, auto) {
+      upstream.deallocate(alloc_stream, ptr, bytes, alignment);
+    }};
   rmm::mr::statistics_resource_adaptor output_mr{resource};
   auto unary = [&input, &stream, &output_mr, &slice, &child](auto fn, auto expected) {
     for (int limit : {4, 5}) {
-      auto r = fn(input, limit, stream, output_mr);
+      auto result = fn(input, limit, stream, output_mr);
       stream.sync();
-      EXPECT_EQ(output_mr.get_bytes_counter().value, r.storage->alloc_size());
-      ASSERT_EQ(r.output.type().id(), limit == 5 ? type_id::DICTIONARY32 : type_id::STRING);
+      EXPECT_EQ(output_mr.get_bytes_counter().value, result.storage->alloc_size());
+      ASSERT_EQ(result.output.type().id(), limit == 5 ? type_id::DICTIONARY32 : type_id::STRING);
       if (limit == 5) {
-        EXPECT_EQ(r.output.null_mask(), slice.null_mask());
-        EXPECT_EQ(r.output.child(0).head(), child.template data<Index>());
-        CUDF_TEST_EXPECT_COLUMNS_EQUAL(*expected, *cudf::dictionary::decode(r.output));
+        EXPECT_EQ(result.output.null_mask(), slice.null_mask());
+        EXPECT_EQ(result.output.child(0).head(), child.template data<Index>());
+        CUDF_TEST_EXPECT_COLUMNS_EQUAL(*expected, *cudf::dictionary::decode(result.output));
       } else {
-        CUDF_TEST_EXPECT_COLUMNS_EQUAL(*expected, r.output);
+        CUDF_TEST_EXPECT_COLUMNS_EQUAL(*expected, result.output);
       }
     }
   };
@@ -76,10 +102,10 @@ void check_slice()
   unary(dictionary_to_lower, to_lower(flat->view()));
   unary(dictionary_trim, strip(flat->view()));
   auto predicate = [&input, &target, &stream, &output_mr](auto fn, auto expected) {
-    auto r = fn(input, target, stream, output_mr);
+    auto result = fn(input, target, stream, output_mr);
     stream.sync();
-    EXPECT_EQ(output_mr.get_bytes_counter().value, r->alloc_size());
-    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*expected, *r);
+    EXPECT_EQ(output_mr.get_bytes_counter().value, result->alloc_size());
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*expected, *result);
   };
   predicate(dictionary_starts_with, starts_with(flat->view(), target));
   predicate(dictionary_ends_with, ends_with(flat->view(), target));
@@ -104,33 +130,36 @@ TEST_F(DictionaryStrings, EmptyAndAllNull)
   cudf::column_view invalid{nulls->type(), 4, nullptr, nullptr, 0, 0, {indices, keys}};
   EXPECT_THROW(dictionary_trim(invalid, 0), cudf::logic_error);
   cudf::string_scalar target{"x"};
-  for (auto d : {empty->view(), encoded->view(), nulls->view()}) {
+  for (auto dict_col : {empty->view(), encoded->view(), nulls->view()}) {
     for (auto fn : {dictionary_to_upper, dictionary_to_lower, dictionary_trim}) {
-      auto r = fn(d, 0, cudf::get_default_stream(), cudf::get_current_device_resource_ref());
-      EXPECT_EQ(r.output.type().id(), type_id::STRING);
-      EXPECT_EQ(r.output.size(), d.size());
-      EXPECT_EQ(r.output.null_count(), d.size());
+      auto result =
+        fn(dict_col, 0, cudf::get_default_stream(), cudf::get_current_device_resource_ref());
+      EXPECT_EQ(result.output.type().id(), type_id::STRING);
+      EXPECT_EQ(result.output.size(), dict_col.size());
+      EXPECT_EQ(result.output.null_count(), dict_col.size());
     }
     for (auto fn : {dictionary_starts_with, dictionary_ends_with, dictionary_contains}) {
-      auto r = fn(d, target, cudf::get_default_stream(), cudf::get_current_device_resource_ref());
-      EXPECT_EQ(r->type().id(), type_id::BOOL8);
-      EXPECT_EQ(r->size(), d.size());
-      EXPECT_EQ(r->null_count(), d.size());
+      auto result =
+        fn(dict_col, target, cudf::get_default_stream(), cudf::get_current_device_resource_ref());
+      EXPECT_EQ(result->type().id(), type_id::BOOL8);
+      EXPECT_EQ(result->size(), dict_col.size());
+      EXPECT_EQ(result->null_count(), dict_col.size());
     }
   }
 
   cudf::string_scalar invalid_target{"X", false};
   cudf::test::strings_column_wrapper unused{"unused"};
   auto keyed = cudf::make_dictionary_column(unused, indices);
-  for (auto d : {nulls->view(), keyed->view()}) {
-    SCOPED_TRACE(testing::Message() << "keys = " << cudf::dictionary_column_view{d}.keys_size());
-    auto flat = cudf::dictionary::decode(d);
+  for (auto dict_col : {nulls->view(), keyed->view()}) {
+    SCOPED_TRACE(testing::Message()
+                 << "keys = " << cudf::dictionary_column_view{dict_col}.keys_size());
+    auto flat = cudf::dictionary::decode(dict_col);
     EXPECT_THROW(starts_with(flat->view(), invalid_target), cudf::logic_error);
     EXPECT_THROW(ends_with(flat->view(), invalid_target), cudf::logic_error);
     EXPECT_THROW(contains(flat->view(), invalid_target), cudf::logic_error);
-    EXPECT_THROW(dictionary_starts_with(d, invalid_target), cudf::logic_error);
-    EXPECT_THROW(dictionary_ends_with(d, invalid_target), cudf::logic_error);
-    EXPECT_THROW(dictionary_contains(d, invalid_target), cudf::logic_error);
+    EXPECT_THROW(dictionary_starts_with(dict_col, invalid_target), cudf::logic_error);
+    EXPECT_THROW(dictionary_ends_with(dict_col, invalid_target), cudf::logic_error);
+    EXPECT_THROW(dictionary_contains(dict_col, invalid_target), cudf::logic_error);
   }
 
   cudf::test::strings_column_wrapper strings{"a", "b"};
@@ -145,30 +174,34 @@ TEST_F(DictionaryStrings, EmptyAndAllNull)
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*to_upper(flat), dictionary_to_upper(slice, 2).output);
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*to_lower(flat), dictionary_to_lower(slice, 2).output);
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*strip(flat), dictionary_trim(slice, 2).output);
-  for (auto const* t : {&target, &invalid_target}) {
-    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*starts_with(flat, *t), *dictionary_starts_with(slice, *t));
-    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*ends_with(flat, *t), *dictionary_ends_with(slice, *t));
-    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*contains(flat, *t), *dictionary_contains(slice, *t));
+  for (auto const* pattern : {&target, &invalid_target}) {
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*starts_with(flat, *pattern),
+                                   *dictionary_starts_with(slice, *pattern));
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*ends_with(flat, *pattern),
+                                   *dictionary_ends_with(slice, *pattern));
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*contains(flat, *pattern),
+                                   *dictionary_contains(slice, *pattern));
   }
 
   cudf::column_view empty_strings = keys;
-  for (auto d : {empty->view(), encoded->view()}) {
+  for (auto dict_col : {empty->view(), encoded->view()}) {
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(*starts_with(empty_strings, invalid_target),
-                                   *dictionary_starts_with(d, invalid_target));
+                                   *dictionary_starts_with(dict_col, invalid_target));
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(*ends_with(empty_strings, invalid_target),
-                                   *dictionary_ends_with(d, invalid_target));
+                                   *dictionary_ends_with(dict_col, invalid_target));
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(*contains(empty_strings, invalid_target),
-                                   *dictionary_contains(d, invalid_target));
+                                   *dictionary_contains(dict_col, invalid_target));
   }
 }
 
 TEST_F(DictionaryStrings, RejectNumericKeys)
 {
   fixed_width_column_wrapper<int> numbers{1};
-  for (auto n : {0, 1}) {
-    auto d = cudf::dictionary::encode(cudf::slice(numbers, {0, n})[0]);
-    EXPECT_THROW(dictionary_to_lower(d->view(), 1), cudf::logic_error);
-    EXPECT_THROW(dictionary_contains(d->view(), cudf::string_scalar{"x"}), cudf::logic_error);
+  for (auto rows : {0, 1}) {
+    auto dict_col = cudf::dictionary::encode(cudf::slice(numbers, {0, rows})[0]);
+    EXPECT_THROW(dictionary_to_lower(dict_col->view(), 1), cudf::logic_error);
+    EXPECT_THROW(dictionary_contains(dict_col->view(), cudf::string_scalar{"x"}),
+                 cudf::logic_error);
   }
 }
 }  // namespace
