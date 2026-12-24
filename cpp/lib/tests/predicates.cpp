@@ -1,11 +1,29 @@
-// Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0
+/*
+ * Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
 
 #include <cudf_test/base_fixture.hpp>
 #include <cudf_test/column_utilities.hpp>
 #include <cudf_test/column_wrapper.hpp>
+#include <cudf_test/default_stream.hpp>
 
+#include <cudf/column/column.hpp>
+#include <cudf/column/column_view.hpp>
 #include <cudf/copying.hpp>
+#include <cudf/scalar/scalar.hpp>
+#include <cudf/utilities/error.hpp>
 
 #include <rmm/cuda_stream.hpp>
 #include <rmm/mr/statistics_resource_adaptor.hpp>
@@ -13,8 +31,10 @@
 #include <cuda/std/type_traits>
 
 #include <cudf_spark/predicates.hpp>
+#include <gtest/gtest.h>
 
 #include <array>
+#include <cstdint>
 #include <limits>
 #include <vector>
 
@@ -27,54 +47,51 @@ using col = cudf::test::fixed_width_column_wrapper<T>;
 struct Predicates : cudf::test::BaseFixture {
   rmm::cuda_stream stream{rmm::cuda_stream::flags::non_blocking};
 
-  void check(cudf::column_view a, auto const& b, op kind, cudf::column_view expected)
+  void check(cudf::column_view lhs, auto const& rhs, op kind, cudf::column_view expected)
   {
-    cudf::get_default_stream().sync();
+    cudf::test::get_default_stream().sync();
     auto output_mr = rmm::mr::statistics_resource_adaptor{mr()};
-    auto result    = spark_binary_operation(a, b, kind, stream, output_mr);
+    auto result    = spark_binary_operation(lhs, rhs, kind, stream, output_mr);
     stream.synchronize();
     EXPECT_EQ(expected.null_count(), result->null_count());
     EXPECT_EQ(output_mr.get_bytes_counter().value, result->alloc_size());
-    if (kind == op::EQUAL_NULL_SAFE) { EXPECT_FALSE(result->nullable()); }
+    if (!expected.nullable() && kind != op::COALESCE) { EXPECT_FALSE(result->nullable()); }
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *result);
   }
 
   // Each run of the Cartesian product is also one scalar broadcast. Last entries are null.
   template <typename Out, typename T, typename R>
-  void matrix(std::vector<T> x, std::vector<R> y, op kind, auto oracle)
+  void matrix(std::vector<T> left_values, std::vector<R> right_values, op kind, auto oracle)
   {
-    int const width = x.size();
+    int const width = left_values.size();
     std::vector<T> left(1);
     std::vector<R> right(3);
-    std::vector<bool> lv(1);
-    std::vector<bool> rv(3);
-    std::vector<bool> valid;
+    std::vector<bool> left_valid(1), right_valid(3), valid;
     std::vector<Out> values;
-    for (int j = 0; j < int(y.size()); ++j) {
+    for (int j = 0; j < int(right_values.size()); ++j) {
       for (int i = 0; i < width; ++i) {
-        left.push_back(x[i]);
-        right.push_back(y[j]);
-        lv.push_back(i != width - 1);
-        rv.push_back(j != int(y.size()) - 1);
-        valid.push_back(lv.back() && rv.back());
+        left.push_back(left_values[i]);
+        right.push_back(right_values[j]);
+        left_valid.push_back(i != width - 1);
+        right_valid.push_back(j != int(right_values.size()) - 1);
+        valid.push_back(left_valid.back() && right_valid.back());
         values.push_back(oracle(i, j));
       }
     }
-    col<T> lhs(left.begin(), left.end(), lv.begin());
-    col<R> rhs(right.begin(), right.end(), rv.begin());
-    auto expected = kind == op::EQUAL_NULL_SAFE
-                      ? col<Out>(values.begin(), values.end())
-                      : col<Out>(values.begin(), values.end(), valid.begin());
-    int const n   = values.size();
-    auto a        = cudf::slice(lhs, {1, n + 1}).front();
-    auto b        = cudf::slice(rhs, {3, n + 3}).front();
-    check(a, b, kind, expected);
+    col<T> lhs(left.begin(), left.end(), left_valid.begin());
+    col<R> rhs(right.begin(), right.end(), right_valid.begin());
+    auto expected  = kind == op::EQUAL_NULL_SAFE
+                       ? col<Out>(values.begin(), values.end())
+                       : col<Out>(values.begin(), values.end(), valid.begin());
+    int const size = values.size();
+    auto lhs_view  = cudf::slice(lhs, {1, size + 1}).front();
+    check(lhs_view, cudf::slice(rhs, {3, size + 3}).front(), kind, expected);
     check(col<T>{}, col<R>{}, kind, col<Out>{});
-    for (int j = 0; j < int(y.size()); ++j) {
-      cudf::numeric_scalar<R> s(y[j], j != int(y.size()) - 1, stream);
+    for (int j = 0; j < int(right_values.size()); ++j) {
+      cudf::numeric_scalar<R> scalar(right_values[j], j != int(right_values.size()) - 1, stream);
       auto rows = cudf::slice(expected, {j * width, (j + 1) * width});
-      check(cudf::slice(a, {0, width}).front(), s, kind, rows.front());
-      check(col<T>{}, s, kind, col<Out>{});
+      check(cudf::slice(lhs_view, {0, width}).front(), scalar, kind, rows.front());
+      check(col<T>{}, scalar, kind, col<Out>{});
     }
   }
 
@@ -83,17 +100,16 @@ struct Predicates : cudf::test::BaseFixture {
   {
     using limits   = std::numeric_limits<T>;
     auto const inf = limits::infinity();
-    auto const q   = limits::quiet_NaN();
-    auto const sn  = limits::signaling_NaN();
-    std::vector<T> x{-inf, -1.5, -0., 0., 1.5, inf, q, sn, 0};
+    std::vector<T> data{
+      -inf, -1.5, -0., 0., 1.5, inf, limits::quiet_NaN(), limits::signaling_NaN(), 0};
     static constexpr std::array rank{0, 1, 2, 2, 3, 4, 5, 5, 6};
     auto const equal = [](int i, int j) { return rank[i] == rank[j]; };
-    matrix<bool>(x, x, op::EQUAL, equal);
-    matrix<bool>(x, x, op::EQUAL_NULL_SAFE, equal);
-    matrix<bool>(x, x, op::LESS, [](int i, int j) { return rank[i] < rank[j]; });
-    matrix<bool>(x, x, op::LESS_EQUAL, [](int i, int j) { return rank[i] <= rank[j]; });
-    matrix<bool>(x, x, op::GREATER, [](int i, int j) { return rank[i] > rank[j]; });
-    matrix<bool>(x, x, op::GREATER_EQUAL, [](int i, int j) { return rank[i] >= rank[j]; });
+    matrix<bool>(data, data, op::EQUAL, equal);
+    matrix<bool>(data, data, op::EQUAL_NULL_SAFE, equal);
+    matrix<bool>(data, data, op::LESS, [](int i, int j) { return rank[i] < rank[j]; });
+    matrix<bool>(data, data, op::LESS_EQUAL, [](int i, int j) { return rank[i] <= rank[j]; });
+    matrix<bool>(data, data, op::GREATER, [](int i, int j) { return rank[i] > rank[j]; });
+    matrix<bool>(data, data, op::GREATER_EQUAL, [](int i, int j) { return rank[i] >= rank[j]; });
   }
 
   template <typename T>
@@ -101,18 +117,28 @@ struct Predicates : cudf::test::BaseFixture {
   {
     using enum op;
     using U = cuda::std::make_unsigned_t<T>;
-    std::vector<T> x{std::numeric_limits<T>::min(), -3, 5, 0};
-    std::vector<int> y{0, 1, 31, 32, 33, 63, 64, -1, INT32_MIN, INT32_MAX, 0};
+    std::vector<T> inputs{std::numeric_limits<T>::min(), -3, 5, 0};
+    std::vector<int> steps{0, 1, 31, 32, 33, 63, 64, -1, INT32_MIN, INT32_MAX, 0};
     for (auto kind : {SHIFT_LEFT, SHIFT_RIGHT, SHIFT_RIGHT_UNSIGNED}) {
-      matrix<T>(x, y, kind, [&x, &y, kind](int i, int j) -> T {
-        auto const n = unsigned(y[j]) % std::numeric_limits<U>::digits;
-        if (kind == SHIFT_LEFT) return U(x[i]) << n;
-        if (kind == SHIFT_RIGHT) return x[i] >> n;
-        return U(x[i]) >> n;
+      matrix<T>(inputs, steps, kind, [&inputs, &steps, kind](int i, int j) -> T {
+        auto const distance = unsigned(steps[j]) % std::numeric_limits<U>::digits;
+        if (kind == SHIFT_LEFT) return U(inputs[i]) << distance;
+        if (kind == SHIFT_RIGHT) return inputs[i] >> distance;
+        return U(inputs[i]) >> distance;
       });
     }
   }
 };
+
+TEST_F(Predicates, NonNullable)
+{
+  col<float> floats{1, 3};
+  check(floats, col<float>{2, 2}, op::LESS, col<bool>{true, false});
+  check(floats, cudf::numeric_scalar<float>{2, true, stream}, op::LESS, col<bool>{true, false});
+  col<int> integers{1, 3};
+  check(integers, col<int>{1, 2}, op::SHIFT_LEFT, col<int>{2, 12});
+  check(integers, cudf::numeric_scalar<int>{1, true, stream}, op::SHIFT_LEFT, col<int>{2, 6});
+}
 
 TEST_F(Predicates, CartesianProducts)
 {
@@ -125,18 +151,17 @@ TEST_F(Predicates, CartesianProducts)
 
 TEST_F(Predicates, MultiBlockValidity)
 {
-  for (int const n : {257, 513}) {
-    SCOPED_TRACE(n);
-    std::vector<int> values(n);
-    std::vector<int> shifted(n);
-    std::vector<bool> valid(n, true);
-    for (int i = 0; i < n; ++i) {
+  for (int const size : {257, 513}) {
+    SCOPED_TRACE(size);
+    std::vector<int> values(size), shifted(size);
+    std::vector<bool> valid(size, true);
+    for (int i = 0; i < size; ++i) {
       values[i]  = i;
       shifted[i] = i * 2;
     }
     // Straddle warp and block boundaries, including the last partial block.
     for (int const i : {31, 32, 255, 256, 257, 512}) {
-      if (i < n) { valid[i] = false; }
+      if (i < size) { valid[i] = false; }
     }
     col<int> input(values.begin(), values.end(), valid.begin());
     col<int> expected(shifted.begin(), shifted.end(), valid.begin());
@@ -144,27 +169,36 @@ TEST_F(Predicates, MultiBlockValidity)
   }
 }
 
-TEST_F(Predicates, Coalesce)
+template <typename T>
+struct Coalesce : Predicates {};
+using NumericTypes = ::testing::Types<int8_t, int16_t, int32_t, int64_t, float, double>;
+TYPED_TEST_SUITE(Coalesce, NumericTypes);
+
+TYPED_TEST(Coalesce, ColumnAndScalar)
 {
-  col<int> a{{1, 2, 3}, {1, 0, 0}};
-  col<int> b{{4, 5, 6}, {1, 1, 0}};
-  check(a, b, op::COALESCE, col<int>{{1, 5, 0}, {1, 1, 0}});
-  check(a, cudf::numeric_scalar<int>{7, true, stream}, op::COALESCE, col<int>{1, 7, 7});
-  check(a, cudf::numeric_scalar<int>{0, false, stream}, op::COALESCE, a);
+  using T = TypeParam;
+  col<T> lhs{{1, 2, 3}, {1, 0, 0}};
+  col<T> rhs{{4, 5, 6}, {1, 1, 0}};
+  cudf::numeric_scalar<T> fallback{7, true, this->stream};
+  this->check(lhs, rhs, op::COALESCE, col<T>{{1, 5, 0}, {1, 1, 0}});
+  this->check(lhs, fallback, op::COALESCE, col<T>{1, 7, 7});
+  this->check(lhs, cudf::numeric_scalar<T>{0, false, this->stream}, op::COALESCE, lhs);
+  this->check(col<T>{}, col<T>{}, op::COALESCE, col<T>{});
+  this->check(col<T>{}, fallback, op::COALESCE, col<T>{});
 }
 
 TEST_F(Predicates, Validation)
 {
-  col<int> i;
-  col<float> f;
+  col<int> integers;
+  col<float> floats;
   EXPECT_THROW(spark_binary_operation(col<bool>{}, col<bool>{}, op::COALESCE), cudf::logic_error);
-  EXPECT_THROW(spark_binary_operation(i, col<int>{1}, op::SHIFT_LEFT), cudf::logic_error);
-  EXPECT_THROW(spark_binary_operation(i, i, op::LESS), cudf::logic_error);
-  EXPECT_THROW(spark_binary_operation(f, i, op::LESS), cudf::logic_error);
-  EXPECT_THROW(spark_binary_operation(i, f, op::SHIFT_LEFT), cudf::logic_error);
-  EXPECT_THROW(spark_binary_operation(f, i, op::SHIFT_LEFT), cudf::logic_error);
-  EXPECT_THROW(spark_binary_operation(i, i, op{-1}), cudf::logic_error);
-  EXPECT_THROW(spark_binary_operation(i, cudf::numeric_scalar<float>{0}, op::COALESCE),
+  EXPECT_THROW(spark_binary_operation(integers, col<int>{1}, op::SHIFT_LEFT), cudf::logic_error);
+  EXPECT_THROW(spark_binary_operation(integers, integers, op::LESS), cudf::logic_error);
+  EXPECT_THROW(spark_binary_operation(floats, integers, op::LESS), cudf::logic_error);
+  EXPECT_THROW(spark_binary_operation(integers, floats, op::SHIFT_LEFT), cudf::logic_error);
+  EXPECT_THROW(spark_binary_operation(floats, integers, op::SHIFT_LEFT), cudf::logic_error);
+  EXPECT_THROW(spark_binary_operation(integers, integers, op{-1}), cudf::logic_error);
+  EXPECT_THROW(spark_binary_operation(integers, cudf::numeric_scalar<float>{0}, op::COALESCE),
                cudf::logic_error);
 }
 }  // namespace

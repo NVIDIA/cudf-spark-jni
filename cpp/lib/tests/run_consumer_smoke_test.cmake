@@ -22,7 +22,7 @@ endif()
 # exported CMake config/targets contain no hardcoded install-staging paths.
 file(RENAME "${_stage_dir}" "${_reloc_dir}")
 
-# Verify the exact 8-header public allowlist and confirm private headers were not installed.
+# Verify the exact 9-header public allowlist and confirm private headers were not installed.
 set(_expected_headers
   case_when.hpp
   decimal_utils.hpp
