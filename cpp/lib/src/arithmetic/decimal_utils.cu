@@ -15,6 +15,7 @@
  */
 
 #include "definitions.hpp"
+#include "nvtx_ranges.hpp"
 
 #include <cudf/column/column_device_view.cuh>
 #include <cudf/column/column_factories.hpp>
@@ -22,6 +23,7 @@
 #include <cudf/null_mask.hpp>
 #include <cudf/table/table_view.hpp>
 #include <cudf/transform.hpp>
+#include <cudf/types.hpp>
 #include <cudf/utilities/bit.hpp>
 #include <cudf/utilities/error.hpp>
 #include <cudf/utilities/memory_resource.hpp>
@@ -32,8 +34,10 @@
 #include <rmm/exec_policy.hpp>
 
 #include <cuda/atomic>
+#include <cuda/hierarchy>
 #include <cuda/memory_resource>
 #include <cuda/std/algorithm>
+#include <cuda/std/bit>
 #include <cuda/std/cmath>
 #include <cuda/std/concepts>
 #include <cuda/std/functional>
@@ -47,6 +51,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 
 namespace {
@@ -947,7 +952,7 @@ struct dec128_remainder {
 
 namespace cudf::jni {
 
-template <typename Rep>
+template <int block_size, typename Rep>
 JNI_KERNEL void make_decimal_kernel(int64_t const* input,
                                     bitmask_type const* mask,
                                     size_type offset,
@@ -958,29 +963,41 @@ JNI_KERNEL void make_decimal_kernel(int64_t const* input,
                                     bool null_on_overflow,
                                     uint32_t* status)
 {
-  size_type const row = blockIdx.x * blockDim.x + threadIdx.x;
-  bool valid          = row < size && (!mask || bit_is_set(mask, offset + row));
+  auto const row      = cuda::gpu_thread.index_as<cudf::thread_index_type>(cuda::grid).x;
+  auto const tid      = cuda::gpu_thread.index_as<cudf::thread_index_type>(cuda::block).x;
+  bool const valid    = row < size && (!mask || bit_is_set(mask, offset + row));
   auto const value    = valid ? input[row] : 0;
-  if constexpr (sizeof(Rep) <= sizeof(int64_t)) {
-    if (value <= -bound || value >= bound) {
-      valid = false;
-      if (!null_on_overflow) {
-        cuda::atomic_ref<uint32_t> first{*status};
-        auto const index = static_cast<uint32_t>(row);
-        if (index < first.load(cuda::memory_order_relaxed)) {
-          first.fetch_min(index, cuda::memory_order_relaxed);
-        }
-      }
-    }
-  }
+  bool const overflow = sizeof(Rep) <= sizeof(int64_t) && (value <= -bound || value >= bound);
   if (row < size) { output[row] = static_cast<Rep>(value); }
 
-  // Each warp writes one mask word. Exclude the unused lanes of the final word from the count.
-  if (validity) {
-    auto const nulls = __ballot_sync(0xffffffff, row < size && !valid);
-    if (row < size && row % warpSize == 0) {
-      validity[row / warpSize] = ~nulls;
-      if (null_on_overflow && nulls) { atomicAdd(status, __popc(nulls)); }
+  // Each warp writes one mask word. Inactive lanes contribute neither nulls nor errors.
+  constexpr int warp_size = cuda::std::numeric_limits<bitmask_type>::digits;
+  static_assert(block_size % warp_size == 0);
+  __shared__ uint32_t warp_status[block_size / warp_size];
+  auto const nulls  = __ballot_sync(0xffffffff, row < size && (!valid || overflow));
+  auto const errors = null_on_overflow ? 0u : __ballot_sync(0xffffffff, overflow);
+  if (tid % warp_size == 0) {
+    if (validity && row < size) { validity[row / warp_size] = ~nulls; }
+    // Only nonempty error masks have a first row. Row zero is a valid error index.
+    warp_status[tid / warp_size] = null_on_overflow ? cuda::std::popcount(nulls)
+                                   : errors
+                                     ? static_cast<uint32_t>(row + cuda::std::countr_zero(errors))
+                                     : UINT32_MAX;
+  }
+  __syncthreads();
+
+  // Combine the warp counts or first errors before touching the shared global status.
+  if (tid == 0) {
+    uint32_t block_status = null_on_overflow ? 0 : UINT32_MAX;
+    for (auto const entry : warp_status) {
+      block_status = null_on_overflow ? block_status + entry : cuda::std::min(block_status, entry);
+    }
+    cuda::atomic_ref<uint32_t, cuda::thread_scope_device> global_status{*status};
+    if (null_on_overflow) {
+      if (block_status != 0) { global_status.fetch_add(block_status, cuda::memory_order_relaxed); }
+    } else if (block_status != UINT32_MAX &&
+               block_status < global_status.load(cuda::memory_order_relaxed)) {
+      global_status.fetch_min(block_status, cuda::memory_order_relaxed);
     }
   }
 }
@@ -992,6 +1009,7 @@ std::unique_ptr<column> make_decimal(column_view const& input,
                                      cuda::stream_ref stream,
                                      cuda::mr::device_resource_ref mr)
 {
+  SRJ_FUNC_RANGE();
   JNI_EXPECTS(input.type().id() == type_id::INT64, "Expected INT64 input", std::invalid_argument);
   JNI_EXPECTS(precision >= 1 && precision <= 38, "Invalid precision", std::invalid_argument);
   JNI_EXPECTS(scale >= -38 && scale <= precision, "Invalid Spark scale", std::invalid_argument);
@@ -1018,15 +1036,15 @@ std::unique_ptr<column> make_decimal(column_view const& input,
   auto launch = [&](auto* data) {
     constexpr int threads = 256;
     auto const blocks     = 1 + (input.size() - 1) / threads;
-    make_decimal_kernel<<<blocks, threads, 0, stream.get()>>>(input.data<int64_t>(),
-                                                              input.null_mask(),
-                                                              input.offset(),
-                                                              input.size(),
-                                                              bound,
-                                                              data,
-                                                              out.null_mask(),
-                                                              null_on_overflow,
-                                                              d_status.data());
+    make_decimal_kernel<threads><<<blocks, threads, 0, stream.get()>>>(input.data<int64_t>(),
+                                                                       input.null_mask(),
+                                                                       input.offset(),
+                                                                       input.size(),
+                                                                       bound,
+                                                                       data,
+                                                                       out.null_mask(),
+                                                                       null_on_overflow,
+                                                                       d_status.data());
     JNI_CHECK_CUDA(stream.get());
   };
   switch (id) {

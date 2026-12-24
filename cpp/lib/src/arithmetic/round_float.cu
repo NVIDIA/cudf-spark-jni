@@ -161,14 +161,14 @@ std::unique_ptr<cudf::column> round_with(cudf::column_view const& input,
   // At -39 every finite FLOAT rounds to zero. At +45 the step is smaller than even
   // the subnormal spacing. Bound the exponent before taking its magnitude.
   if constexpr (std::is_same_v<T, float>) { decimal_places = std::clamp(decimal_places, -39, 45); }
-  double const n = std::pow(10.0, std::abs(static_cast<double>(decimal_places)));
+  double const factor = std::pow(10.0, std::abs(static_cast<double>(decimal_places)));
 
   thrust::transform(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
                     input.begin<T>(),
                     input.end<T>(),
                     out_view.begin<T>(),
-                    [n, normalize] __device__(T value) {
-                      auto const rounded = Functor{n}(value);
+                    [round_value = Functor{factor}, normalize] __device__(T value) mutable {
+                      auto const rounded = round_value(value);
                       return normalize && rounded == T{0} ? T{0} : rounded;
                     });
 
@@ -218,7 +218,6 @@ static std::unique_ptr<cudf::column> round_impl(cudf::column_view const& input,
                                                 cuda::stream_ref stream,
                                                 cuda::mr::device_resource_ref mr)
 {
-  SRJ_FUNC_RANGE();
   JNI_EXPECTS(cudf::is_numeric(input.type()) || cudf::is_fixed_point(input.type()),
               "Only integral/floating point/fixed point currently supported.");
 
@@ -237,6 +236,7 @@ std::unique_ptr<cudf::column> round(cudf::column_view const& input,
                                     cuda::stream_ref stream,
                                     cuda::mr::device_resource_ref mr)
 {
+  SRJ_FUNC_RANGE();
   return round_impl(input, decimal_places, method, false, stream, mr);
 }
 
@@ -378,16 +378,17 @@ std::unique_ptr<cudf::column> round(cudf::column_view const& input,
                                     cuda::stream_ref stream,
                                     cuda::mr::device_resource_ref mr)
 {
-  return cudf_spark_jni::round(input, decimal_places, method, is_ansi_mode, stream, mr, false);
+  SRJ_FUNC_RANGE();
+  return cudf_spark_jni::round(input, decimal_places, method, is_ansi_mode, false, stream, mr);
 }
 
 std::unique_ptr<cudf::column> round(cudf::column_view const& input,
                                     int32_t decimal_places,
                                     cudf::rounding_method method,
                                     bool is_ansi_mode,
+                                    bool normalize_negative_zero,
                                     cuda::stream_ref stream,
-                                    cuda::mr::device_resource_ref mr,
-                                    bool normalize_negative_zero)
+                                    cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 

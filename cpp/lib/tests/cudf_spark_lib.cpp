@@ -25,6 +25,7 @@
 #include <cudf/scalar/scalar_factories.hpp>
 #include <cudf/strings/convert/convert_fixed_point.hpp>
 #include <cudf/utilities/bit.hpp>
+#include <cudf/utilities/default_stream.hpp>
 #include <cudf/utilities/error.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 
@@ -47,6 +48,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -378,7 +380,7 @@ TEST_F(NativeRoundTests, NormalizeNegativeZero)
 {
   auto stream    = cuda::stream{cuda::device_ref{rmm::get_current_cuda_device().value()}};
   auto output_mr = rmm::mr::statistics_resource_adaptor{mr()};
-  auto check     = [&](auto zero) {
+  auto check     = [&stream, &output_mr](auto zero) {
     using T        = decltype(zero);
     auto const inf = std::numeric_limits<T>::infinity();
     auto const nan = std::numeric_limits<T>::quiet_NaN();
@@ -386,21 +388,24 @@ TEST_F(NativeRoundTests, NormalizeNegativeZero)
       {T{1}, -zero, T(-0.001), nan, inf, -inf, T{-20}, T{1}}, {1, 1, 1, 1, 1, 1, 1, 0});
     auto slice = cudf::slice(input, {1, 8}).front();
     for (auto method : {cudf::rounding_method::HALF_UP, cudf::rounding_method::HALF_EVEN}) {
-      auto base = cudf_spark_jni::round(slice, 2, method);
+      auto base = cudf_spark_jni::round(slice, 0, method);
       EXPECT_TRUE(std::signbit(cudf::test::to_host<T>(*base).first[0]));
-      auto original = cudf_spark_jni::round(slice, 2, method, false);
+      auto original = cudf_spark_jni::round(slice, 0, method, false);
       EXPECT_TRUE(std::signbit(cudf::test::to_host<T>(*original).first[0]));
+      auto normalized = cudf_spark_jni::round(slice, 0, method, false, true);
+      EXPECT_FALSE(std::signbit(cudf::test::to_host<T>(*normalized).first[0]));
       cudf::get_default_stream().sync();
       for (auto places : {-1, 0, 2}) {
         for (auto normalize : {false, true}) {
           auto result =
-            cudf_spark_jni::round(slice, places, method, true, stream, output_mr, normalize);
+            cudf_spark_jni::round(slice, places, method, true, normalize, stream, output_mr);
           stream.sync();
           EXPECT_EQ(output_mr.get_bytes_counter().value, result->alloc_size());
           auto [data, mask] = cudf::test::to_host<T>(*result);
           for (int i : {0, 1}) {
             EXPECT_EQ(data[i], zero);
-            EXPECT_EQ(std::signbit(data[i]), !normalize);
+            EXPECT_EQ(std::signbit(data[i]),
+                      !normalize && (places == 0 || std::is_same_v<T, double>));
           }
           EXPECT_TRUE(std::isnan(data[2]));
           EXPECT_EQ(data[3], inf);
