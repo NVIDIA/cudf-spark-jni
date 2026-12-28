@@ -47,6 +47,8 @@
 #include <thrust/sort.h>
 #include <thrust/unique.h>
 
+#include <algorithm>
+#include <cstddef>
 #include <limits>
 
 namespace cudf_spark_jni {
@@ -61,7 +63,7 @@ template <bool has_nulls>
 __global__ void filter_join_indices_kernel(
   cudf::size_type const* __restrict__ left_indices,
   cudf::size_type const* __restrict__ right_indices,
-  cudf::size_type num_pairs,
+  std::size_t num_pairs,
   cudf::table_device_view left_table,
   cudf::table_device_view right_table,
   cudf::ast::detail::expression_device_view device_expression_data,
@@ -76,10 +78,10 @@ __global__ void filter_join_indices_kernel(
   auto evaluator = cudf::ast::detail::expression_evaluator<has_nulls>(
     left_table, right_table, device_expression_data);
 
-  auto const idx    = cuda::gpu_thread.index_as<cudf::thread_index_type>(cuda::grid).x;
-  auto const stride = cuda::gpu_thread.dims_as<cudf::thread_index_type>(cuda::grid).x;
+  auto const idx    = cuda::gpu_thread.index_as<std::size_t>(cuda::grid).x;
+  auto const stride = cuda::gpu_thread.dims_as<std::size_t>(cuda::grid).x;
 
-  for (cudf::thread_index_type i = idx; i < num_pairs; i += stride) {
+  for (auto i = idx; i < num_pairs; i += stride) {
     auto output_dest                = cudf::ast::detail::value_expression_result<bool, has_nulls>();
     cudf::size_type const left_idx  = left_indices[i];
     cudf::size_type const right_idx = right_indices[i];
@@ -133,7 +135,10 @@ filter_by_conditional_impl(cudf::device_span<cudf::size_type const> left_indices
       block_size = 32;  // minimal reasonable size
     }
   }
-  cudf::size_type const grid_size = (num_pairs + block_size - 1) / block_size;
+  // A gather map can contain more than INT32_MAX pairs even though each row index is
+  // 32-bit. Cap only the grid's x dimension and let the grid-stride loop cover the rest.
+  auto const grid_size = static_cast<unsigned int>(
+    std::min<std::size_t>(1 + (num_pairs - 1) / block_size, std::numeric_limits<int>::max()));
   auto const shmem_size = static_cast<size_t>(block_size) * static_cast<size_t>(per_thread_bytes);
 
   filter_join_indices_kernel<has_nulls>
@@ -148,12 +153,13 @@ filter_by_conditional_impl(cudf::device_span<cudf::size_type const> left_indices
   // Surface any kernel launch errors immediately
   JNI_CUDA_TRY(cudaPeekAtLastError());
 
-  // Count the number of true values in the mask
+  // Size and compact the output with the same predicate.
+  auto const keep = cuda::std::identity{};
   auto const num_matches =
-    thrust::count(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
-                  keep_mask.begin(),
-                  keep_mask.end(),
-                  true);
+    thrust::count_if(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
+                     keep_mask.begin(),
+                     keep_mask.end(),
+                     keep);
 
   // Allocate output buffers
   auto out_left_indices =
@@ -170,7 +176,7 @@ filter_by_conditional_impl(cudf::device_span<cudf::size_type const> left_indices
                   input_iter + num_pairs,
                   keep_mask.begin(),
                   output_iter,
-                  cuda::std::identity{});
+                  keep);
 
   return {std::move(out_left_indices), std::move(out_right_indices)};
 }
@@ -343,7 +349,7 @@ std::pair<rmm::device_uvector<bool>, cudf::size_type> compute_side_match_info(
 void populate_outer_result(cudf::size_type table_size,
                            rmm::device_uvector<bool> const& has_match,
                            cudf::size_type num_unmatched,
-                           cudf::size_type unmatched_offset,
+                           std::size_t unmatched_offset,
                            cuda::device_buffer<cudf::size_type>& out_indices,
                            cuda::device_buffer<cudf::size_type>& out_other_indices,
                            cuda::stream_ref stream)

@@ -17,8 +17,12 @@
 package com.nvidia.spark.rapids.jni;
 
 import ai.rapids.cudf.ColumnVector;
+import ai.rapids.cudf.ColumnView;
+import ai.rapids.cudf.Cuda;
+import ai.rapids.cudf.DeviceMemoryBuffer;
 import ai.rapids.cudf.GatherMap;
 import ai.rapids.cudf.HostColumnVector;
+import ai.rapids.cudf.Rmm;
 import ai.rapids.cudf.Table;
 import ai.rapids.cudf.ast.BinaryOperation;
 import ai.rapids.cudf.ast.BinaryOperator;
@@ -34,6 +38,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 public class JoinPrimitivesTest {
 
@@ -168,15 +173,17 @@ public class JoinPrimitivesTest {
       String message) {
     
     long expectedSize = expected.size();
-    int leftRowCount = (int)gatherMaps[0].getRowCount();
-    int rightRowCount = (int)gatherMaps[1].getRowCount();
+    int leftRowCount = Math.toIntExact(gatherMaps[0].getRowCount());
+    int rightRowCount = Math.toIntExact(gatherMaps[1].getRowCount());
     assertEquals(expectedSize, leftRowCount, message + ": left gather map size mismatch (" + 
       leftRowCount + " != " + expectedSize + ")");
     assertEquals(expectedSize, rightRowCount, message + ": right gather map size mismatch (" + 
       rightRowCount + " != " + expectedSize + ")");
 
-    try (HostColumnVector leftHost = gatherMaps[0].toColumnView(0, leftRowCount).copyToHost();
-         HostColumnVector rightHost = gatherMaps[1].toColumnView(0, rightRowCount).copyToHost()) {
+    try (ColumnView leftView = gatherMaps[0].toColumnView(0, leftRowCount);
+         ColumnView rightView = gatherMaps[1].toColumnView(0, rightRowCount);
+         HostColumnVector leftHost = leftView.copyToHost();
+         HostColumnVector rightHost = rightView.copyToHost()) {
       
       Set<Map.Entry<Integer, Integer>> actual = gatherMapPairToSet(leftHost, rightHost,
         leftTableSize, rightTableSize);
@@ -405,6 +412,40 @@ public class JoinPrimitivesTest {
         for (GatherMap gm : equalityMaps) {
           if (gm != null) gm.close();
         }
+      }
+    }
+  }
+
+  @Test
+  void testFilterGatherMapsByASTBeyondIntMax() {
+    // Share one 8 GiB input between both sides, plus a 2 GiB mask and temporary storage.
+    long required = 12L << 30;
+    assumeTrue(Cuda.memGetInfo().free >= required &&
+        (!Rmm.isPoolingEnabled() || Rmm.getPoolSize() - Rmm.getTotalBytesAllocated() >= required),
+        "Filtering more than INT_MAX pairs requires 12 GiB of available device memory");
+
+    long numPairs = Integer.MAX_VALUE + 2L;
+    long bytes = numPairs * Integer.BYTES;
+    BinaryOperation expr = new BinaryOperation(BinaryOperator.GREATER,
+        new ColumnReference(0, TableReference.LEFT),
+        new ColumnReference(0, TableReference.RIGHT));
+    try (ColumnVector leftData = ColumnVector.fromInts(0, 1);
+         ColumnVector rightData = ColumnVector.fromInts(0, 0);
+         Table left = new Table(leftData);
+         Table right = new Table(rightData);
+         CompiledExpression condition = expr.compile();
+         GatherMap input = new GatherMap(DeviceMemoryBuffer.allocate(bytes))) {
+      // Only the pair at offset 2^31 matches. Set the low byte of its INT32 index to 1.
+      Cuda.memset(input.getBufferAddress(), (byte) 0, bytes);
+      Cuda.memset(input.getBufferAddress() + bytes - Integer.BYTES, (byte) 1, 1);
+
+      GatherMap[] filtered = JoinPrimitives.filterGatherMapsByAST(
+          input, input, left, right, condition);
+      try {
+        assertGatherMapPairs(filtered, left.getRowCount(), right.getRowCount(),
+            pairSet(pair(1, 1)), "AST match beyond INT_MAX");
+      } finally {
+        Arms.closeAll(filtered);
       }
     }
   }
