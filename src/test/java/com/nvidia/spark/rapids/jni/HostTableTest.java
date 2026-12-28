@@ -799,14 +799,10 @@ public class HostTableTest {
         ColumnView[] views = columns[i].splitAsViews(start, end);
         views[0].close();
         views[2].close();
-        try {
-          slices[i] = ColumnVector.fromViewWithContiguousAllocation(views[1].getNativeView(),
-              placeholder);
-        } catch (Throwable t) {
-          views[1].close();
-          throw t;
-        }
-        // slices[i] now owns the view handle, so views[1] must not be closed.
+        // The factory owns the view handle from here on, and frees it itself if it throws, so
+        // views[1] must never be closed.
+        slices[i] = ColumnVector.fromViewWithContiguousAllocation(views[1].getNativeView(),
+            placeholder);
       }
       return new Table(slices);
     } finally {
@@ -827,16 +823,10 @@ public class HostTableTest {
     // As in sliceTable, the view handle is handed to a ColumnVector so it can go in a Table.
     try (DeviceMemoryBuffer placeholder = DeviceMemoryBuffer.allocate(1)) {
       ColumnView struct = ColumnView.makeStructView(children);
-      ColumnVector structVector;
-      try {
-        structVector = ColumnVector.fromViewWithContiguousAllocation(struct.getNativeView(),
-            placeholder);
-      } catch (Throwable t) {
-        struct.close();
-        throw t;
-      }
-      // structVector now owns the view handle, so struct must not be closed.
-      try (ColumnVector v = structVector) {
+      // The factory owns the view handle from here on, and frees it itself if it throws, so
+      // struct must never be closed.
+      try (ColumnVector v = ColumnVector.fromViewWithContiguousAllocation(struct.getNativeView(),
+          placeholder)) {
         return new Table(v);
       }
     }
