@@ -17,7 +17,10 @@
 #include <cudf_test/base_fixture.hpp>
 #include <cudf_test/column_utilities.hpp>
 #include <cudf_test/column_wrapper.hpp>
+#include <cudf_test/cudf_gtest.hpp>
 #include <cudf_test/default_stream.hpp>
+#include <cudf_test/memory_resource_utilities.hpp>
+#include <cudf_test/type_list_utilities.hpp>
 
 #include <cudf/column/column.hpp>
 #include <cudf/column/column_view.hpp>
@@ -26,16 +29,20 @@
 #include <cudf/utilities/error.hpp>
 
 #include <rmm/cuda_stream.hpp>
+#include <rmm/mr/callback_memory_resource.hpp>
+#include <rmm/mr/cuda_async_memory_resource.hpp>
 #include <rmm/mr/statistics_resource_adaptor.hpp>
 
 #include <cuda/std/type_traits>
+#include <cuda/stream>
+#include <cuda_runtime_api.h>
 
 #include <cudf_spark/predicates.hpp>
-#include <gtest/gtest.h>
 
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <vector>
 
 namespace {
@@ -66,7 +73,9 @@ struct Predicates : cudf::test::BaseFixture {
     int const width = left_values.size();
     std::vector<T> left(1);
     std::vector<R> right(3);
-    std::vector<bool> left_valid(1), right_valid(3), valid;
+    std::vector<bool> left_valid(1);
+    std::vector<bool> right_valid(3);
+    std::vector<bool> valid;
     std::vector<Out> values;
     for (int j = 0; j < int(right_values.size()); ++j) {
       for (int i = 0; i < width; ++i) {
@@ -153,25 +162,99 @@ TEST_F(Predicates, MultiBlockValidity)
 {
   for (int const size : {257, 513}) {
     SCOPED_TRACE(size);
-    std::vector<int> values(size), shifted(size);
-    std::vector<bool> valid(size, true);
+    std::vector<int> values(size);
+    std::vector<int> distances(size, 1);
+    std::vector<int> shifted(size);
+    std::vector<bool> left_valid(size, true);
+    std::vector<bool> right_valid(size, true);
+    std::vector<bool> both_valid(size, true);
     for (int i = 0; i < size; ++i) {
       values[i]  = i;
       shifted[i] = i * 2;
     }
     // Straddle warp and block boundaries, including the last partial block.
     for (int const i : {31, 32, 255, 256, 257, 512}) {
-      if (i < size) { valid[i] = false; }
+      if (i < size) { left_valid[i] = false; }
     }
-    col<int> input(values.begin(), values.end(), valid.begin());
-    col<int> expected(shifted.begin(), shifted.end(), valid.begin());
-    check(input, cudf::numeric_scalar<int>{1, true, stream}, op::SHIFT_LEFT, expected);
+    for (int const i : {0, 31, 64, 255, 256, 300}) {
+      if (i < size) { right_valid[i] = false; }
+    }
+    for (int i = 0; i < size; ++i) {
+      both_valid[i] = left_valid[i] && right_valid[i];
+    }
+    col<int> input(values.begin(), values.end(), left_valid.begin());
+    col<int> rhs(distances.begin(), distances.end(), right_valid.begin());
+    col<int> single_expected(shifted.begin(), shifted.end(), left_valid.begin());
+    col<int> pair_expected(shifted.begin(), shifted.end(), both_valid.begin());
+    check(input, cudf::numeric_scalar<int>{1, true, stream}, op::SHIFT_LEFT, single_expected);
+    check(input, rhs, op::SHIFT_LEFT, pair_expected);
   }
+}
+
+TEST_F(Predicates, SingleOperandMaskSkipsCounting)
+{
+  col<float> nullable_raw({9, 1, 2, 3, 4}, {0, 1, 0, 1, 0});
+  auto const nullable = cudf::slice(nullable_raw, {1, 5}).front();
+  col<float> non_null{2, 2, 2, 2};
+  col<float> valid_masked({2, 2, 2, 2}, {1, 1, 1, 1});
+  cudf::numeric_scalar<float> scalar{2, true, stream};
+  col<bool> lhs_expected({true, false, false, false}, {1, 0, 1, 0});
+  col<bool> rhs_expected({false, false, true, false}, {1, 0, 1, 0});
+  col<bool> both_expected({false, false, false, false}, {1, 0, 1, 0});
+  cudf::test::get_default_stream().sync();
+  stream.synchronize();
+
+  rmm::mr::cuda_async_memory_resource upstream;
+  cuda::stream_ref const expected_stream{stream};
+  auto allocate = [&upstream, expected_stream](
+                    cuda::stream_ref active, auto bytes, auto align, auto) {
+    EXPECT_EQ(active.get(), expected_stream.get());
+    auto ptr = upstream.allocate(active, bytes, align);
+    EXPECT_CUDA_SUCCEEDED(cudaMemsetAsync(ptr, 0xff, bytes, active.get()));
+    return ptr;
+  };
+  auto deallocate = [&upstream, expected_stream](
+                      cuda::stream_ref active, auto ptr, auto bytes, auto align, auto) {
+    EXPECT_EQ(active.get(), expected_stream.get());
+    upstream.deallocate(active, ptr, bytes, align);
+  };
+  auto verify =
+    [&allocate, &deallocate, this](
+      cudf::column_view lhs, auto const& rhs, cudf::column_view expected, bool expect_counting) {
+      rmm::mr::callback_memory_resource temporary_checked{allocate, deallocate};
+      rmm::mr::callback_memory_resource output_checked{allocate, deallocate};
+      auto temporary_mr = rmm::mr::statistics_resource_adaptor{temporary_checked};
+      auto output_mr    = rmm::mr::statistics_resource_adaptor{output_checked};
+      std::unique_ptr<cudf::column> result;
+      {
+        cudf::test::scoped_current_device_resource scope{temporary_mr};
+        result = spark_binary_operation(lhs, rhs, op::LESS, stream, output_mr);
+        stream.synchronize();
+      }
+      if (expect_counting) {
+        EXPECT_GT(temporary_mr.get_bytes_counter().total, 0);
+      } else {
+        EXPECT_EQ(temporary_mr.get_bytes_counter().total, 0);
+      }
+      EXPECT_EQ(temporary_mr.get_bytes_counter().value, 0);
+      EXPECT_EQ(output_mr.get_bytes_counter().value, result->alloc_size());
+      EXPECT_EQ(expected.null_count(), result->null_count());
+      CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *result);
+      result.reset();
+      stream.synchronize();
+      EXPECT_EQ(output_mr.get_bytes_counter().value, 0);
+    };
+
+  verify(nullable, scalar, lhs_expected, false);
+  verify(nullable, non_null, lhs_expected, false);
+  verify(nullable, valid_masked, lhs_expected, false);
+  verify(non_null, nullable, rhs_expected, false);
+  verify(nullable, nullable, both_expected, true);
 }
 
 template <typename T>
 struct Coalesce : Predicates {};
-using NumericTypes = ::testing::Types<int8_t, int16_t, int32_t, int64_t, float, double>;
+using NumericTypes = cudf::test::Types<int8_t, int16_t, int32_t, int64_t, float, double>;
 TYPED_TEST_SUITE(Coalesce, NumericTypes);
 
 TYPED_TEST(Coalesce, ColumnAndScalar)

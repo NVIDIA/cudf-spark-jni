@@ -23,6 +23,7 @@
 #include <cudf/column/column_device_view.cuh>
 #include <cudf/column/column_factories.hpp>
 #include <cudf/column/column_view.hpp>
+#include <cudf/null_mask.hpp>
 #include <cudf/replace.hpp>
 #include <cudf/scalar/scalar.hpp>
 #include <cudf/types.hpp>
@@ -38,7 +39,7 @@
 #include <cuda/std/cmath>
 #include <cuda/std/optional>
 #include <cuda/std/type_traits>
-#include <cuda/stream_ref>
+#include <cuda/stream>
 
 #include <cudf_spark/predicates.hpp>
 
@@ -144,21 +145,25 @@ std::unique_ptr<cudf::column> apply(
   auto const result = compare ? cudf::data_type{id::BOOL8} : type;
   int const size    = lhs.size();
   if (!size) return cudf::make_empty_column(result);
-  bool nullable = lhs.has_nulls();
   if constexpr (cuda::std::is_same_v<RHS, cudf::scalar>) {
     if (!rhs.is_valid(stream)) {
       if (kind == op::EQUAL_NULL_SAFE) return cudf::is_null(lhs, stream, mr);
       return cudf::make_numeric_column(result, size, state::ALL_NULL, stream, mr);
     }
-  } else {
-    nullable = nullable || rhs.has_nulls();
   }
-  nullable = nullable && kind != op::EQUAL_NULL_SAFE;
-  auto out = cudf::make_numeric_column(
-    result, size, nullable ? state::UNINITIALIZED : state::UNALLOCATED, stream, mr);
+  bool const lhs_nulls         = kind != op::EQUAL_NULL_SAFE && lhs.has_nulls();
+  bool rhs_nulls               = false;
+  view_type const* mask_source = lhs_nulls ? &lhs : nullptr;
+  if constexpr (!cuda::std::is_same_v<RHS, cudf::scalar>) {
+    rhs_nulls = kind != op::EQUAL_NULL_SAFE && rhs.has_nulls();
+    if (rhs_nulls) { mask_source = lhs_nulls ? nullptr : &rhs; }
+  }
+  bool const count_nulls = lhs_nulls && rhs_nulls;
+  auto out               = cudf::make_numeric_column(
+    result, size, count_nulls ? state::UNINITIALIZED : state::UNALLOCATED, stream, mr);
   auto view = out->mutable_view();
   std::optional<rmm::device_scalar<int>> count;
-  if (nullable) { count.emplace(stream).set_value_to_zero_async(stream); }
+  if (count_nulls) { count.emplace(stream).set_value_to_zero_async(stream); }
   auto* valid_count = count ? count->data() : nullptr;
   auto launch =
     [&lhs, &rhs, stream, kind, size, &view, valid_count]<typename T, typename R, typename Out>() {
@@ -174,7 +179,9 @@ std::unique_ptr<cudf::column> apply(
     case id::INT32: launch.template operator()<int32_t, int32_t, int32_t>(); break;
     default: launch.template operator()<int64_t, int32_t, int64_t>();
   }
-  if (count) {
+  if (mask_source) {
+    out->set_null_mask(cudf::copy_bitmask(*mask_source, stream, mr), mask_source->null_count());
+  } else if (count) {
     // Keep the count readback off pageable host memory.
     cuda::host_buffer<int> host_count(stream, cudf::get_pinned_memory_resource(), 1, cuda::no_init);
     JNI_CUDA_TRY(memcpy_async(host_count.data(), valid_count, sizeof(int), stream));
