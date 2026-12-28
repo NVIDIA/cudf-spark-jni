@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <cudf/column/column.hpp>
 #include <cudf/column/column_view.hpp>
 #include <cudf/table/table.hpp>
 #include <cudf/utilities/default_stream.hpp>
@@ -25,22 +26,24 @@
 #include <cuda/stream>
 
 #include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <utility>
 
-namespace cudf::jni {
+namespace cudf_spark_jni {
 
 /**
  * @brief Construct Spark decimals from unscaled INT64 values, preserving nulls.
  *
  * @param input Unscaled INT64 values
  * @param precision Number of digits, from 1 to 38
- * @param scale Spark scale, from -38 to precision (negated for cuDF)
+ * @param scale Spark scale, greater than INT32_MIN and at most precision (negated for cuDF)
  * @param null_on_overflow If true, replace out-of-range values with nulls
  * @param stream CUDA stream for allocations and computation
  * @param mr Device memory resource for the returned column
  * @return DECIMAL32 for up to 9 digits, DECIMAL64 through 18, otherwise DECIMAL128
  * @throws std::invalid_argument for invalid input type, precision or scale
- * @throws cudf_spark_jni::exception_with_row_index at the first overflow if null_on_overflow is
- * false
+ * @throws exception_with_row_index at the first overflow if null_on_overflow is false
  */
 std::unique_ptr<cudf::column> make_decimal(
   cudf::column_view const& input,
@@ -49,6 +52,10 @@ std::unique_ptr<cudf::column> make_decimal(
   bool null_on_overflow,
   cuda::stream_ref stream          = cudf::get_default_stream(),
   cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
+
+}  // namespace cudf_spark_jni
+
+namespace cudf::jni {
 
 /**
  * Spark-compatible DECIMAL128 arithmetic operations returning a 2-column table

@@ -13,7 +13,7 @@
 
 The standalone C++ API is **experimental / provisional**.
 
-- Public headers are installed under `<cudf_spark/...>` via an explicit 8-header `FILE_SET HEADERS` allowlist, while existing symbols currently span `cudf_spark_jni::*` and `cudf::jni::*` (`decimal_utils.hpp`) pending follow-up namespace unification ([#5721](https://github.com/NVIDIA/cudf-spark-jni/issues/5721)).
+- Public headers are installed under `<cudf_spark/...>` via an explicit 8-header `FILE_SET HEADERS` allowlist; new APIs use `cudf_spark_jni::*` while legacy `decimal_utils.hpp` symbols remain in `cudf::jni::*` pending follow-up namespace unification ([#5721](https://github.com/NVIDIA/cudf-spark-jni/issues/5721)).
 
 ## Building and Installing Standalone (`cmake -S cpp/lib`)
 
@@ -84,8 +84,8 @@ cmake --build build -j
 |---|---|
 | `<cudf_spark/case_when.hpp>` | `cudf_spark_jni::select_first_true_index` (first true `CASE WHEN` predicate per row) |
 | `<cudf_spark/multiply.hpp>` | `cudf_spark_jni::multiply` (Column-Column, Column-Scalar, Scalar-Column for `INT8`, `INT16`, `INT32`, `INT64`, `FLOAT32`, `FLOAT64`) |
-| `<cudf_spark/decimal_utils.hpp>` | `cudf::jni::multiply_decimal128` (plus `divide_decimal128`, `integer_divide_decimal128`, `remainder_decimal128`, `add_decimal128`, `sub_decimal128`, `floating_point_to_decimal`) |
-| `<cudf_spark/round_float.hpp>` | `cudf_spark_jni::round` (`HALF_UP` for Spark `round`, `HALF_EVEN` for Spark `bround`, supporting integral, floating-point, and fixed-point columns with optional ANSI overflow checking) |
+| `<cudf_spark/decimal_utils.hpp>` | `cudf_spark_jni::make_decimal` (single-pass `INT64` to `DECIMAL32`/`DECIMAL64`/`DECIMAL128` with ANSI or null-on-overflow bounds checking); `cudf::jni::multiply_decimal128` (plus `divide_decimal128`, `integer_divide_decimal128`, `remainder_decimal128`, `add_decimal128`, `sub_decimal128`, `floating_point_to_decimal`) |
+| `<cudf_spark/round_float.hpp>` | `cudf_spark_jni::round` (`HALF_UP` for Spark `round`, `HALF_EVEN` for Spark `bround`, supporting integral, floating-point, and fixed-point columns with optional ANSI overflow checking and optional floating-point `-0.0` normalization via `normalize_negative_zero`) |
 | `<cudf_spark/get_json_object.hpp>` | `cudf_spark_jni::get_json_object` and `cudf_spark_jni::get_json_object_multiple_paths` accept parsed instructions. `cudf_spark_jni::get_json_object_from_path` and `cudf_spark_jni::get_json_object_from_paths` accept Spark JSONPath strings. Malformed paths, bare object wildcards and indices above INT32_MAX produce nulls. String paths follow `parse_json_path` and throw `std::invalid_argument` on excess depth. After `stream` and `mr`, pass `allow_quoted_question_mark=false` for Spark 3.x syntax. Only the instruction API `get_json_object_multiple_paths` accepts `named_field_match_policy::LAST_NON_NULL` for top-level named fields. |
 | `<cudf_spark/json_path.hpp>` | `cudf_spark_jni::inspect_json_path`, `cudf_spark_jni::parse_json_path` (Spark-compatible `get_json_object` `JSONPath` parser) |
 | `<cudf_spark/exception_with_row_index.hpp>` | `cudf_spark_jni::exception_with_row_index` thrown in ANSI mode with the first offending row index |
@@ -152,16 +152,21 @@ if (is_ansi_mode) {
 ```cpp
 #include <cudf_spark/round_float.hpp>
 
-// Spark round(col, scale) -> HALF_UP
-auto rounded = cudf_spark_jni::round(
-  input_view, decimal_places, cudf::rounding_method::HALF_UP, is_ansi_mode, stream, mr);
+// Spark round(col, scale) -> HALF_UP with floating-point -0.0 normalized to +0.0
+auto rounded = cudf_spark_jni::round(input_view,
+                                     decimal_places,
+                                     cudf::rounding_method::HALF_UP,
+                                     is_ansi_mode,
+                                     /*normalize_negative_zero=*/true,
+                                     stream,
+                                     mr);
 
-// Spark bround(col, scale) -> HALF_EVEN
+// Spark bround(col, scale) -> HALF_EVEN (omit normalize_negative_zero or pass false to preserve -0.0)
 auto brounded = cudf_spark_jni::round(
   input_view, decimal_places, cudf::rounding_method::HALF_EVEN, is_ansi_mode, stream, mr);
 ```
 
-> **Note (Kernel Primitive Scope)**: `cudf_spark_jni::round` is a low-level kernel primitive and does not include every Spark-specific host edge case currently handled in `cudf-spark`'s Scala expression layer (`GpuRoundBase`)—for example, non-ANSI `INT64` `scale = -19` overflow wrapping (`6000000000000000000` rounds to `0` in `libcudf` vs. `-8446744073709551616` in Spark), floating-point `-0.0` normalization and extreme `decimal_places` handling, or Catalyst Decimal output precision/scale adjustments.
+> **Note (Kernel Primitive Scope)**: `cudf_spark_jni::round` supports in-kernel floating-point `-0.0` normalization when `normalize_negative_zero = true` (while the overloads without `normalize_negative_zero` preserve existing sign behavior). Host-layer edge cases currently handled in `cudf-spark`'s Scala expression layer (`GpuRoundBase`)—such as non-ANSI `INT64` `scale = -19` overflow wrapping (`6000000000000000000` rounds to `0` in `libcudf` vs. `-8446744073709551616` in Spark), extreme `decimal_places` handling for `FLOAT64`, and Catalyst Decimal output precision/scale adjustments—remain outside this primitive.
 
 ### 4. `CASE WHEN`
 
