@@ -35,8 +35,7 @@
 #include <unordered_set>
 #include <vector>
 
-namespace rapids {
-namespace jni {
+namespace cudf_spark_jni {
 
 namespace pq = cudf::io::parquet;
 
@@ -47,7 +46,7 @@ namespace pq = cudf::io::parquet;
 // for one readAndFilter invocation.
 class column_name_normalizer {
  public:
-  column_name_normalizer(JNIEnv* env, jclass footer_class, bool ignore_case)
+  column_name_normalizer(JNIEnv* env, jclass footer_class, bool const ignore_case)
     : env(env), footer_class(footer_class), ignore_case(ignore_case)
   {
   }
@@ -835,8 +834,7 @@ void filter_columns(std::vector<pq::RowGroup>& groups, std::vector<int>& chunk_f
   }
 }
 
-}  // namespace jni
-}  // namespace rapids
+}  // namespace cudf_spark_jni
 
 extern "C" {
 
@@ -861,7 +859,7 @@ Java_com_nvidia_spark_rapids_jni_ParquetFooter_readAndFilter(JNIEnv* env,
     // We don't support encrypted parquet...
     // Parse leniently (thrift_mismatch_policy::COMPAT): skip a known field whose wire type does
     // not match cudf's schema (footer forward-compat) rather than rejecting real files that use it.
-    auto meta = std::make_unique<rapids::jni::pq::FileMetaData>(
+    auto meta = std::make_unique<cudf_spark_jni::pq::FileMetaData>(
       cudf::io::parquet::experimental::read_parquet_footer_bytes(
         std::span<uint8_t const>(std::bit_cast<uint8_t const*>(buffer), len),
         cudf::io::parquet::experimental::thrift_mismatch_policy::COMPAT));
@@ -871,21 +869,21 @@ Java_com_nvidia_spark_rapids_jni_ParquetFooter_readAndFilter(JNIEnv* env,
     cudf::jni::native_jintArray n_num_children(env, num_children);
     cudf::jni::native_jintArray n_tags(env, tags);
 
-    std::vector<rapids::jni::Tag> tags(n_tags.size());
+    std::vector<cudf_spark_jni::Tag> tags(n_tags.size());
     for (int i = 0; i < n_tags.size(); i++) {
-      tags[i] = static_cast<rapids::jni::Tag>(n_tags[i]);
+      tags[i] = static_cast<cudf_spark_jni::Tag>(n_tags[i]);
     }
 
-    rapids::jni::column_pruner pruner(n_filter_col_names.as_cpp_vector(),
-                                      std::vector(n_num_children.begin(), n_num_children.end()),
-                                      tags,
-                                      parent_num_children);
-    rapids::jni::column_name_normalizer normalize_name(env, footer_class, ignore_case);
+    cudf_spark_jni::column_pruner pruner(n_filter_col_names.as_cpp_vector(),
+                                         std::vector(n_num_children.begin(), n_num_children.end()),
+                                         tags,
+                                         parent_num_children);
+    cudf_spark_jni::column_name_normalizer normalize_name(env, footer_class, ignore_case);
     auto filter = pruner.filter_schema(meta->schema, normalize_name);
 
     if (filter) {
       std::size_t new_schema_size = filter->schema_map.size();
-      std::vector<rapids::jni::pq::SchemaElement> new_schema(new_schema_size);
+      std::vector<cudf_spark_jni::pq::SchemaElement> new_schema(new_schema_size);
       for (std::size_t i = 0; i < new_schema_size; ++i) {
         int orig_index             = filter->schema_map[i];
         int new_num_children       = filter->schema_num_children[i];
@@ -894,7 +892,7 @@ Java_com_nvidia_spark_rapids_jni_ParquetFooter_readAndFilter(JNIEnv* env,
       }
       meta->schema = std::move(new_schema);
       if (meta->column_orders.has_value()) {
-        std::vector<rapids::jni::pq::ColumnOrder> new_order;
+        std::vector<cudf_spark_jni::pq::ColumnOrder> new_order;
         for (auto it = filter->chunk_map.begin(); it != filter->chunk_map.end(); ++it) {
           new_order.push_back((*meta->column_orders)[*it]);
         }
@@ -902,12 +900,12 @@ Java_com_nvidia_spark_rapids_jni_ParquetFooter_readAndFilter(JNIEnv* env,
       }
     }
     // Build the footer wrapper that pairs metadata with row index offsets.
-    auto footer  = std::make_unique<rapids::jni::parquet_footer_with_row_group_offsets>();
+    auto footer  = std::make_unique<cudf_spark_jni::parquet_footer_with_row_group_offsets>();
     footer->meta = std::move(meta);
 
     // Filter row groups by byte range and compute file-global row index offsets.
     if (part_length >= 0) {
-      auto filtered = rapids::jni::filter_groups(*footer->meta, part_offset, part_length);
+      auto filtered = cudf_spark_jni::filter_groups(*footer->meta, part_offset, part_length);
       footer->meta->row_groups  = std::move(filtered.groups);
       footer->row_index_offsets = std::move(filtered.row_index_offsets);
     } else {
@@ -918,7 +916,7 @@ Java_com_nvidia_spark_rapids_jni_ParquetFooter_readAndFilter(JNIEnv* env,
         cumulative += rg.num_rows;
       }
     }
-    if (filter) { rapids::jni::filter_columns(footer->meta->row_groups, filter->chunk_map); }
+    if (filter) { cudf_spark_jni::filter_columns(footer->meta->row_groups, filter->chunk_map); }
 
     return cudf::jni::release_as_jlong(footer);
   }
@@ -929,7 +927,7 @@ JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_ParquetFooter_close(JNIE
                                                                             jclass,
                                                                             jlong handle)
 {
-  JNI_TRY { cudf::jni::safe_delete<rapids::jni::parquet_footer_with_row_group_offsets>(handle); }
+  JNI_TRY { cudf::jni::safe_delete<cudf_spark_jni::parquet_footer_with_row_group_offsets>(handle); }
   JNI_CATCH(env, );
 }
 
@@ -939,7 +937,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_ParquetFooter_getNumRow
 {
   JNI_TRY
   {
-    auto* footer = std::bit_cast<rapids::jni::parquet_footer_with_row_group_offsets*>(handle);
+    auto* footer = std::bit_cast<cudf_spark_jni::parquet_footer_with_row_group_offsets*>(handle);
     long ret     = 0;
     for (auto it = footer->meta->row_groups.begin(); it != footer->meta->row_groups.end(); ++it) {
       ret = ret + it->num_rows;
@@ -955,7 +953,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_ParquetFooter_getNumCol
 {
   JNI_TRY
   {
-    auto* footer = std::bit_cast<rapids::jni::parquet_footer_with_row_group_offsets*>(handle);
+    auto* footer = std::bit_cast<cudf_spark_jni::parquet_footer_with_row_group_offsets*>(handle);
     int ret      = 0;
     if (footer->meta->schema.size() > 0) { ret = footer->meta->schema[0].num_children; }
     return ret;
@@ -969,7 +967,7 @@ JNIEXPORT jobject JNICALL Java_com_nvidia_spark_rapids_jni_ParquetFooter_seriali
   SRJ_FUNC_RANGE();
   JNI_TRY
   {
-    auto* footer = std::bit_cast<rapids::jni::parquet_footer_with_row_group_offsets*>(handle);
+    auto* footer = std::bit_cast<cudf_spark_jni::parquet_footer_with_row_group_offsets*>(handle);
     // cudf's writer always emits an inline ColumnChunk.meta_data (the field is non-optional), so a
     // chunk whose source footer omitted it (PARQUET-2078) round-trips with a default-valued
     // meta_data instead of staying absent; downstream readers must locate those columns via the
@@ -1006,7 +1004,7 @@ Java_com_nvidia_spark_rapids_jni_ParquetFooter_getRowIndexOffsets(JNIEnv* env, j
 {
   JNI_TRY
   {
-    auto* footer = std::bit_cast<rapids::jni::parquet_footer_with_row_group_offsets*>(handle);
+    auto* footer = std::bit_cast<cudf_spark_jni::parquet_footer_with_row_group_offsets*>(handle);
     auto const& offsets = footer->row_index_offsets;
     cudf::jni::native_jlongArray result(
       env, std::bit_cast<jlong const*>(offsets.data()), static_cast<int>(offsets.size()));

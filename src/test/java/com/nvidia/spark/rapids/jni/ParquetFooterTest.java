@@ -291,7 +291,7 @@ public class ParquetFooterTest {
   }
 
   @Test
-  void caseInsensitiveUnicodeColumnNames() throws Exception {
+  void testCaseInsensitiveUnicodeColumnNames() throws Exception {
     // Final sigma, dotted I, and a supplementary-plane uppercase Deseret letter.
     String sigma = "\u039F\u0394\u039F\u03A3";
     String dottedI = "\u0130D";
@@ -332,7 +332,7 @@ public class ParquetFooterTest {
   }
 
   @Test
-  void malformedUtf8InUnselectedColumnName() throws Exception {
+  void testMalformedUtf8InUnselectedColumnName() throws Exception {
     List<SchemaElement> schema = Arrays.asList(
         group("schema", 2, null, null),
         leaf(COL_NAME, FieldRepetitionType.OPTIONAL),
@@ -349,7 +349,7 @@ public class ParquetFooterTest {
   }
 
   @Test
-  void preservesAmbiguousSiblingsBeforePruningTheirChildren() throws Exception {
+  void testPreservesAmbiguousSiblingsBeforePruningTheirChildren() throws Exception {
     ParquetFooter.StructElement projected = ParquetFooter.StructElement.builder()
         .addChild(COL_NAME, new ParquetFooter.ValueElement())
         .addChild("K", ParquetFooter.StructElement.builder()
@@ -378,7 +378,7 @@ public class ParquetFooterTest {
   }
 
   @Test
-  void preservesAmbiguousSiblingsBeforeCheckingTheirTypes() throws Exception {
+  void testPreservesAmbiguousSiblingsBeforeCheckingTheirTypes() throws Exception {
     List<SchemaElement> schema = Arrays.asList(
         group("schema", 2, null, null),
         leaf("K", FieldRepetitionType.OPTIONAL),
@@ -397,7 +397,7 @@ public class ParquetFooterTest {
   }
 
   @Test
-  void rejectsNegativeChildCountInsideSelectedStruct() throws Exception {
+  void testRejectsNegativeChildCountInsideSelectedStruct() throws Exception {
     List<SchemaElement> schema = Arrays.asList(
         group("schema", 2, null, null),
         group("s", 3, FieldRepetitionType.OPTIONAL, null),
@@ -418,7 +418,7 @@ public class ParquetFooterTest {
   }
 
   @Test
-  void caseInsensitivePruningFallsBackToScanningWhenIndexCannotBeBuilt() throws Exception {
+  void testCaseInsensitivePruningFallsBackToScanningWhenIndexCannotBeBuilt() throws Exception {
     List<SchemaElement> schema = Arrays.asList(
         group("schema", 3, null, null),
         group("s", 2, FieldRepetitionType.OPTIONAL, null),
@@ -457,7 +457,7 @@ public class ParquetFooterTest {
   }
 
   @Test
-  void malformedUtf8ColumnNames() throws Exception {
+  void testMalformedUtf8ColumnNames() throws Exception {
     List<SchemaElement> schema = Arrays.asList(
         group("schema", 2, null, null),
         leaf(COL_NAME, FieldRepetitionType.OPTIONAL),
@@ -483,7 +483,7 @@ public class ParquetFooterTest {
   }
 
   @Test
-  void malformedUtf8InNestedColumnNames() throws Exception {
+  void testMalformedUtf8InNestedColumnNames() throws Exception {
     List<SchemaElement> schema = Arrays.asList(
         group("schema", 1, null, null),
         group("bad_parent", 2, FieldRepetitionType.OPTIONAL, null),
@@ -508,7 +508,7 @@ public class ParquetFooterTest {
   }
 
   @Test
-  void unicodeColumnNamesInListsAndMaps() throws Exception {
+  void testUnicodeColumnNamesInListsAndMaps() throws Exception {
     String sigma = "\u039F\u0394\u039F\u03A3";
     String lowerSigma = "\u03BF\u03B4\u03BF\u03C2";
     List<SchemaElement> schema = Arrays.asList(
@@ -542,7 +542,7 @@ public class ParquetFooterTest {
   }
 
   @Test
-  void caseInsensitiveNameCollisionsKeepAllFileFields() throws Exception {
+  void testCaseInsensitiveNameCollisionsKeepAllFileFields() throws Exception {
     for (List<String> names : Arrays.asList(
         Arrays.asList("K", "\u212A"),
         Arrays.asList("\u039F\u0394\u039F\u03A3", "\u03BF\u03B4\u03BF\u03C2"))) {
@@ -561,7 +561,7 @@ public class ParquetFooterTest {
   }
 
   @Test
-  void malformedUtf8NameCollisionsKeepAllFileFields() throws Exception {
+  void testMalformedUtf8NameCollisionsKeepAllFileFields() throws Exception {
     List<SchemaElement> schema = Arrays.asList(
         group("schema", 2, null, null),
         leaf("bad_field", FieldRepetitionType.OPTIONAL),
@@ -583,7 +583,7 @@ public class ParquetFooterTest {
   }
 
   @Test
-  void emptyProjectionWithUnicodeColumnNames() throws Exception {
+  void testEmptyProjectionWithUnicodeColumnNames() throws Exception {
     org.apache.parquet.format.FileMetaData meta = makeFooter(makeRowGroup(23, 100, 50));
     meta.getSchema().get(1).setName("\u0130D");
     byte[] footerBytes = serialize(meta);
@@ -600,7 +600,7 @@ public class ParquetFooterTest {
   }
 
   @Test
-  void emptyNestedProjectionWithUnicodeColumnNames() throws Exception {
+  void testEmptyNestedProjectionWithUnicodeColumnNames() throws Exception {
     List<SchemaElement> schema = Arrays.asList(
         group("schema", 2, null, null),
         leaf(COL_NAME, FieldRepetitionType.OPTIONAL),
@@ -782,7 +782,7 @@ public class ParquetFooterTest {
   }
 
   @Test
-  void caseInsensitivePruningKeepsChunkIndexesAfterSkippingNestedGroups() throws Exception {
+  void testCaseInsensitivePruningKeepsChunkIndexesAfterSkippingNestedGroups() throws Exception {
     byte[] bytes = serialize(makeNestedFooter(1234));
     ParquetFooter.ValueElement value = new ParquetFooter.ValueElement();
     ParquetFooter.MapElement map = new ParquetFooter.MapElement(value, value);
@@ -814,7 +814,7 @@ public class ParquetFooterTest {
   }
 
   @Test
-  void ambiguousListOfMapsKeepsAllColumnsInLaterRowGroup() throws Exception {
+  void testAmbiguousListOfMapsKeepsAllColumnsInLaterRowGroup() throws Exception {
     List<SchemaElement> schema = Arrays.asList(
         group("schema", 2, FieldRepetitionType.REQUIRED, null),
         leaf("unused", FieldRepetitionType.OPTIONAL),
