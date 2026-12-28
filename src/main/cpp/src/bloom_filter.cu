@@ -17,7 +17,7 @@
 #include "bloom_filter.hpp"
 #include "cuda_memcpy.hpp"
 #include "definitions.hpp"
-#include "hash/murmur_hash.cuh"
+#include "murmur_hash.cuh"
 #include "nvtx_ranges.hpp"
 
 #include <cudf/column/column_device_view.cuh>

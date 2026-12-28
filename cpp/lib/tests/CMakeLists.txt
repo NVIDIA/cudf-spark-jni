@@ -63,6 +63,7 @@ ConfigureNativeTest(EXCEPTION_WITH_ROW_INDEX PUBLIC_HEADERS_ONLY exception_with_
 ConfigureNativeTest(DEFINITIONS definitions.cu)
 ConfigureNativeTest(UTILITIES utilities.cpp)
 ConfigureNativeTest(DECIMAL_UTILS PUBLIC_HEADERS_ONLY decimal_utils.cpp)
+ConfigureNativeTest(MURMUR_HASH PUBLIC_HEADERS_ONLY murmur_hash.cpp)
 find_program(
   CUDF_SPARK_COMPUTE_SANITIZER
   NAMES compute-sanitizer

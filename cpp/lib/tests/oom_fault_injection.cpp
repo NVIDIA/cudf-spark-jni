@@ -20,7 +20,9 @@
 #include <cudf_test/memory_resource_utilities.hpp>
 
 #include <cudf/column/column.hpp>
+#include <cudf/column/column_factories.hpp>
 #include <cudf/fixed_point/fixed_point.hpp>
+#include <cudf/null_mask.hpp>
 #include <cudf/round.hpp>
 #include <cudf/strings/strings_column_view.hpp>
 #include <cudf/table/table.hpp>
@@ -38,6 +40,7 @@
 #include <cudf_spark/decimal_utils.hpp>
 #include <cudf_spark/get_json_object.hpp>
 #include <cudf_spark/multiply.hpp>
+#include <cudf_spark/murmur_hash.hpp>
 #include <cudf_spark/round_float.hpp>
 #include <gtest/gtest.h>
 
@@ -186,9 +189,8 @@ struct OomFaultInjection : cudf::test::BaseFixture {
   }
 
   template <typename Operation>
-  void sweep_resource(Operation const& run, bool explicit_mr)
+  void sweep_resource(Operation const& run, bool explicit_mr, int limit = 20)
   {
-    constexpr int limit = 20;
     auto const baseline = run_once(run, explicit_mr, 0);
     ASSERT_FALSE(baseline.injected);
     ASSERT_FALSE(baseline.caught);
@@ -207,13 +209,13 @@ struct OomFaultInjection : cudf::test::BaseFixture {
   }
 
   template <typename Operation>
-  void sweep(Operation const& run)
+  void sweep(Operation const& run, int limit = 20)
   {
     // Finish input construction before switching streams and replacing the current resource.
     cudf::test::get_default_stream().sync();
     for (bool const explicit_mr : {true, false}) {
       SCOPED_TRACE(explicit_mr ? "explicit mr" : "current mr");
-      sweep_resource(run, explicit_mr);
+      sweep_resource(run, explicit_mr, limit);
     }
   }
 };
@@ -290,6 +292,45 @@ TEST_F(OomFaultInjection, SelectFirstTrueIndex)
   sweep([this, &predicates](auto... output_mr) {
     return cudf_spark_jni::select_first_true_index(predicates, stream, output_mr...);
   });
+}
+
+TEST_F(OomFaultInjection, MurmurHash3)
+{
+  cudf::test::strings_column_wrapper keys({"a", "bc", "def"}, {true, false, true});
+  cudf::table_view const table{{keys, keys, keys}};
+  sweep([this, &table](auto... output_mr) {
+    return cudf_spark_jni::murmur_hash3_32_pmod(table, 200, 42, stream, output_mr...);
+  });
+}
+
+TEST_F(OomFaultInjection, MurmurHash3NestedListSanitize)
+{
+  auto l2_mask = cudf::create_null_mask(2, cudf::mask_state::ALL_VALID);
+  cudf::set_null_mask(l2_mask.data(), 0, 1, false);
+  auto l2 = cudf::make_lists_column(
+    2,
+    cudf::test::fixed_width_column_wrapper<cudf::size_type>{0, 1, 2}.release(),
+    cudf::test::fixed_width_column_wrapper<int32_t>{999, 5}.release(),
+    1,
+    std::move(l2_mask));
+  auto l1 = cudf::make_lists_column(
+    1,
+    cudf::test::fixed_width_column_wrapper<cudf::size_type>{0, 2}.release(),
+    std::move(l2),
+    0,
+    cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
+  auto list_3d = cudf::make_lists_column(
+    1,
+    cudf::test::fixed_width_column_wrapper<cudf::size_type>{0, 1}.release(),
+    std::move(l1),
+    0,
+    cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED));
+  cudf::table_view const table{{list_3d->view()}};
+  sweep(
+    [this, &table](auto... output_mr) {
+      return cudf_spark_jni::murmur_hash3_32_pmod(table, 200, 42, stream, output_mr...);
+    },
+    40);
 }
 
 }  // namespace

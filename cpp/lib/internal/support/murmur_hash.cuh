@@ -16,14 +16,17 @@
 
 #pragma once
 
-#include "hash.cuh"
+#include "hash_common.cuh"
 
 #include <cudf/hashing.hpp>
 #include <cudf/strings/string_view.hpp>
 #include <cudf/types.hpp>
+#include <cudf/utilities/concepts.hpp>
 
 #include <cuda/std/array>
 #include <cuda/std/bit>
+
+#include <cstdint>
 
 namespace cudf_spark_jni {
 
