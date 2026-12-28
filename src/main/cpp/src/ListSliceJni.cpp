@@ -33,7 +33,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_GpuListSliceUtils_listS
     // If the type is not LIST, an exception will be thrown.
     cudf::lists_column_view lcv{*std::bit_cast<cudf::column_view const*>(input_column)};
     return cudf::jni::release_as_jlong(
-      spark_rapids_jni::list_slice(lcv, start, length, check_start_length));
+      cudf_spark_jni::list_slice(lcv, start, length, check_start_length));
   }
   JNI_CATCH(env, 0);
 }
@@ -52,7 +52,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_GpuListSliceUtils_listS
     cudf::lists_column_view lcv{*std::bit_cast<cudf::column_view const*>(input_column)};
     auto const& length_cv = *std::bit_cast<cudf::column_view const*>(length);
     return cudf::jni::release_as_jlong(
-      spark_rapids_jni::list_slice(lcv, start, length_cv, check_start_length));
+      cudf_spark_jni::list_slice(lcv, start, length_cv, check_start_length));
   }
   JNI_CATCH(env, 0);
 }
@@ -71,7 +71,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_GpuListSliceUtils_listS
     cudf::lists_column_view lcv{*std::bit_cast<cudf::column_view const*>(input_column)};
     auto const& start_cv = *std::bit_cast<cudf::column_view const*>(start);
     return cudf::jni::release_as_jlong(
-      spark_rapids_jni::list_slice(lcv, start_cv, length, check_start_length));
+      cudf_spark_jni::list_slice(lcv, start_cv, length, check_start_length));
   }
   JNI_CATCH(env, 0);
 }
@@ -92,7 +92,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_GpuListSliceUtils_listS
     auto const& start_cv  = *std::bit_cast<cudf::column_view const*>(start);
     auto const& length_cv = *std::bit_cast<cudf::column_view const*>(length);
     return cudf::jni::release_as_jlong(
-      spark_rapids_jni::list_slice(lcv, start_cv, length_cv, check_start_length));
+      cudf_spark_jni::list_slice(lcv, start_cv, length_cv, check_start_length));
   }
   JNI_CATCH(env, 0);
 }

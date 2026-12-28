@@ -59,7 +59,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_GpuTimeZoneDB_convertTi
     auto const timezone_info = std::bit_cast<cudf::table_view const*>(timezone_info_handle);
     auto const index         = static_cast<cudf::size_type>(tz_index);
     return cudf::jni::ptr_as_jlong(
-      spark_rapids_jni::convert_timestamp_to_utc(*input, *timezone_info, index).release());
+      cudf_spark_jni::convert_timestamp_to_utc(*input, *timezone_info, index).release());
   }
   JNI_CATCH(env, 0);
 }
@@ -77,7 +77,7 @@ Java_com_nvidia_spark_rapids_jni_GpuTimeZoneDB_convertUTCTimestampColumnToTimeZo
     auto const timezone_info = std::bit_cast<cudf::table_view const*>(timezone_info_handle);
     auto const index         = static_cast<cudf::size_type>(tz_index);
     return cudf::jni::ptr_as_jlong(
-      spark_rapids_jni::convert_utc_timestamp_to_timezone(*input, *timezone_info, index).release());
+      cudf_spark_jni::convert_utc_timestamp_to_timezone(*input, *timezone_info, index).release());
   }
   JNI_CATCH(env, 0);
 }
@@ -114,21 +114,21 @@ Java_com_nvidia_spark_rapids_jni_GpuTimeZoneDB_convertTimestampColumnToUTCWithTz
     auto const timezone_info = std::bit_cast<cudf::table_view const*>(timezone_info_handle);
     auto const tz_indices    = std::bit_cast<cudf::column_view const*>(tz_indices_handle);
 
-    return cudf::jni::ptr_as_jlong(spark_rapids_jni::convert_timestamp_to_utc(*input_seconds,
-                                                                              *input_microseconds,
-                                                                              *invalid,
-                                                                              *tz_type,
-                                                                              *tz_offset,
-                                                                              *timezone_info,
-                                                                              *tz_indices)
+    return cudf::jni::ptr_as_jlong(cudf_spark_jni::convert_timestamp_to_utc(*input_seconds,
+                                                                            *input_microseconds,
+                                                                            *invalid,
+                                                                            *tz_type,
+                                                                            *tz_offset,
+                                                                            *timezone_info,
+                                                                            *tz_indices)
                                      .release());
   }
   JNI_CATCH(env, 0);
 }
 
-static spark_rapids_jni::dst_rule parse_dst_rule(JNIEnv* env, jintArray java_rule)
+static cudf_spark_jni::dst_rule parse_dst_rule(JNIEnv* env, jintArray java_rule)
 {
-  spark_rapids_jni::dst_rule rule{};
+  cudf_spark_jni::dst_rule rule{};
   if (java_rule == nullptr) { return rule; }
 
   cudf::jni::native_jintArray const values(env, java_rule);
@@ -183,11 +183,11 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_GpuTimeZoneDB_convertOr
     auto const reader_dst = parse_dst_rule(env, reader_dst_rule);
     cudf::jni::check_java_exception(env);
 
-    auto const writer = spark_rapids_jni::orc_tz_side{
+    auto const writer = cudf_spark_jni::orc_tz_side{
       writer_tz_info_tab, writer_tz_initial_offset, writer_tz_raw_offset, writer_dst};
-    auto const reader = spark_rapids_jni::orc_tz_side{
+    auto const reader = cudf_spark_jni::orc_tz_side{
       reader_tz_info_tab, reader_tz_initial_offset, reader_tz_raw_offset, reader_dst};
-    return cudf::jni::release_as_jlong(spark_rapids_jni::convert_orc_writer_reader_timezones(
+    return cudf::jni::release_as_jlong(cudf_spark_jni::convert_orc_writer_reader_timezones(
       *input,
       static_cast<int64_t>(writer_tz_offset_at_orc_2015_base_us),
       writer,
@@ -218,9 +218,9 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_GpuTimeZoneDB_convertOr
     auto const reader_tz_info_tab = std::bit_cast<cudf::table_view const*>(reader_tz_info_table);
     auto const reader_dst         = parse_dst_rule(env, reader_dst_rule);
     cudf::jni::check_java_exception(env);
-    auto const reader = spark_rapids_jni::orc_tz_side{
+    auto const reader = cudf_spark_jni::orc_tz_side{
       reader_tz_info_tab, reader_tz_initial_offset, reader_tz_raw_offset, reader_dst};
-    return cudf::jni::release_as_jlong(spark_rapids_jni::convert_orc_from_utc(*input, reader));
+    return cudf::jni::release_as_jlong(cudf_spark_jni::convert_orc_from_utc(*input, reader));
   }
   JNI_CATCH(env, 0);
 }
@@ -260,19 +260,19 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_GpuTimeZoneDB_convertOr
     auto const reader_dst = parse_dst_rule(env, reader_dst_rule);
     cudf::jni::check_java_exception(env);
 
-    auto const writer = spark_rapids_jni::orc_tz_side{
+    auto const writer = cudf_spark_jni::orc_tz_side{
       writer_tz_info_tab, writer_tz_initial_offset, writer_tz_raw_offset, writer_dst};
-    auto const reader = spark_rapids_jni::orc_tz_side{
+    auto const reader = cudf_spark_jni::orc_tz_side{
       reader_tz_info_tab, reader_tz_initial_offset, reader_tz_raw_offset, reader_dst};
-    auto const options = spark_rapids_jni::orc_to_spark_options{
+    auto const options = cudf_spark_jni::orc_to_spark_options{
       .reader_historical_difference_end_utc_us =
         static_cast<int64_t>(reader_historical_difference_end_utc_us),
       .reader_historical_difference_end_local_us =
         static_cast<int64_t>(reader_historical_difference_end_local_us),
-      .input_kind                 = static_cast<spark_rapids_jni::orc_timestamp_kind>(input_kind),
+      .input_kind                 = static_cast<cudf_spark_jni::orc_timestamp_kind>(input_kind),
       .writer_reader_rules_differ = static_cast<bool>(writer_reader_rules_differ),
       .writer_borrow_applied      = static_cast<bool>(writer_borrow_applied)};
-    return cudf::jni::release_as_jlong(spark_rapids_jni::convert_orc_to_spark(
+    return cudf::jni::release_as_jlong(cudf_spark_jni::convert_orc_to_spark(
       *input,
       static_cast<int64_t>(writer_tz_offset_at_orc_2015_base_us),
       writer,

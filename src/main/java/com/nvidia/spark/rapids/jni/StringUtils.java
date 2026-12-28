@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -76,7 +76,7 @@ public class StringUtils {
    */
   public static ColumnVector randomUUIDs(int rowCount) {
     long seed = randomSeed();
-    return new ColumnVector(randomUUIDs(rowCount, seed));
+    return randomUUIDsWithSeed(rowCount, seed, 0L);
   }
 
   /**
@@ -95,7 +95,21 @@ public class StringUtils {
    * @return ColumnVector containing UUIDs
    */
   public static ColumnVector randomUUIDsWithSeed(int rowCount, long seed) {
-    return new ColumnVector(randomUUIDs(rowCount, seed));
+    return randomUUIDsWithSeed(rowCount, seed, 0L);
+  }
+
+  /**
+   * Same as {@link #randomUUIDsWithSeed(int, long)} starting at {@code startIndex}.
+   * Each row {@code i} is generated deterministically from {@code (seed, startIndex + i)}.
+   *
+   * @param rowCount Number of UUIDs to generate (must be positive)
+   * @param seed Seed for UUID generation
+   * @param startIndex Non-negative starting index in the deterministic UUID sequence
+   *                   (must satisfy {@code startIndex + rowCount - 1 <= Long.MAX_VALUE})
+   * @return ColumnVector containing UUIDs
+   */
+  public static ColumnVector randomUUIDsWithSeed(int rowCount, long seed, long startIndex) {
+    return new ColumnVector(randomUUIDsAtIndex(rowCount, seed, startIndex));
   }
 
   /**
@@ -139,7 +153,7 @@ public class StringUtils {
     }
   }
 
-  private static native long randomUUIDs(int rowCount, long seed);
+  private static native long randomUUIDsAtIndex(int rowCount, long seed, long startIndex);
 
   private static native long reverseStrings(long inputHandle) throws CudfException;
 

@@ -61,7 +61,7 @@ TEST_F(TimestampRebaseTest, RebaseDaysToJulian)
 
   // Check the rebased values.
   {
-    auto const rebased  = spark_rapids_jni::rebase_gregorian_to_julian(ts_col);
+    auto const rebased  = cudf_spark_jni::rebase_gregorian_to_julian(ts_col);
     auto const expected = days_col{
       -719164, -354280, -141704, -141428, -141427, -141427, -141427, -31463, -31453, -1, 0, 18335};
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *rebased);
@@ -72,7 +72,7 @@ TEST_F(TimestampRebaseTest, RebaseDaysToGregorian)
 {
   auto const ts_col = days_col{
     -719164, -354280, -141704, -141428, -141427, -141427, -141427, -31463, -31453, -1, 0, 18335};
-  auto const rebased  = spark_rapids_jni::rebase_julian_to_gregorian(ts_col);
+  auto const rebased  = cudf_spark_jni::rebase_julian_to_gregorian(ts_col);
   auto const expected = days_col{
     -719162, -354285, -141714, -141438, -141427, -141427, -141427, -31463, -31453, -1, 0, 18335};
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *rebased);
@@ -89,12 +89,12 @@ TEST_F(TimestampRebaseTest, RebaseDaysOfNegativeYears)
   auto const julian_days = days_col{-1121305, -1100787, -735537};
 
   {
-    auto const rebased = spark_rapids_jni::rebase_gregorian_to_julian(gregorian_days);
+    auto const rebased = cudf_spark_jni::rebase_gregorian_to_julian(gregorian_days);
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(julian_days, *rebased);
   }
 
   {
-    auto const rebased = spark_rapids_jni::rebase_julian_to_gregorian(julian_days);
+    auto const rebased = cudf_spark_jni::rebase_julian_to_gregorian(julian_days);
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(gregorian_days, *rebased);
   }
 }
@@ -132,7 +132,7 @@ TEST_F(TimestampRebaseTest, RebaseMicroToJulian)
 
   // Check the rebased values.
   {
-    auto const rebased  = spark_rapids_jni::rebase_gregorian_to_julian(ts_col);
+    auto const rebased  = cudf_spark_jni::rebase_gregorian_to_julian(ts_col);
     auto const expected = micros_col{-62135765876345679L,
                                      -30609781078876544L,
                                      -12243197221876544L,
@@ -157,7 +157,7 @@ TEST_F(TimestampRebaseTest, RebaseMicroToGregorian)
                                  -45446999900L,
                                  1L,
                                  1584178381500000L};
-  auto const rebased  = spark_rapids_jni::rebase_julian_to_gregorian(ts_col);
+  auto const rebased  = cudf_spark_jni::rebase_julian_to_gregorian(ts_col);
   auto const expected = micros_col{-62135593076345679L,
                                    -30610213078876544L,
                                    -12244061221876544L,
@@ -180,12 +180,12 @@ TEST_F(TimestampRebaseTest, RebaseMicroOfNegativeYears)
   auto const julian_ts = micros_col{-93756524276345679L, -219962127476876544L, -62188383476345679L};
 
   {
-    auto const rebased = spark_rapids_jni::rebase_gregorian_to_julian(gregorian_ts);
+    auto const rebased = cudf_spark_jni::rebase_gregorian_to_julian(gregorian_ts);
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(julian_ts, *rebased);
   }
 
   {
-    auto const rebased = spark_rapids_jni::rebase_julian_to_gregorian(julian_ts);
+    auto const rebased = cudf_spark_jni::rebase_julian_to_gregorian(julian_ts);
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(gregorian_ts, *rebased);
   }
 }

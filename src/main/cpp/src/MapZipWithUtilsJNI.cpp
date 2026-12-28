@@ -30,7 +30,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_GpuMapZipWithUtils_mapZ
     cudf::jni::auto_set_device(env);
     cudf::lists_column_view col1{*std::bit_cast<cudf::column_view const*>(input_column1)};
     cudf::lists_column_view col2{*std::bit_cast<cudf::column_view const*>(input_column2)};
-    return cudf::jni::release_as_jlong(spark_rapids_jni::map_zip(col1, col2));
+    return cudf::jni::release_as_jlong(cudf_spark_jni::map_zip(col1, col2));
   }
   JNI_CATCH(env, 0);
 }

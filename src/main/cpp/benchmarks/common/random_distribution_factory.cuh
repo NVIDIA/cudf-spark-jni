@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include "definitions.hpp"
 #include "generate_input.hpp"
 
 #include <cudf/utilities/default_stream.hpp>
@@ -179,6 +180,6 @@ distribution_fn<T> make_distribution(distribution_id dist_id, T lower_bound, T u
                          value_generator{lower_bound, upper_bound, engine, dist});
         return result;
       };
-    default: CUDF_FAIL("Unsupported probability distribution");
+    default: JNI_FAIL("Unsupported probability distribution");
   }
 }

@@ -57,7 +57,7 @@ task_priority_tracker& get_task_priority_tracker()
 
 }  // namespace
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 long get_task_priority(long attempt_id)
 {
@@ -78,20 +78,20 @@ void task_done(long attempt_id)
   get_task_priority_tracker().done(attempt_id);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni
 
 extern "C" {
 
 JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_TaskPriority_getTaskPriority(
   JNIEnv* env, jclass, jlong task_attempt_id)
 {
-  return spark_rapids_jni::get_task_priority(task_attempt_id);
+  return cudf_spark_jni::get_task_priority(task_attempt_id);
 }
 
 JNIEXPORT void JNICALL Java_com_nvidia_spark_rapids_jni_TaskPriority_taskDone(JNIEnv* env,
                                                                               jclass,
                                                                               jlong task_attempt_id)
 {
-  spark_rapids_jni::task_done(task_attempt_id);
+  cudf_spark_jni::task_done(task_attempt_id);
 }
 }

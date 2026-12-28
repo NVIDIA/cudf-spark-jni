@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "join_primitives.hpp"
 #include "nvtx_ranges.hpp"
 
@@ -34,6 +35,7 @@
 #include <rmm/exec_policy.hpp>
 
 #include <cuda/hierarchy>
+#include <cuda/memory_resource>
 #include <cuda/stream>
 #include <cuda_runtime_api.h>
 #include <thrust/copy.h>
@@ -47,7 +49,7 @@
 
 #include <limits>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 
@@ -89,7 +91,7 @@ __global__ void filter_join_indices_kernel(
 }
 
 template <bool has_nulls>
-std::pair<rmm::device_uvector<cudf::size_type>, rmm::device_uvector<cudf::size_type>>
+std::pair<cuda::device_buffer<cudf::size_type>, cuda::device_buffer<cudf::size_type>>
 filter_by_conditional_impl(cudf::device_span<cudf::size_type const> left_indices,
                            cudf::device_span<cudf::size_type const> right_indices,
                            cudf::table_device_view const& left_table,
@@ -97,12 +99,12 @@ filter_by_conditional_impl(cudf::device_span<cudf::size_type const> left_indices
                            cudf::ast::detail::expression_device_view device_expression_data,
                            cudf::size_type num_intermediates,
                            cuda::stream_ref stream,
-                           rmm::device_async_resource_ref mr)
+                           cuda::mr::device_resource_ref mr)
 {
   auto const num_pairs = left_indices.size();
   if (num_pairs == 0) {
-    return {rmm::device_uvector<cudf::size_type>(0, stream, mr),
-            rmm::device_uvector<cudf::size_type>(0, stream, mr)};
+    return {cuda::device_buffer<cudf::size_type>(stream, mr, 0, cuda::no_init),
+            cuda::device_buffer<cudf::size_type>(stream, mr, 0, cuda::no_init)};
   }
 
   // Create a boolean mask for indices to keep
@@ -113,9 +115,9 @@ filter_by_conditional_impl(cudf::device_span<cudf::size_type const> left_indices
 
   // Launch kernel to evaluate expression for each pair with dynamic shared memory sizing
   int current_device = 0;
-  CUDF_CUDA_TRY(cudaGetDevice(&current_device));
+  JNI_CUDA_TRY(cudaGetDevice(&current_device));
   int max_shmem_per_block = 0;
-  CUDF_CUDA_TRY(cudaDeviceGetAttribute(
+  JNI_CUDA_TRY(cudaDeviceGetAttribute(
     &max_shmem_per_block, cudaDevAttrMaxSharedMemoryPerBlock, current_device));
 
   auto const per_thread_bytes = static_cast<int>(num_intermediates) *
@@ -144,7 +146,7 @@ filter_by_conditional_impl(cudf::device_span<cudf::size_type const> left_indices
                                                           keep_mask.data());
 
   // Surface any kernel launch errors immediately
-  CUDF_CUDA_TRY(cudaPeekAtLastError());
+  JNI_CUDA_TRY(cudaPeekAtLastError());
 
   // Count the number of true values in the mask
   auto const num_matches =
@@ -153,9 +155,11 @@ filter_by_conditional_impl(cudf::device_span<cudf::size_type const> left_indices
                   keep_mask.end(),
                   true);
 
-  // Allocate output vectors
-  auto out_left_indices  = rmm::device_uvector<cudf::size_type>(num_matches, stream, mr);
-  auto out_right_indices = rmm::device_uvector<cudf::size_type>(num_matches, stream, mr);
+  // Allocate output buffers
+  auto out_left_indices =
+    cuda::device_buffer<cudf::size_type>(stream, mr, num_matches, cuda::no_init);
+  auto out_right_indices =
+    cuda::device_buffer<cudf::size_type>(stream, mr, num_matches, cuda::no_init);
 
   // Copy indices where condition is true
   auto input_iter  = thrust::make_zip_iterator(left_indices.begin(), right_indices.begin());
@@ -177,24 +181,24 @@ filter_by_conditional_impl(cudf::device_span<cudf::size_type const> left_indices
 // BASIC EQUALITY JOINS (Sort-Merge and Hash)
 // =============================================================================
 
-std::pair<rmm::device_uvector<cudf::size_type>, rmm::device_uvector<cudf::size_type>>
+std::pair<cuda::device_buffer<cudf::size_type>, cuda::device_buffer<cudf::size_type>>
 sort_merge_inner_join(cudf::table_view const& left_keys,
                       cudf::table_view const& right_keys,
                       cudf::sorted is_right_sorted,
                       cudf::null_equality compare_nulls,
                       cuda::stream_ref stream,
-                      rmm::device_async_resource_ref mr)
+                      cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
   // Validate inputs
-  CUDF_EXPECTS(left_keys.num_columns() > 0, "Left keys table must have at least one column");
-  CUDF_EXPECTS(right_keys.num_columns() > 0, "Right keys table must have at least one column");
+  JNI_EXPECTS(left_keys.num_columns() > 0, "Left keys table must have at least one column");
+  JNI_EXPECTS(right_keys.num_columns() > 0, "Right keys table must have at least one column");
 
   // Handle empty table cases
   if (left_keys.num_rows() == 0 || right_keys.num_rows() == 0) {
-    return {rmm::device_uvector<cudf::size_type>(0, stream, mr),
-            rmm::device_uvector<cudf::size_type>(0, stream, mr)};
+    return {cuda::device_buffer<cudf::size_type>(stream, mr, 0, cuda::no_init),
+            cuda::device_buffer<cudf::size_type>(stream, mr, 0, cuda::no_init)};
   }
 
   // Perform sort-merge inner join
@@ -203,23 +207,23 @@ sort_merge_inner_join(cudf::table_view const& left_keys,
   return {std::move(*left_result), std::move(*right_result)};
 }
 
-std::pair<rmm::device_uvector<cudf::size_type>, rmm::device_uvector<cudf::size_type>>
+std::pair<cuda::device_buffer<cudf::size_type>, cuda::device_buffer<cudf::size_type>>
 hash_inner_join(cudf::table_view const& left_keys,
                 cudf::table_view const& right_keys,
                 cudf::null_equality compare_nulls,
                 cuda::stream_ref stream,
-                rmm::device_async_resource_ref mr)
+                cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
   // Validate inputs
-  CUDF_EXPECTS(left_keys.num_columns() > 0, "Left keys table must have at least one column");
-  CUDF_EXPECTS(right_keys.num_columns() > 0, "Right keys table must have at least one column");
+  JNI_EXPECTS(left_keys.num_columns() > 0, "Left keys table must have at least one column");
+  JNI_EXPECTS(right_keys.num_columns() > 0, "Right keys table must have at least one column");
 
   // Handle empty table cases
   if (left_keys.num_rows() == 0 || right_keys.num_rows() == 0) {
-    return {rmm::device_uvector<cudf::size_type>(0, stream, mr),
-            rmm::device_uvector<cudf::size_type>(0, stream, mr)};
+    return {cuda::device_buffer<cudf::size_type>(stream, mr, 0, cuda::no_init),
+            cuda::device_buffer<cudf::size_type>(stream, mr, 0, cuda::no_init)};
   }
 
   // Build hash join on right table, probe with left table
@@ -233,23 +237,23 @@ hash_inner_join(cudf::table_view const& left_keys,
 // AST FILTERING
 // =============================================================================
 
-std::pair<rmm::device_uvector<cudf::size_type>, rmm::device_uvector<cudf::size_type>>
+std::pair<cuda::device_buffer<cudf::size_type>, cuda::device_buffer<cudf::size_type>>
 filter_gather_maps_by_ast(cudf::device_span<cudf::size_type const> left_indices,
                           cudf::device_span<cudf::size_type const> right_indices,
                           cudf::table_view const& left_table,
                           cudf::table_view const& right_table,
                           cudf::ast::expression const& binary_predicate,
                           cuda::stream_ref stream,
-                          rmm::device_async_resource_ref mr)
+                          cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
-  CUDF_EXPECTS(left_indices.size() == right_indices.size(),
-               "Left and right gather maps must have the same size");
+  JNI_EXPECTS(left_indices.size() == right_indices.size(),
+              "Left and right gather maps must have the same size");
 
   if (left_indices.size() == 0) {
-    return {rmm::device_uvector<cudf::size_type>(0, stream, mr),
-            rmm::device_uvector<cudf::size_type>(0, stream, mr)};
+    return {cuda::device_buffer<cudf::size_type>(stream, mr, 0, cuda::no_init),
+            cuda::device_buffer<cudf::size_type>(stream, mr, 0, cuda::no_init)};
   }
 
   // Check for nulls in tables
@@ -262,8 +266,8 @@ filter_gather_maps_by_ast(cudf::device_span<cudf::size_type const> left_indices,
                                                            has_nulls,
                                                            stream,
                                                            cudf::get_current_device_resource_ref()};
-  CUDF_EXPECTS(parser.output_type().id() == cudf::type_id::BOOL8,
-               "The expression must produce a boolean output.");
+  JNI_EXPECTS(parser.output_type().id() == cudf::type_id::BOOL8,
+              "The expression must produce a boolean output.");
 
   // Create device views of tables
   auto left_table_view =
@@ -313,7 +317,7 @@ std::pair<rmm::device_uvector<bool>, cudf::size_type> compute_side_match_info(
   // Note: Temporary buffers use current device resource for allocation
   auto has_match =
     rmm::device_uvector<bool>(table_size, stream, cudf::get_current_device_resource_ref());
-  CUDF_CUDA_TRY(cudaMemsetAsync(has_match.data(), 0, has_match.size(), stream.get()));
+  JNI_CUDA_TRY(cudaMemsetAsync(has_match.data(), 0, has_match.size(), stream.get()));
 
   // Mark rows that have matches
   thrust::for_each(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
@@ -340,8 +344,8 @@ void populate_outer_result(cudf::size_type table_size,
                            rmm::device_uvector<bool> const& has_match,
                            cudf::size_type num_unmatched,
                            cudf::size_type unmatched_offset,
-                           rmm::device_uvector<cudf::size_type>& out_indices,
-                           rmm::device_uvector<cudf::size_type>& out_other_indices,
+                           cuda::device_buffer<cudf::size_type>& out_indices,
+                           cuda::device_buffer<cudf::size_type>& out_other_indices,
                            cuda::stream_ref stream)
 {
   // Copy unmatched rows
@@ -363,28 +367,30 @@ void populate_outer_result(cudf::size_type table_size,
 
 }  // anonymous namespace
 
-std::pair<rmm::device_uvector<cudf::size_type>, rmm::device_uvector<cudf::size_type>>
+std::pair<cuda::device_buffer<cudf::size_type>, cuda::device_buffer<cudf::size_type>>
 make_left_outer(cudf::device_span<cudf::size_type const> left_indices,
                 cudf::device_span<cudf::size_type const> right_indices,
                 cudf::size_type left_table_size,
                 cudf::size_type right_table_size,
                 cuda::stream_ref stream,
-                rmm::device_async_resource_ref mr)
+                cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
-  CUDF_EXPECTS(left_indices.size() == right_indices.size(),
-               "Left and right gather maps must have the same size");
-  CUDF_EXPECTS(left_table_size >= 0 && right_table_size >= 0, "Table sizes must be non-negative");
+  JNI_EXPECTS(left_indices.size() == right_indices.size(),
+              "Left and right gather maps must have the same size");
+  JNI_EXPECTS(left_table_size >= 0 && right_table_size >= 0, "Table sizes must be non-negative");
 
   // Process left side to get match info
   auto [left_has_match, num_left_unmatched] =
     compute_side_match_info(left_indices, left_table_size, stream);
 
   // Allocate output with space for both matched and unmatched
-  auto const total_size  = left_indices.size() + num_left_unmatched;
-  auto out_left_indices  = rmm::device_uvector<cudf::size_type>(total_size, stream, mr);
-  auto out_right_indices = rmm::device_uvector<cudf::size_type>(total_size, stream, mr);
+  auto const total_size = left_indices.size() + num_left_unmatched;
+  auto out_left_indices =
+    cuda::device_buffer<cudf::size_type>(stream, mr, total_size, cuda::no_init);
+  auto out_right_indices =
+    cuda::device_buffer<cudf::size_type>(stream, mr, total_size, cuda::no_init);
 
   // Copy matched pairs
   thrust::copy(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
@@ -408,19 +414,19 @@ make_left_outer(cudf::device_span<cudf::size_type const> left_indices,
   return {std::move(out_left_indices), std::move(out_right_indices)};
 }
 
-std::pair<rmm::device_uvector<cudf::size_type>, rmm::device_uvector<cudf::size_type>>
+std::pair<cuda::device_buffer<cudf::size_type>, cuda::device_buffer<cudf::size_type>>
 make_full_outer(cudf::device_span<cudf::size_type const> left_indices,
                 cudf::device_span<cudf::size_type const> right_indices,
                 cudf::size_type left_table_size,
                 cudf::size_type right_table_size,
                 cuda::stream_ref stream,
-                rmm::device_async_resource_ref mr)
+                cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
-  CUDF_EXPECTS(left_indices.size() == right_indices.size(),
-               "Left and right gather maps must have the same size");
-  CUDF_EXPECTS(left_table_size >= 0 && right_table_size >= 0, "Table sizes must be non-negative");
+  JNI_EXPECTS(left_indices.size() == right_indices.size(),
+              "Left and right gather maps must have the same size");
+  JNI_EXPECTS(left_table_size >= 0 && right_table_size >= 0, "Table sizes must be non-negative");
 
   // Process both sides to get match info
   auto [left_has_match, num_left_unmatched] =
@@ -429,9 +435,11 @@ make_full_outer(cudf::device_span<cudf::size_type const> left_indices,
     compute_side_match_info(right_indices, right_table_size, stream);
 
   // Allocate output with space for matched and all unmatched
-  auto const total_size  = left_indices.size() + num_left_unmatched + num_right_unmatched;
-  auto out_left_indices  = rmm::device_uvector<cudf::size_type>(total_size, stream, mr);
-  auto out_right_indices = rmm::device_uvector<cudf::size_type>(total_size, stream, mr);
+  auto const total_size = left_indices.size() + num_left_unmatched + num_right_unmatched;
+  auto out_left_indices =
+    cuda::device_buffer<cudf::size_type>(stream, mr, total_size, cuda::no_init);
+  auto out_right_indices =
+    cuda::device_buffer<cudf::size_type>(stream, mr, total_size, cuda::no_init);
 
   // Copy matched pairs
   thrust::copy(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
@@ -472,11 +480,11 @@ make_full_outer(cudf::device_span<cudf::size_type const> left_indices,
 // MAKE SEMI/ANTI JOINS
 // =============================================================================
 
-rmm::device_uvector<cudf::size_type> make_semi(
+cuda::device_buffer<cudf::size_type> make_semi(
   cudf::device_span<cudf::size_type const> left_indices,
   cudf::size_type left_table_size,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -505,7 +513,7 @@ rmm::device_uvector<cudf::size_type> make_semi(
                   left_has_match.end(),
                   true);
 
-  auto result = rmm::device_uvector<cudf::size_type>(num_matched, stream, mr);
+  auto result = cuda::device_buffer<cudf::size_type>(stream, mr, num_matched, cuda::no_init);
   thrust::copy_if(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
                   thrust::counting_iterator<cudf::size_type>(0),
                   thrust::counting_iterator<cudf::size_type>(left_table_size),
@@ -516,11 +524,11 @@ rmm::device_uvector<cudf::size_type> make_semi(
   return result;
 }
 
-rmm::device_uvector<cudf::size_type> make_anti(
+cuda::device_buffer<cudf::size_type> make_anti(
   cudf::device_span<cudf::size_type const> left_indices,
   cudf::size_type left_table_size,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -549,7 +557,7 @@ rmm::device_uvector<cudf::size_type> make_anti(
                   left_has_match.end(),
                   false);
 
-  auto result = rmm::device_uvector<cudf::size_type>(num_unmatched, stream, mr);
+  auto result = cuda::device_buffer<cudf::size_type>(stream, mr, num_unmatched, cuda::no_init);
   thrust::copy_if(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
                   thrust::counting_iterator<cudf::size_type>(0),
                   thrust::counting_iterator<cudf::size_type>(left_table_size),
@@ -567,7 +575,7 @@ rmm::device_uvector<cudf::size_type> make_anti(
 std::unique_ptr<cudf::column> get_matched_rows(cudf::device_span<cudf::size_type const> gather_map,
                                                cudf::size_type table_size,
                                                cuda::stream_ref stream,
-                                               rmm::device_async_resource_ref mr)
+                                               cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
 
@@ -579,7 +587,7 @@ std::unique_ptr<cudf::column> get_matched_rows(cudf::device_span<cudf::size_type
   auto result_data = result_view.data<bool>();
 
   // Initialize all to false
-  CUDF_CUDA_TRY(cudaMemsetAsync(result_data, 0, table_size, stream.get()));
+  JNI_CUDA_TRY(cudaMemsetAsync(result_data, 0, table_size, stream.get()));
 
   // Mark rows that appear in the gather map as true
   thrust::for_each(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
@@ -593,4 +601,4 @@ std::unique_ptr<cudf::column> get_matched_rows(cudf::device_span<cudf::size_type
   return result;
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

@@ -47,7 +47,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_BloomFilter_creategpu(
       0);
     auto const bloom_filter_longs = static_cast<int32_t>((bloomFilterBits + 63) / 64);
     auto bloom_filter =
-      spark_rapids_jni::bloom_filter_create(version, numHashes, bloom_filter_longs, seed);
+      cudf_spark_jni::bloom_filter_create(version, numHashes, bloom_filter_longs, seed);
     return std::bit_cast<jlong>(bloom_filter.release());
   }
   JNI_CATCH(env, 0);
@@ -63,8 +63,8 @@ JNIEXPORT jint JNICALL Java_com_nvidia_spark_rapids_jni_BloomFilter_put(JNIEnv* 
     cudf::jni::auto_set_device(env);
 
     cudf::column_view const& input_column = *std::bit_cast<cudf::column_view const*>(cv);
-    spark_rapids_jni::bloom_filter_put(*(std::bit_cast<cudf::list_scalar*>(bloomFilter)),
-                                       input_column);
+    cudf_spark_jni::bloom_filter_put(*(std::bit_cast<cudf::list_scalar*>(bloomFilter)),
+                                     input_column);
     return 0;
   }
   JNI_CATCH(env, 0);
@@ -80,7 +80,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_BloomFilter_merge(JNIEn
 
     cudf::column_view const& input_bloom_filter =
       *std::bit_cast<cudf::column_view const*>(bloomFilters);
-    auto bloom_filter = spark_rapids_jni::bloom_filter_merge(input_bloom_filter);
+    auto bloom_filter = cudf_spark_jni::bloom_filter_merge(input_bloom_filter);
     return std::bit_cast<jlong>(bloom_filter.release());
   }
   JNI_CATCH(env, 0);
@@ -96,7 +96,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_BloomFilter_probe(JNIEn
     cudf::jni::auto_set_device(env);
 
     cudf::column_view const& input_column = *std::bit_cast<cudf::column_view const*>(cv);
-    return cudf::jni::release_as_jlong(spark_rapids_jni::bloom_filter_probe(
+    return cudf::jni::release_as_jlong(cudf_spark_jni::bloom_filter_probe(
       input_column, *(std::bit_cast<cudf::list_scalar*>(bloomFilter))));
   }
   JNI_CATCH(env, 0);
@@ -111,7 +111,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_BloomFilter_probebuffer
 
     cudf::column_view const& input_column = *std::bit_cast<cudf::column_view const*>(cv);
     auto buf                              = std::bit_cast<uint8_t const*>(bloomFilter);
-    return cudf::jni::release_as_jlong(spark_rapids_jni::bloom_filter_probe(
+    return cudf::jni::release_as_jlong(cudf_spark_jni::bloom_filter_probe(
       input_column, cudf::device_span<uint8_t const>{buf, static_cast<size_t>(bloomFilterSize)}));
   }
   JNI_CATCH(env, 0);

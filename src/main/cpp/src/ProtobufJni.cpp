@@ -155,15 +155,15 @@ Java_com_nvidia_spark_rapids_jni_Protobuf_decodeToStruct(JNIEnv* env,
     }
 
     // Build schema descriptors
-    std::vector<spark_rapids_jni::protobuf::nested_field_descriptor> schema;
+    std::vector<cudf_spark_jni::protobuf::nested_field_descriptor> schema;
     schema.reserve(num_fields);
     for (int i = 0; i < num_fields; ++i) {
       schema.push_back({n_field_numbers[i],
                         n_parent_indices[i],
                         n_depth_levels[i],
-                        static_cast<spark_rapids_jni::protobuf::proto_wire_type>(n_wire_types[i]),
+                        static_cast<cudf_spark_jni::protobuf::proto_wire_type>(n_wire_types[i]),
                         static_cast<cudf::type_id>(n_output_type_ids[i]),
-                        static_cast<spark_rapids_jni::protobuf::proto_encoding>(n_encodings[i]),
+                        static_cast<cudf_spark_jni::protobuf::proto_encoding>(n_encodings[i]),
                         n_is_repeated[i] != 0,
                         n_is_required[i] != 0,
                         n_has_default[i] != 0});
@@ -205,17 +205,17 @@ Java_com_nvidia_spark_rapids_jni_Protobuf_decodeToStruct(JNIEnv* env,
         });
     if (env->ExceptionCheck()) { return 0; }
 
-    spark_rapids_jni::protobuf::protobuf_decode_context context{std::move(schema),
-                                                                std::move(default_int_values),
-                                                                std::move(default_float_values),
-                                                                std::move(default_bool_values),
-                                                                std::move(default_string_values),
-                                                                std::move(enum_values),
-                                                                std::move(enum_name_values),
-                                                                static_cast<bool>(fail_on_errors),
-                                                                std::move(output_fields)};
+    cudf_spark_jni::protobuf::protobuf_decode_context context{std::move(schema),
+                                                              std::move(default_int_values),
+                                                              std::move(default_float_values),
+                                                              std::move(default_bool_values),
+                                                              std::move(default_string_values),
+                                                              std::move(enum_values),
+                                                              std::move(enum_name_values),
+                                                              static_cast<bool>(fail_on_errors),
+                                                              std::move(output_fields)};
 
-    auto result = spark_rapids_jni::protobuf::decode_protobuf_to_struct(
+    auto result = cudf_spark_jni::protobuf::decode_protobuf_to_struct(
       *input, context, cudf::get_default_stream(), cudf::get_current_device_resource_ref());
 
     return cudf::jni::release_as_jlong(result);

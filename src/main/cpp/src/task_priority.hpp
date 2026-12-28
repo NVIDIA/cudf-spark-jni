@@ -16,7 +16,7 @@
 
 #pragma once
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 /**
  * Get the priority for a task. Larger priorities mean the task
@@ -30,4 +30,4 @@ long get_task_priority(long attempt_id);
  */
 void task_done(long attempt_id);
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

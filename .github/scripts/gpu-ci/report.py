@@ -27,15 +27,20 @@ def code(value):
 def main():
     outcome = os.environ.get("TEST_OUTCOME", "unknown")
     mode = os.environ.get("JNI_MODE", "test")
+    mode_desc = {
+        "cache": "cache preparation (no tests)",
+        "cpp-standalone": "standalone cpp/lib build, tests and external consumer (JDK-masked)",
+    }.get(mode, "build, tests and fuzz")
     phase = tail("target/gha-phase.txt", 1)
     exit_code = tail("target/gha-exit-code.txt", 1)
     rows = [
         ("Workload outcome", outcome),
-        ("Mode", "cache preparation (no tests)" if mode == "cache" else "build, tests and fuzz"),
+        ("Mode", mode_desc),
         ("Last phase", phase),
         ("Exit code (124 = workload deadline)", exit_code),
         ("Source", os.environ.get("SOURCE_SHA") or os.environ.get("GITHUB_SHA")),
         ("CUDA family", os.environ.get("CLASSIFIER")),
+        ("Architecture", os.environ.get("JNI_ARCH")),
         ("Published image", os.environ.get("IMAGE_REFERENCE") or
          ("local recipe build" if os.environ.get("IMAGE_ID") else "unavailable")),
         ("Local image ID", os.environ.get("IMAGE_ID")),

@@ -14,8 +14,9 @@
  * limitations under the License.
  */
 
-#include "../nvtx_ranges.hpp"
+#include "definitions.hpp"
 #include "iceberg_truncate.hpp"
+#include "nvtx_ranges.hpp"
 
 #include <cudf/column/column_device_view.cuh>
 #include <cudf/column/column_factories.hpp>
@@ -30,13 +31,14 @@
 
 #include <rmm/exec_policy.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/std/algorithm>
 #include <cuda/stream>
 #include <thrust/tabulate.h>
 
 #include <cstdint>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 
@@ -144,9 +146,9 @@ void truncate_integral_and_fill(std::unique_ptr<cudf::column>& output,
 std::unique_ptr<cudf::column> truncate_integral_impl(cudf::column_view const& input,
                                                      int32_t width,
                                                      cuda::stream_ref stream,
-                                                     rmm::device_async_resource_ref mr)
+                                                     cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(width != 0, "Width must not be zero");
+  JNI_EXPECTS(width != 0, "Width must not be zero");
   if (input.is_empty()) { return cudf::make_empty_column(input.type().id()); }
   auto input_type_id       = input.type().id();
   cudf::size_type num_rows = input.size();
@@ -165,7 +167,7 @@ std::unique_ptr<cudf::column> truncate_integral_impl(cudf::column_view const& in
     // treat DECIMAL128 column as int128 column
     truncate_integral_and_fill<__int128_t>(output, *d_input, width, stream);
   } else {
-    CUDF_FAIL("Unsupported type for truncate_integral_impl");
+    JNI_FAIL("Unsupported type for truncate_integral_impl");
   }
   return output;
 }
@@ -173,10 +175,10 @@ std::unique_ptr<cudf::column> truncate_integral_impl(cudf::column_view const& in
 std::unique_ptr<cudf::column> truncate_string_impl(cudf::column_view const& input,
                                                    int32_t truncate_length,
                                                    cuda::stream_ref stream,
-                                                   rmm::device_async_resource_ref mr)
+                                                   cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(input.type().id() == cudf::type_id::STRING, "Input must be STRING");
-  CUDF_EXPECTS(truncate_length > 0, "Length must be positive");
+  JNI_EXPECTS(input.type().id() == cudf::type_id::STRING, "Input must be STRING");
+  JNI_EXPECTS(truncate_length > 0, "Length must be positive");
 
   auto const num_rows = input.size();
   if (num_rows == 0) { return cudf::make_empty_column(cudf::type_id::STRING); }
@@ -201,20 +203,20 @@ std::unique_ptr<cudf::column> truncate_string_impl(cudf::column_view const& inpu
 std::unique_ptr<cudf::column> truncate_binary_impl(cudf::column_view const& input,
                                                    int32_t truncate_length,
                                                    cuda::stream_ref stream,
-                                                   rmm::device_async_resource_ref mr)
+                                                   cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(truncate_length > 0, "Length must be positive");
-  CUDF_EXPECTS(input.type().id() == cudf::type_id::LIST, "Input must be LIST");
+  JNI_EXPECTS(truncate_length > 0, "Length must be positive");
+  JNI_EXPECTS(input.type().id() == cudf::type_id::LIST, "Input must be LIST");
   cudf::lists_column_view list_col(input);
   auto const binary_col_child   = list_col.child();
   auto const binary_col_offsets = list_col.offsets();
-  CUDF_EXPECTS(binary_col_child.type().id() == cudf::type_id::UINT8, "Input must be LIST(UINT8)");
+  JNI_EXPECTS(binary_col_child.type().id() == cudf::type_id::UINT8, "Input must be LIST(UINT8)");
 
   auto const num_rows = input.size();
   if (num_rows == 0) {
     return cudf::make_empty_lists_column(cudf::data_type{cudf::type_id::UINT8});
   }
-  CUDF_EXPECTS(!binary_col_child.nullable(), "Child column of binary column must be non-nullable");
+  JNI_EXPECTS(!binary_col_child.nullable(), "Child column of binary column must be non-nullable");
 
   // Build the output binary column using the computed lengths
   // Binary type is list(uint8), it's similar to strings type
@@ -246,7 +248,7 @@ std::unique_ptr<cudf::column> truncate_binary_impl(cudf::column_view const& inpu
 std::unique_ptr<cudf::column> truncate_integral(cudf::column_view const& input,
                                                 int32_t width,
                                                 cuda::stream_ref stream,
-                                                rmm::device_async_resource_ref mr)
+                                                cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return truncate_integral_impl(input, width, stream, mr);
@@ -255,7 +257,7 @@ std::unique_ptr<cudf::column> truncate_integral(cudf::column_view const& input,
 std::unique_ptr<cudf::column> truncate_string(cudf::column_view const& input,
                                               int32_t truncate_length,
                                               cuda::stream_ref stream,
-                                              rmm::device_async_resource_ref mr)
+                                              cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return truncate_string_impl(input, truncate_length, stream, mr);
@@ -264,10 +266,10 @@ std::unique_ptr<cudf::column> truncate_string(cudf::column_view const& input,
 std::unique_ptr<cudf::column> truncate_binary(cudf::column_view const& input,
                                               int32_t truncate_length,
                                               cuda::stream_ref stream,
-                                              rmm::device_async_resource_ref mr)
+                                              cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return truncate_binary_impl(input, truncate_length, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

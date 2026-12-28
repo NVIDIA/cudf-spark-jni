@@ -20,7 +20,6 @@
 
 #include <rmm/aligned.hpp>
 #include <rmm/detail/error.hpp>
-#include <rmm/resource_ref.hpp>
 
 #include <cuda/cmath>
 #include <cuda/memory_resource>
@@ -37,7 +36,7 @@
 #include <thread>
 #include <vector>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 inline bool is_power_of_two(std::size_t value) noexcept
 {
@@ -97,7 +96,7 @@ static_assert(
 // cuda::mr::synchronous_resource_with<cuda::mr::host_accessible>.
 //
 // No stream ordering: pageable memory does not support async operations —
-// cudaMemcpyAsync with pageable memory is synchronous on the CPU side.
+// asynchronous copies with pageable memory are synchronous on the CPU side.
 //
 // Pre-touching all backing pages at construction time amortizes first-touch
 // page-fault cost, so DtoH copies into pool-allocated buffers reach near-pinned
@@ -289,4 +288,4 @@ class pageable_pool_resource : public cuda::mr::memory_resource_base<pageable_po
 static_assert(
   cuda::mr::synchronous_resource_with<pageable_pool_resource, cuda::mr::host_accessible>);
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

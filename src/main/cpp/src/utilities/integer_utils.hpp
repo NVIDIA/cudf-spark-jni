@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include "definitions.hpp"
+
 #include <cudf/types.hpp>
 #include <cudf/utilities/error.hpp>
 
@@ -24,7 +26,7 @@
 #include <cuda/std/limits>
 #include <cuda/std/utility>
 
-namespace spark_rapids_jni::util {
+namespace cudf_spark_jni::util {
 
 /**
  * @brief Round a nonnegative value up to a positive multiple, checking for overflow.
@@ -33,11 +35,11 @@ namespace spark_rapids_jni::util {
  * `cuda::round_up` alone requires its result to be representable.
  */
 template <typename T>
-CUDF_HOST_DEVICE constexpr T round_up_safe(T value, T multiple)
+JNI_HOST_DEVICE constexpr T round_up_safe(T value, T multiple)
 {
   if (cuda::ceil_div(value, multiple) > cuda::std::numeric_limits<T>::max() / multiple) {
 #ifndef __CUDA_ARCH__
-    CUDF_FAIL("Attempt to round up beyond the type's maximum value", cudf::data_type_error);
+    JNI_FAIL("Attempt to round up beyond the type's maximum value", cudf::data_type_error);
 #else
     assert(false && "Unreachable: Attempt to round up beyond the type's maximum value");
     cuda::std::unreachable();
@@ -46,4 +48,4 @@ CUDF_HOST_DEVICE constexpr T round_up_safe(T value, T multiple)
   return cuda::round_up(value, multiple);
 }
 
-}  // namespace spark_rapids_jni::util
+}  // namespace cudf_spark_jni::util

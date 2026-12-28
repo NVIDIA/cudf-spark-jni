@@ -29,7 +29,7 @@
 #include <thrust/find.h>
 #include <thrust/reverse.h>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 struct java_big_decimal_bytes {
   cuda::std::array<cuda::std::byte, sizeof(__int128_t)> bytes;
@@ -110,4 +110,4 @@ __device__ __inline__ java_big_decimal_bytes to_java_bigdecimal(numeric::decimal
 
   return {big_endian_data, length};
 }
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

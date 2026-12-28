@@ -21,13 +21,14 @@
 #include <cudf/utilities/default_stream.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/stream>
 
 #include <cstdint>
 #include <memory>
 #include <span>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 /**
  * @brief Expand host-side (start, size) ranges into one owning, non-nullable INT64 column.
@@ -56,7 +57,7 @@ namespace spark_rapids_jni {
 std::unique_ptr<cudf::column> generate_range_sequence(
   std::span<int64_t const> starts,
   std::span<cudf::size_type const> sizes,
-  cuda::stream_ref stream           = cudf::get_default_stream(),
-  rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref());
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

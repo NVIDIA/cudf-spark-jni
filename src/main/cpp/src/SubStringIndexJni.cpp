@@ -33,7 +33,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_GpuSubstringIndexUtils_
     auto const strings_column      = cudf::strings_column_view{*input};
     cudf::string_scalar* ss_scalar = std::bit_cast<cudf::string_scalar*>(delimiter);
     return cudf::jni::release_as_jlong(
-      spark_rapids_jni::substring_index(strings_column, *ss_scalar, count));
+      cudf_spark_jni::substring_index(strings_column, *ss_scalar, count));
   }
   JNI_CATCH(env, 0);
 }

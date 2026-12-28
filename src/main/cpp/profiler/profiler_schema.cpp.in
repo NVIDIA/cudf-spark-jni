@@ -14,6 +14,6 @@
  * limitations under the License.
  */
 
-namespace spark_rapids_jni::profiler {
-char const* Profiler_Schema = R"raw(@SPARK_RAPIDS_JNI_PROFILER_SCHEMA@)raw";
+namespace cudf_spark_jni::profiler {
+char const* Profiler_Schema = R"raw(@CUDF_SPARK_JNI_PROFILER_SCHEMA@)raw";
 }

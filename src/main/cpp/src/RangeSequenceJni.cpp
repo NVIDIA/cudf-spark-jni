@@ -32,7 +32,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_RangeSequence_generateN
     cudf::jni::auto_set_device(env);
     auto const starts = cudf::jni::native_jlongArray(env, j_starts).to_vector<int64_t>();
     auto const sizes  = cudf::jni::native_jintArray(env, j_sizes).to_vector<cudf::size_type>();
-    return cudf::jni::release_as_jlong(spark_rapids_jni::generate_range_sequence(starts, sizes));
+    return cudf::jni::release_as_jlong(cudf_spark_jni::generate_range_sequence(starts, sizes));
   }
   JNI_CATCH(env, 0);
 }

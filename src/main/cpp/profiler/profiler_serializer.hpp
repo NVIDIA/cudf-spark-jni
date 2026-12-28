@@ -25,7 +25,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace spark_rapids_jni::profiler {
+namespace cudf_spark_jni::profiler {
 
 // Serializes profile data as flatbuffers
 struct profiler_serializer {
@@ -65,4 +65,4 @@ struct profiler_serializer {
   std::vector<flatbuffers::Offset<OverheadActivity>> overhead_offsets_;
 };
 
-}  // namespace spark_rapids_jni::profiler
+}  // namespace cudf_spark_jni::profiler

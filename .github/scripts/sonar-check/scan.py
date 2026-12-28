@@ -67,12 +67,28 @@ def main():
         output.write(f"result-path={work / 'result.json'}\n")
         output.write(f"work-directory={work}\n")
 
-    expected = os.environ["APPROVED_SHA"]
+    approved = os.environ["APPROVED_SHA"].lower()
+    merge_sha = os.environ["MERGE_SHA"].lower()
+    base_sha = os.environ["BASE_SHA"].lower()
+    sha_re = r"[0-9a-f]{40}"
+    if not (
+        re.fullmatch(sha_re, approved)
+        and re.fullmatch(sha_re, merge_sha)
+        and re.fullmatch(sha_re, base_sha)
+    ):
+        raise ValueError("Approved head, merge, and base SHAs must be 40-character hex commits")
     actual = subprocess.check_output(
-        ["git", "-C", str(source), "rev-parse", "HEAD"], text=True, timeout=30
-    ).strip()
-    if not re.fullmatch(r"[0-9a-f]{40}", expected) or actual != expected:
-        raise ValueError("Source checkout no longer matches the approved commit")
+        ["git", "--no-replace-objects", "-C", str(source), "rev-parse", "--verify", "HEAD^{commit}"],
+        text=True,
+        timeout=30,
+    ).strip().lower()
+    parents = subprocess.check_output(
+        ["git", "--no-replace-objects", "-C", str(source), "show", "-s", "--format=%P", "HEAD"],
+        text=True,
+        timeout=30,
+    ).strip().lower()
+    if actual != merge_sha or parents != f"{base_sha} {approved}":
+        raise ValueError("Source checkout no longer matches the verified PR merge commit")
     if os.environ.get("GITHUB_RUNNER_ADMIN_TOKEN"):
         raise ValueError("Runner administration credentials must not enter the scan")
     if not os.environ.get("SONAR_TOKEN") or not os.environ.get("SONAR_HOST_URL"):
@@ -100,7 +116,7 @@ def main():
         "sonar.ci.autoconfig.disabled": "true",
         "sonar.projectKey": os.environ["SONAR_PROJECT_KEY"],
         "sonar.projectVersion": version,
-        "sonar.scm.revision": expected,
+        "sonar.scm.revision": approved,
         "sonar.pullrequest.key": os.environ["PR_NUMBER"],
         "sonar.pullrequest.branch": os.environ["PR_BRANCH"],
         "sonar.pullrequest.base": os.environ["PR_BASE_REF"],

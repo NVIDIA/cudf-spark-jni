@@ -33,20 +33,19 @@ void bloom_filter_put_impl(nvbench::state& state, int version)
 
   cudf::size_type const bloom_filter_bytes = state.get_int64("bloom_filter_bytes");
   cudf::size_type const bloom_filter_longs = bloom_filter_bytes / sizeof(int64_t);
-  auto bloom_filter =
-    spark_rapids_jni::bloom_filter_create(version, num_hashes, bloom_filter_longs);
+  auto bloom_filter = cudf_spark_jni::bloom_filter_create(version, num_hashes, bloom_filter_longs);
 
   data_profile_builder builder;
   builder.no_validity();
   auto const src   = create_random_table({{cudf::type_id::INT64}}, row_count{num_rows}, builder);
-  auto const input = spark_rapids_jni::xxhash64(*src);
+  auto const input = cudf_spark_jni::xxhash64(*src);
 
   cuda::stream_ref const stream = cudf::get_default_stream();
   state.set_cuda_stream(nvbench::make_cuda_stream_view(stream.get()));
   state.exec(nvbench::exec_tag::timer | nvbench::exec_tag::sync,
              [&](nvbench::launch&, auto& timer) {
                timer.start();
-               spark_rapids_jni::bloom_filter_put(*bloom_filter, *input);
+               cudf_spark_jni::bloom_filter_put(*bloom_filter, *input);
                stream.sync();
                timer.stop();
              });
@@ -62,12 +61,12 @@ void bloom_filter_put_impl(nvbench::state& state, int version)
 
 void bloom_filter_put_v1(nvbench::state& state)
 {
-  bloom_filter_put_impl(state, spark_rapids_jni::bloom_filter_version_1);
+  bloom_filter_put_impl(state, cudf_spark_jni::bloom_filter_version_1);
 }
 
 void bloom_filter_put_v2(nvbench::state& state)
 {
-  bloom_filter_put_impl(state, spark_rapids_jni::bloom_filter_version_2);
+  bloom_filter_put_impl(state, cudf_spark_jni::bloom_filter_version_2);
 }
 
 }  // namespace

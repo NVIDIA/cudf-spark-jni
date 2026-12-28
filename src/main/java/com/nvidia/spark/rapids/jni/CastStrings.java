@@ -24,6 +24,7 @@ import java.time.format.DateTimeFormatterBuilder;
 import java.time.format.SignStyle;
 import java.time.temporal.ChronoField;
 import java.text.ParsePosition;
+import java.util.Objects;
 
 import ai.rapids.cudf.*;
 
@@ -170,6 +171,36 @@ public class CastStrings {
    */
   public static ColumnVector toFloat(ColumnView cv, boolean ansiMode, DType type) {
     return new ColumnVector(toFloat(cv.getNativeView(), ansiMode, type.getTypeId().getNativeId()));
+  }
+
+  /**
+   * Parse CSV floating-point strings according to Apache Spark's {@code UnivocityParser}
+   * semantics for {@code FloatType} and {@code DoubleType}.
+   *
+   * <p>Each non-null input string is first compared byte-for-byte (case-sensitively and without
+   * whitespace trimming) against {@code nanValue}, {@code negativeInf}, and {@code positiveInf},
+   * in that precedence order. If none match, leading and trailing ASCII characters {@code <= 0x20}
+   * are trimmed, an optional leading {@code +} or {@code -} is accepted, special literals are
+   * restricted to exact case-sensitive {@code NaN} and {@code Infinity}, and decimal numeric
+   * strings delegate to the shared {@link #toFloat} decimal parser (inheriting its decimal-only
+   * syntax and rounding behavior). Input nulls and invalid strings produce nulls.
+   *
+   * @param input the input string column (non-empty columns require 32-bit offsets)
+   * @param type the output floating-point type ({@code DType.FLOAT32} or {@code DType.FLOAT64})
+   * @param nanValue the CSV {@code nanValue} option (Spark default {@code "NaN"})
+   * @param negativeInf the CSV {@code negativeInf} option (Spark default {@code "-Inf"})
+   * @param positiveInf the CSV {@code positiveInf} option (Spark default {@code "Inf"})
+   * @return a {@code FLOAT32} or {@code FLOAT64} column with nulls for null or invalid inputs
+   */
+  public static ColumnVector parseCsvFloat(ColumnView input, DType type,
+      String nanValue, String negativeInf, String positiveInf) {
+    Objects.requireNonNull(input, "input must not be null");
+    Objects.requireNonNull(type, "type must not be null");
+    Objects.requireNonNull(nanValue, "nanValue must not be null");
+    Objects.requireNonNull(negativeInf, "negativeInf must not be null");
+    Objects.requireNonNull(positiveInf, "positiveInf must not be null");
+    return new ColumnVector(parseCsvFloat(input.getNativeView(), type.getTypeId().getNativeId(),
+        nanValue, negativeInf, positiveInf));
   }
 
 
@@ -400,14 +431,17 @@ public class CastStrings {
    * {@code SimpleDateFormat} represent a parser internally.
    *
    * <p>Pattern letters follow JDK conventions: {@code y}, {@code M}, {@code d}, {@code H},
-   * {@code m}, {@code s}. Lowercase {@code m} is minute, not month. Non-year letter runs
-   * must have length 2; longer runs (e.g. {@code MMM} for month name) are rejected because
-   * this kernel does not implement text forms. Unsupported letters, including lowercase
-   * {@code h} for 12-hour clock, are rejected. CORRECTED additionally supports fractional
-   * seconds ({@code S} through nine {@code S}s), the quoted literal {@code 'T'}, and
-   * offsets {@code X}, {@code XX}, {@code XXX}. Fractions accept one to the specified number
-   * of digits and truncate beyond microseconds. X accepts optional minutes, XX requires
-   * minutes without a colon, and XXX requires a colon; all three accept Z for UTC.
+   * {@code m}, {@code s}, and {@code a}. Lowercase {@code m} is minute, not month. Non-year
+   * numeric letter runs must have length 2; other lengths (e.g. {@code MMM} for month name) are
+   * rejected because this kernel does not implement text forms. {@code a} is case-insensitive,
+   * must have width one, may appear at most once, and is supported only when an explicit hour
+   * field is absent; it resolves Spark's missing hour to 0 for AM or 12 for PM. Formats combining
+   * {@code a} with repeated numeric fields are rejected. Unsupported letters, including lowercase
+   * {@code h} for 12-hour clock, are rejected. CORRECTED additionally supports fractional seconds
+   * ({@code S} through nine {@code S}s), the quoted literal {@code 'T'}, and offsets {@code X},
+   * {@code XX}, {@code XXX}. Fractions accept one to the specified number of digits and truncate
+   * beyond microseconds. X accepts optional minutes, XX requires minutes without a colon, and XXX
+   * requires a colon; all three accept Z for UTC.
    * Parsing T and Z is case-insensitive, as in Spark. XX/XXX also accept optional offset
    * seconds when the running JDK's formatter does (including JDK 8).
    * An empty fraction before an offset is likewise accepted on JDK 8 and 11.
@@ -419,9 +453,11 @@ public class CastStrings {
    * Space matches exactly one space. Pattern literals must be ASCII. Under CORRECTED and
    * EXCEPTION, non-year digit fields require exactly two digits. In LEGACY mode, non-year
    * digit fields accept 1 or 2 digits unless adjacent to another digit field (which forces
-   * exact width for boundary disambiguation), and the trailing tail accepts EOF or any non-digit.
-   * Without an offset token, parsed values are wall-clock UTC and timezone rebasing remains
-   * the caller's responsibility. With an offset token, the result is already UTC.
+   * exact width for boundary disambiguation). In LEGACY, a numeric-ended pattern accepts EOF or a
+   * non-digit suffix, while a text- or literal-ended pattern accepts any suffix, matching
+   * {@code SimpleDateFormat}'s partially consumed parse. Without an offset token, parsed values
+   * are wall-clock UTC and timezone rebasing remains the caller's responsibility. With an offset
+   * token, the result is already UTC.
    *
    * <p>This compatibility overload is retained for existing callers. New callers should use
    * {@link #parseTimestampWithFormat(ColumnView, String, int)}.
@@ -475,7 +511,10 @@ public class CastStrings {
    * Every year field must use exactly {@code yyyy} and supports signed/extended years
    * with {@code DateTimeFormatter}'s {@code EXCEEDS_PAD} rules, including patterns without
    * fractions or offsets. Month/day/hour/minute/second fields require exactly two digits.
-   * Repeated fields must agree, with fractions compared before truncation to microseconds.
+   * A width-one {@code a} without an hour field resolves case-insensitive AM to hour 0 and PM
+   * to hour 12 and may appear at most once. Formats combining {@code a} with repeated numeric
+   * fields are rejected. Otherwise, repeated fields must agree, with fractions compared before
+   * truncation to microseconds.
    *
    * @param input the input string column
    * @param format Spark format pattern
@@ -561,6 +600,8 @@ public class CastStrings {
 
   private static native long parseCsvDate(long input, String format,
       boolean enableFallback, boolean trimControlCharacters);
+  private static native long parseCsvFloat(long input, int dtype,
+      String nanValue, String negativeInf, String positiveInf);
 
   private static native long toInteger(long nativeColumnView, boolean ansi_enabled, boolean strip,
       int dtype);

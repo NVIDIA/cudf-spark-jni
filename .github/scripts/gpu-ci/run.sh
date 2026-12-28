@@ -9,12 +9,12 @@ set +x
 [[ "${CLASSIFIER:?CUDA classifier required}" == cuda12 || "$CLASSIFIER" == cuda13 ]]
 [[ "${JNI_IMAGE:?Verified toolchain image required}" =~ ^sha256:[0-9a-f]{64}$ ]]
 mode=${JNI_MODE:-test}
-[[ "$mode" == test || "$mode" == cache ]]
+[[ "$mode" == test || "$mode" == cpp-standalone || "$mode" == cache ]]
 gpu_args=()
-if [[ "$mode" == test ]]; then gpu_args=(--gpus all); fi
+if [[ "$mode" == test || "$mode" == cpp-standalone ]]; then gpu_args=(--gpus all); fi
 home_dir=${RUNNER_TEMP:?}/jni-home
 mkdir -p "$home_dir/.m2/repository" "$home_dir/.ccache" "$home_dir/.cache/cpm" target
-echo "JNI $CLASSIFIER: mode=$mode; Maven, ccache and CPM caches enabled"
+echo "JNI $CLASSIFIER (${JNI_ARCH:-$(uname -m)}): mode=$mode; Maven, ccache and CPM caches enabled"
 auth_dir=
 container_started=false
 
@@ -104,9 +104,11 @@ timeout -k 30s "${remaining}s" docker run --rm --init "${gpu_args[@]}" \
   --entrypoint /bin/bash "$JNI_IMAGE" -c '
     set -eo pipefail
     source build/env.sh
-    # Preserve the ARM POM policy when premerge-build.sh supplies Maven properties.
-    # The static CUPTI library required by the profiler is unavailable on ARM64.
+    # Preserve the ARM build policy across cache preparation and premerge builds.
+    # GDS cuFile RDMA libraries and libcupti_static.a are unavailable on ARM64.
     if [[ "$(uname -m)" == aarch64 ]]; then
+      export USE_GDS=OFF
+      export BUILD_FAULTINJ=OFF
       export BUILD_PROFILER=OFF
     fi
     # Size compilation where it runs, not from the Docker client cgroup.
@@ -161,29 +163,32 @@ timeout -k 30s "${remaining}s" docker run --rm --init "${gpu_args[@]}" \
     trap finish_container EXIT
 
     # Best-effort identity/version diagnostics, not a new readiness gate.
-    if [[ "$JNI_MODE" == test ]]; then
+    if [[ "$JNI_MODE" != cache ]]; then
       timeout -k 5s 10s nvidia-smi --query-gpu=name,uuid,driver_version --format=csv \
         > target/gha-gpu.txt 2>&1 || :
       cat target/gha-gpu.txt || :
     fi
     timeout -k 5s 10s nvcc --version || :
-    timeout -k 5s 10s java -version || :
+    if [[ "$JNI_MODE" != cpp-standalone ]]; then
+      timeout -k 5s 10s java -version || :
 
-    printf "Maven plugin warm-up\n" > target/gha-phase.txt || :
-    echo "=== Warm Maven plugins ==="
-    timeout -k 10s 5m ${sclCMD} "mvn -B -s $MVN_SETTINGS -Dmaven.wagon.http.retryHandler.count=3 \
-      help:evaluate -Dexpression=project.build.finalName surefire:help jar:help" || {
-      status=$?
-      if [[ "$JNI_MODE" == cache ]]; then
-        exit "$status"
-      fi
-      echo "::warning::Maven plugin warm-up failed (exit $status). The PR build will resolve missing dependencies."
-    }
+      printf "Maven plugin warm-up\n" > target/gha-phase.txt || :
+      echo "=== Warm Maven plugins ==="
+      timeout -k 10s 5m ${sclCMD} "mvn -B -s $MVN_SETTINGS -Dmaven.wagon.http.retryHandler.count=3 \
+        help:evaluate -Dexpression=project.build.finalName surefire:help jar:help" || {
+        status=$?
+        if [[ "$JNI_MODE" == cache ]]; then
+          exit "$status"
+        fi
+        echo "::warning::Maven plugin warm-up failed (exit $status). The PR build will resolve missing dependencies."
+      }
+    fi
 
     if [[ "$JNI_MODE" == cache ]]; then
       printf "build-only cache preparation\n" > target/gha-phase.txt || :
       echo "=== JNI cache preparation (no tests) ==="
       git submodule update --init --recursive
+      USE_GDS=${USE_GDS:-ON}
       BUILD_FAULTINJ=${BUILD_FAULTINJ:-ON}
       BUILD_PROFILER=${BUILD_PROFILER:-ON}
       if [[ "$CUDA_VER" == cuda13 ]]; then
@@ -194,9 +199,14 @@ timeout -k 30s "${remaining}s" docker run --rm --init "${gpu_args[@]}" \
       # and test: those phases execute code that requires a GPU.
       ${sclCMD} "mvn -B -s $MVN_SETTINGS -Dmaven.wagon.http.retryHandler.count=3 test-compile \
         -DCPP_PARALLEL_LEVEL=$PARALLEL_LEVEL -Dlibcudf.build.configure=true \
-        -DUSE_GDS=ON -DBUILD_TESTS=ON -DBUILD_BENCHMARKS=ON \
+        -DUSE_GDS=$USE_GDS -DBUILD_TESTS=ON -DBUILD_BENCHMARKS=ON \
         -DBUILD_FAULTINJ=$BUILD_FAULTINJ -DBUILD_PROFILER=$BUILD_PROFILER"
       printf "build_only_seconds=%s\n" "$SECONDS" > target/gha-timing.txt || :
+    elif [[ "$JNI_MODE" == cpp-standalone ]]; then
+      printf "standalone cpp/lib build and consumer tests\n" > target/gha-phase.txt || :
+      echo "=== Standalone cpp/lib build and external consumer tests (JDK-masked) ==="
+      ${sclCMD} "bash ci/test-standalone-cpp-lib.sh"
+      printf "cpp_standalone_seconds=%s\n" "$SECONDS" > target/gha-timing.txt || :
     else
       printf "build and Java/native tests\n" > target/gha-phase.txt || :
       echo "=== JNI build and tests ==="

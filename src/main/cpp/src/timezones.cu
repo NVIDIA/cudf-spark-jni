@@ -16,6 +16,7 @@
 
 #include "cast_string_to_timestamp_common.hpp"
 #include "datetime_utils.cuh"
+#include "definitions.hpp"
 #include "integer_utils.cuh"
 #include "nvtx_ranges.hpp"
 #include "timezones.hpp"
@@ -37,6 +38,7 @@
 
 #include <cuda/cmath>
 #include <cuda/launch>
+#include <cuda/memory_resource>
 #include <cuda/std/bit>
 #include <cuda/std/chrono>
 #include <cuda/std/functional>
@@ -52,7 +54,7 @@ using lists_column_device_view = cudf::lists_column_device_view;
 using size_type                = cudf::size_type;
 using struct_view              = cudf::struct_view;
 using table_view               = cudf::table_view;
-using orc_timestamp_kind       = spark_rapids_jni::orc_timestamp_kind;
+using orc_timestamp_kind       = cudf_spark_jni::orc_timestamp_kind;
 
 namespace {
 
@@ -88,7 +90,7 @@ struct convert_timestamp_tz_functor {
    */
   __device__ timestamp_type operator()(timestamp_type const& timestamp) const
   {
-    return spark_rapids_jni::convert_timestamp(
+    return cudf_spark_jni::convert_timestamp(
       timestamp, fixed_transitions, dst_rules, tz_index, to_utc);
   }
 };
@@ -99,7 +101,7 @@ auto convert_timestamp_tz(column_view const& input,
                           size_type tz_index,
                           bool to_utc,
                           cuda::stream_ref stream,
-                          rmm::device_async_resource_ref mr)
+                          cuda::mr::device_resource_ref mr)
 {
   // get the fixed transitions
   auto const ft_cdv_ptr = column_device_view::create(
@@ -169,15 +171,15 @@ struct convert_with_timezones_fn {
     // 2. convert seconds part first
     int64_t epoch_seconds = input_seconds[row_idx];
     int64_t converted_seconds;
-    if (static_cast<spark_rapids_jni::TZ_TYPE>(tz_type[row_idx]) ==
-        spark_rapids_jni::TZ_TYPE::FIXED_TZ) {
+    if (static_cast<cudf_spark_jni::TZ_TYPE>(tz_type[row_idx]) ==
+        cudf_spark_jni::TZ_TYPE::FIXED_TZ) {
       // Fixed offset, offset is in seconds, add the offset
       // E.g: A valid offset +01:02:03, it's not in the transition table
       // We need to handle it here.
       converted_seconds = epoch_seconds - tz_offset[row_idx];
     } else {
       // not fixed offset, use the fixed_transitions and dst_rules to convert
-      cudf::timestamp_s converted_ts = spark_rapids_jni::convert_timestamp<cudf::timestamp_s>(
+      cudf::timestamp_s converted_ts = cudf_spark_jni::convert_timestamp<cudf::timestamp_s>(
         cudf::timestamp_s{cudf::duration_s{epoch_seconds}},
         fixed_transitions,
         dst_rules,
@@ -188,7 +190,7 @@ struct convert_with_timezones_fn {
 
     // 3. Adding the microseconds part, this may cause overflow
     int64_t result;
-    if (spark_rapids_jni::overflow_checker::get_timestamp_overflow(
+    if (cudf_spark_jni::overflow_checker::get_timestamp_overflow(
           converted_seconds, input_microseconds[row_idx], result)) {
       // overflowed
       output[row_idx]      = cudf::timestamp_us{cudf::duration_us{0L}};
@@ -210,12 +212,12 @@ std::unique_ptr<column> convert_to_utc_with_multiple_timezones(
   table_view const& transitions,
   column_view const tz_indices,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(input_seconds.type().id() == cudf::type_id::INT64,
-               "seconds column must be of type INT64");
-  CUDF_EXPECTS(input_microseconds.type().id() == cudf::type_id::INT32,
-               "microseconds column must be of type INT32");
+  JNI_EXPECTS(input_seconds.type().id() == cudf::type_id::INT64,
+              "seconds column must be of type INT64");
+  JNI_EXPECTS(input_microseconds.type().id() == cudf::type_id::INT32,
+              "microseconds column must be of type INT32");
 
   // get the fixed transitions
   auto const ft_cdv_ptr = column_device_view::create(
@@ -319,11 +321,11 @@ __host__ __device__ constexpr size_t align_up(size_t value, size_t alignment)
 __device__ static int32_t compute_rule_day(
   int32_t rule_mode, int32_t rule_day, int32_t rule_dow, int32_t year, int32_t month)
 {
-  int32_t month_len = spark_rapids_jni::date_time_utils::days_in_month(year, month + 1);
+  int32_t month_len = cudf_spark_jni::date_time_utils::days_in_month(year, month + 1);
 
   // Compute day-of-week of the 1st of the month
   int64_t first_of_month_epoch_days =
-    spark_rapids_jni::date_time_utils::to_epoch_day(year, month + 1, 1);
+    cudf_spark_jni::date_time_utils::to_epoch_day(year, month + 1, 1);
   int32_t first_dow = day_of_week_1_sun(first_of_month_epoch_days);
 
   switch (rule_mode) {
@@ -385,7 +387,7 @@ __device__ static int64_t compute_transition_utc_ms(int32_t year,
   // Rule computation may normalize into an adjacent month. Anchor on the valid first day so
   // to_epoch_day never receives a non-positive or otherwise out-of-range day-of-month.
   int64_t epoch_days =
-    spark_rapids_jni::date_time_utils::to_epoch_day(year, side.month + 1, 1) + actual_day - 1;
+    cudf_spark_jni::date_time_utils::to_epoch_day(year, side.month + 1, 1) + actual_day - 1;
   int64_t utc_ms = epoch_days * MS_PER_DAY + side.time;
 
   // Convert from the specified time mode to UTC
@@ -406,11 +408,11 @@ __device__ static int64_t compute_transition_utc_ms(int32_t year,
 // Extract the local calendar year from epoch millis.
 __device__ static int32_t millis_to_year(int64_t epoch_ms)
 {
-  auto const epoch_day = spark_rapids_jni::integer_utils::floor_div(epoch_ms, MS_PER_DAY);
+  auto const epoch_day = cudf_spark_jni::integer_utils::floor_div(epoch_ms, MS_PER_DAY);
   int year;
   int month;
   int day;
-  spark_rapids_jni::date_time_utils::to_date(static_cast<int32_t>(epoch_day), year, month, day);
+  cudf_spark_jni::date_time_utils::to_date(static_cast<int32_t>(epoch_day), year, month, day);
   return year;
 }
 
@@ -426,7 +428,7 @@ __device__ static int32_t millis_to_year(int64_t epoch_ms)
  */
 __device__ static int32_t compute_dst_offset(int64_t utc_ms,
                                              int32_t raw_offset_ms,
-                                             spark_rapids_jni::dst_rule const& rule)
+                                             cudf_spark_jni::dst_rule const& rule)
 {
   if (!rule.has_dst) { return raw_offset_ms; }
 
@@ -474,7 +476,7 @@ struct tz_side_info {
   int32_t const* offsets_begin;
   int32_t initial_offset;
   int32_t raw_offset;
-  spark_rapids_jni::dst_rule dst;
+  cudf_spark_jni::dst_rule dst;
   bool is_fixed;
 };
 
@@ -484,12 +486,12 @@ struct orc_tz_side_kernel_args {
   int32_t trans_count;
   int32_t initial_offset;
   int32_t raw_offset;
-  spark_rapids_jni::dst_rule dst;
+  cudf_spark_jni::dst_rule dst;
   bool is_fixed;
 };
 
 [[nodiscard]] orc_tz_side_kernel_args make_orc_tz_side_kernel_args(
-  spark_rapids_jni::orc_tz_side const& side)
+  cudf_spark_jni::orc_tz_side const& side)
 {
   auto const* table = side.tz_info_table;
   auto const count  = table ? table->column(0).size() : 0;
@@ -555,7 +557,7 @@ __device__ static int64_t apply_orc_base_offset(int64_t decoded_us,
   if (decoded_us < 0 && plain_adjusted_us < -MICROS_PER_SECOND) { return plain_adjusted_us; }
 
   auto const fractional_us =
-    spark_rapids_jni::integer_utils::floor_mod(decoded_us, MICROS_PER_SECOND);
+    cudf_spark_jni::integer_utils::floor_mod(decoded_us, MICROS_PER_SECOND);
 
   bool const has_borrowable_fraction = fractional_us >= MICROS_PER_MILLI;
   bool const cudf_applied_borrow     = decoded_us < 0 && has_borrowable_fraction;
@@ -595,7 +597,7 @@ __device__ static cudf::timestamp_us convert_timestamp_between_timezones(
 
   // Floor-divide to get epoch millis (handles negative timestamps correctly)
   int64_t const epoch_millis =
-    spark_rapids_jni::integer_utils::floor_div(adjusted_us, MICROS_PER_MILLI);
+    cudf_spark_jni::integer_utils::floor_div(adjusted_us, MICROS_PER_MILLI);
 
   int32_t writer_offset_millis =
     writer.is_fixed ? writer.raw_offset : get_transition_index(epoch_millis, writer);
@@ -627,12 +629,12 @@ void validate_timezone_table(cudf::table_view const* table)
 {
   if (table == nullptr) { return; }
 
-  CUDF_EXPECTS(table->num_columns() == 2, "Timezone table must have exactly 2 columns");
-  CUDF_EXPECTS(table->column(0).type().id() == cudf::type_id::INT64 &&
-                 table->column(1).type().id() == cudf::type_id::INT32,
-               "Timezone table columns must be INT64 transitions and INT32 offsets");
-  CUDF_EXPECTS(table->column(0).size() == table->column(1).size(),
-               "Transition and offset columns must have the same size");
+  JNI_EXPECTS(table->num_columns() == 2, "Timezone table must have exactly 2 columns");
+  JNI_EXPECTS(table->column(0).type().id() == cudf::type_id::INT64 &&
+                table->column(1).type().id() == cudf::type_id::INT32,
+              "Timezone table columns must be INT64 transitions and INT32 offsets");
+  JNI_EXPECTS(table->column(0).size() == table->column(1).size(),
+              "Transition and offset columns must have the same size");
 }
 
 // Stage one side's transition table into shared memory (if it fits) and resolve the
@@ -668,7 +670,7 @@ __device__ static void stage_side_transitions(int64_t const* __restrict__ g_tran
   offsets_begin = g_trans ? (fits ? s_offsets : g_offsets) : nullptr;
 }
 
-CUDF_KERNEL void __launch_bounds__(CONVERT_TZ_BLOCK_SIZE)
+JNI_KERNEL void __launch_bounds__(CONVERT_TZ_BLOCK_SIZE)
   convert_timezones_kernel(cudf::timestamp_us const* __restrict__ input,
                            cudf::bitmask_type const* __restrict__ null_mask,
                            cudf::timestamp_us* __restrict__ output,
@@ -732,17 +734,17 @@ CUDF_KERNEL void __launch_bounds__(CONVERT_TZ_BLOCK_SIZE)
 
 std::unique_ptr<column> convert_timezones(cudf::column_view const& input,
                                           int64_t writer_2015_year_base_offset_us,
-                                          spark_rapids_jni::orc_tz_side writer,
-                                          spark_rapids_jni::orc_tz_side reader,
+                                          cudf_spark_jni::orc_tz_side writer,
+                                          cudf_spark_jni::orc_tz_side reader,
                                           cuda::stream_ref stream,
-                                          rmm::device_async_resource_ref mr,
+                                          cuda::mr::device_resource_ref mr,
                                           bool writer_reader_rules_differ,
                                           bool writer_borrow_applied)
 {
   SRJ_FUNC_RANGE();
 
-  CUDF_EXPECTS(input.type().id() == cudf::type_id::TIMESTAMP_MICROSECONDS,
-               "Input column must be of type TIMESTAMP_MICROSECONDS");
+  JNI_EXPECTS(input.type().id() == cudf::type_id::TIMESTAMP_MICROSECONDS,
+              "Input column must be of type TIMESTAMP_MICROSECONDS");
   validate_timezone_table(writer.tz_info_table);
   validate_timezone_table(reader.tz_info_table);
 
@@ -782,7 +784,7 @@ std::unique_ptr<column> convert_timezones(cudf::column_view const& input,
                writer_args,
                reader_args,
                writer_reader_rules_differ);
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
 
   return results;
 }
@@ -804,7 +806,7 @@ __device__ T convert_orc_from_utc_value(T value, tz_side_info const& reader)
   auto const ticks               = value.time_since_epoch().count();
   auto offset_ms                 = reader.raw_offset;
   if (!reader.is_fixed) {
-    auto const value_ms = spark_rapids_jni::integer_utils::floor_div(ticks, ticks_per_milli);
+    auto const value_ms         = cudf_spark_jni::integer_utils::floor_div(ticks, ticks_per_milli);
     auto const offset_lookup_ms = wrapping_subtract(value_ms, reader.raw_offset);
     offset_ms                   = get_transition_index(offset_lookup_ms, reader);
   }
@@ -824,7 +826,7 @@ __device__ static cudf::timestamp_us convert_orc_instant_to_local_value(cudf::ti
                                                                         tz_side_info const& reader)
 {
   auto const value_us = value.time_since_epoch().count();
-  auto const value_ms = spark_rapids_jni::integer_utils::floor_div(value_us, MICROS_PER_MILLI);
+  auto const value_ms = cudf_spark_jni::integer_utils::floor_div(value_us, MICROS_PER_MILLI);
   auto const offset_ms =
     reader.is_fixed ? reader.raw_offset : get_transition_index(value_ms, reader);
   auto const result_us = wrapping_add(value_us, static_cast<int64_t>(offset_ms) * MICROS_PER_MILLI);
@@ -837,7 +839,7 @@ __device__ static cudf::timestamp_us convert_historical_local_to_spark(
   lists_column_device_view const& java_time_dst_rules,
   cudf::size_type java_time_tz_index)
 {
-  return spark_rapids_jni::convert_timestamp<cudf::timestamp_us, true>(
+  return cudf_spark_jni::convert_timestamp<cudf::timestamp_us, true>(
     local_timestamp, java_time_fixed_transitions, java_time_dst_rules, java_time_tz_index, true);
 }
 
@@ -863,7 +865,7 @@ __device__ static bool get_later_java_time_overlap_offset(
   auto const utc_offsets      = java_time_fixed_transitions.child().child(2);
   auto const transition_times = cudf::device_span<int64_t const>(
     tz_instants.data<int64_t>() + tz_transitions.element_offset(0), static_cast<size_t>(list_size));
-  auto const local_seconds = spark_rapids_jni::integer_utils::floor_div(
+  auto const local_seconds = cudf_spark_jni::integer_utils::floor_div(
     local_timestamp.time_since_epoch().count(), MICROS_PER_SECOND);
   auto const next_transition = thrust::upper_bound(
     thrust::seq, transition_times.begin(), transition_times.end(), local_seconds);
@@ -895,7 +897,7 @@ __device__ static bool legacy_offset_is_stable_for_next_local_day(cudf::timestam
                                                                   cudf::timestamp_us reader_local,
                                                                   tz_side_info const& reader)
 {
-  auto const orc_timestamp_ms = spark_rapids_jni::integer_utils::floor_div(
+  auto const orc_timestamp_ms = cudf_spark_jni::integer_utils::floor_div(
     orc_timestamp.time_since_epoch().count(), MICROS_PER_MILLI);
   auto const current_offset =
     reader.is_fixed ? reader.raw_offset : get_transition_index(orc_timestamp_ms, reader);
@@ -903,7 +905,7 @@ __device__ static bool legacy_offset_is_stable_for_next_local_day(cudf::timestam
   auto const next_local_us = wrapping_add(reader_local.time_since_epoch().count(), MICROS_PER_DAY);
   auto const next_local    = cudf::timestamp_us{cudf::duration_us{next_local_us}};
   auto const next_instant  = convert_orc_from_utc_value(next_local, reader);
-  auto const next_instant_ms = spark_rapids_jni::integer_utils::floor_div(
+  auto const next_instant_ms = cudf_spark_jni::integer_utils::floor_div(
     next_instant.time_since_epoch().count(), MICROS_PER_MILLI);
   auto const next_offset =
     reader.is_fixed ? reader.raw_offset : get_transition_index(next_instant_ms, reader);
@@ -932,7 +934,7 @@ __device__ static cudf::timestamp_us convert_historical_orc_instant_to_spark(
 }
 
 template <typename T>
-CUDF_KERNEL void __launch_bounds__(CONVERT_TZ_BLOCK_SIZE)
+JNI_KERNEL void __launch_bounds__(CONVERT_TZ_BLOCK_SIZE)
   convert_orc_from_utc_kernel(T const* __restrict__ input,
                               cudf::bitmask_type const* __restrict__ null_mask,
                               T* __restrict__ output,
@@ -971,9 +973,9 @@ CUDF_KERNEL void __launch_bounds__(CONVERT_TZ_BLOCK_SIZE)
 
 template <typename T>
 std::unique_ptr<column> convert_orc_from_utc_typed(cudf::column_view const& input,
-                                                   spark_rapids_jni::orc_tz_side reader,
+                                                   cudf_spark_jni::orc_tz_side reader,
                                                    cuda::stream_ref stream,
-                                                   rmm::device_async_resource_ref mr)
+                                                   cuda::mr::device_resource_ref mr)
 {
   auto results = cudf::make_fixed_width_column(input.type(),
                                                input.size(),
@@ -999,23 +1001,23 @@ std::unique_ptr<column> convert_orc_from_utc_typed(cudf::column_view const& inpu
                input.size(),
                input.offset(),
                reader_args);
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
   return results;
 }
 
 void validate_java_time_table(cudf::table_view const* table, cudf::size_type tz_index)
 {
-  CUDF_EXPECTS(table != nullptr, "java.time timezone table is required for historical rebasing");
-  CUDF_EXPECTS(table->num_columns() == 2, "java.time timezone table must have exactly 2 columns");
-  CUDF_EXPECTS(table->column(0).type().id() == cudf::type_id::LIST &&
-                 table->column(1).type().id() == cudf::type_id::LIST,
-               "java.time timezone table columns must be LIST columns");
-  CUDF_EXPECTS(tz_index >= 0 && tz_index < table->num_rows(),
-               "java.time timezone index is out of range");
+  JNI_EXPECTS(table != nullptr, "java.time timezone table is required for historical rebasing");
+  JNI_EXPECTS(table->num_columns() == 2, "java.time timezone table must have exactly 2 columns");
+  JNI_EXPECTS(table->column(0).type().id() == cudf::type_id::LIST &&
+                table->column(1).type().id() == cudf::type_id::LIST,
+              "java.time timezone table columns must be LIST columns");
+  JNI_EXPECTS(tz_index >= 0 && tz_index < table->num_rows(),
+              "java.time timezone index is out of range");
 }
 
 template <orc_timestamp_kind input_kind>
-CUDF_KERNEL void __launch_bounds__(CONVERT_TZ_BLOCK_SIZE)
+JNI_KERNEL void __launch_bounds__(CONVERT_TZ_BLOCK_SIZE)
   convert_orc_to_spark_kernel(cudf::timestamp_us const* __restrict__ input,
                               cudf::bitmask_type const* __restrict__ null_mask,
                               cudf::timestamp_us* __restrict__ output,
@@ -1118,8 +1120,8 @@ template <orc_timestamp_kind input_kind>
 std::unique_ptr<column> convert_orc_to_spark_typed(
   cudf::column_view const& input,
   int64_t writer_2015_year_base_offset_us,
-  spark_rapids_jni::orc_tz_side writer,
-  spark_rapids_jni::orc_tz_side reader,
+  cudf_spark_jni::orc_tz_side writer,
+  cudf_spark_jni::orc_tz_side reader,
   cudf::table_view const& java_time_info,
   cudf::size_type java_time_tz_index,
   int64_t reader_historical_difference_end_utc_us,
@@ -1127,7 +1129,7 @@ std::unique_ptr<column> convert_orc_to_spark_typed(
   bool writer_reader_rules_differ,
   bool writer_borrow_applied,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   auto results = cudf::make_timestamp_column(input.type(),
                                              input.size(),
@@ -1179,7 +1181,7 @@ std::unique_ptr<column> convert_orc_to_spark_typed(
                java_time_tz_index,
                reader_historical_difference_end_utc_us,
                reader_historical_difference_end_local_us);
-  CUDF_CHECK_CUDA(stream.get());
+  JNI_CHECK_CUDA(stream.get());
   return results;
 }
 
@@ -1187,14 +1189,14 @@ std::unique_ptr<column> convert_orc_to_spark_typed(
 
 }  // namespace
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 std::unique_ptr<column> convert_timestamp(column_view const& input,
                                           table_view const& transitions,
                                           size_type tz_index,
                                           bool to_utc,
                                           cuda::stream_ref stream,
-                                          rmm::device_async_resource_ref mr)
+                                          cuda::mr::device_resource_ref mr)
 {
   auto const type = input.type().id();
 
@@ -1214,7 +1216,7 @@ std::unique_ptr<column> convert_timestamp(column_view const& input,
       // Spark TimestampType).
       return convert_timestamp_tz<cudf::timestamp_ns>(
         input, transitions, tz_index, to_utc, stream, mr);
-    default: CUDF_FAIL("Unsupported timestamp unit for timezone conversion");
+    default: JNI_FAIL("Unsupported timestamp unit for timezone conversion");
   }
 }
 
@@ -1222,7 +1224,7 @@ std::unique_ptr<column> convert_timestamp_to_utc(column_view const& input,
                                                  table_view const& transitions,
                                                  size_type tz_index,
                                                  cuda::stream_ref stream,
-                                                 rmm::device_async_resource_ref mr)
+                                                 cuda::mr::device_resource_ref mr)
 {
   return convert_timestamp(input, transitions, tz_index, true, stream, mr);
 }
@@ -1231,7 +1233,7 @@ std::unique_ptr<column> convert_utc_timestamp_to_timezone(column_view const& inp
                                                           table_view const& transitions,
                                                           size_type tz_index,
                                                           cuda::stream_ref stream,
-                                                          rmm::device_async_resource_ref mr)
+                                                          cuda::mr::device_resource_ref mr)
 {
   return convert_timestamp(input, transitions, tz_index, false, stream, mr);
 }
@@ -1244,7 +1246,7 @@ std::unique_ptr<column> convert_timestamp_to_utc(column_view const& input_second
                                                  table_view const& transitions,
                                                  column_view const tz_indices,
                                                  cuda::stream_ref stream,
-                                                 rmm::device_async_resource_ref mr)
+                                                 cuda::mr::device_resource_ref mr)
 {
   return convert_to_utc_with_multiple_timezones(input_seconds,
                                                 input_microseconds,
@@ -1263,7 +1265,7 @@ std::unique_ptr<cudf::column> convert_orc_writer_reader_timezones(
   orc_tz_side writer,
   orc_tz_side reader,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr,
+  cuda::mr::device_resource_ref mr,
   bool writer_reader_rules_differ,
   bool writer_borrow_applied)
 {
@@ -1280,7 +1282,7 @@ std::unique_ptr<cudf::column> convert_orc_writer_reader_timezones(
 std::unique_ptr<cudf::column> convert_orc_from_utc(cudf::column_view const& input,
                                                    orc_tz_side reader,
                                                    cuda::stream_ref stream,
-                                                   rmm::device_async_resource_ref mr)
+                                                   cuda::mr::device_resource_ref mr)
 {
   validate_timezone_table(reader.tz_info_table);
   switch (input.type().id()) {
@@ -1289,8 +1291,7 @@ std::unique_ptr<cudf::column> convert_orc_from_utc(cudf::column_view const& inpu
     case cudf::type_id::TIMESTAMP_MICROSECONDS:
       return convert_orc_from_utc_typed<cudf::timestamp_us>(input, reader, stream, mr);
     default:
-      CUDF_FAIL(
-        "ORC convertFromUtc input must be TIMESTAMP_MILLISECONDS or TIMESTAMP_MICROSECONDS");
+      JNI_FAIL("ORC convertFromUtc input must be TIMESTAMP_MILLISECONDS or TIMESTAMP_MICROSECONDS");
   }
 }
 
@@ -1302,10 +1303,10 @@ std::unique_ptr<cudf::column> convert_orc_to_spark(cudf::column_view const& inpu
                                                    cudf::size_type java_time_tz_index,
                                                    orc_to_spark_options options,
                                                    cuda::stream_ref stream,
-                                                   rmm::device_async_resource_ref mr)
+                                                   cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(input.type().id() == cudf::type_id::TIMESTAMP_MICROSECONDS,
-               "ORC-to-Spark input must be TIMESTAMP_MICROSECONDS");
+  JNI_EXPECTS(input.type().id() == cudf::type_id::TIMESTAMP_MICROSECONDS,
+              "ORC-to-Spark input must be TIMESTAMP_MICROSECONDS");
   validate_timezone_table(writer.tz_info_table);
   validate_timezone_table(reader.tz_info_table);
 
@@ -1351,7 +1352,7 @@ std::unique_ptr<cudf::column> convert_orc_to_spark(cudf::column_view const& inpu
       return dispatch.template operator()<orc_timestamp_kind::LOCAL>();
     case orc_timestamp_kind::INSTANT:
       return dispatch.template operator()<orc_timestamp_kind::INSTANT>();
-    default: CUDF_FAIL("Invalid ORC timestamp input kind");
+    default: JNI_FAIL("Invalid ORC timestamp input kind");
   }
 }
 
@@ -1363,7 +1364,7 @@ std::unique_ptr<cudf::column> convert_orc_writer_reader_timezones(
   cudf::table_view const* reader_tz_info_table,
   int32_t reader_raw_offset,
   cuda::stream_ref stream,
-  rmm::device_async_resource_ref mr)
+  cuda::mr::device_resource_ref mr)
 {
   // Java passes the exact ORC 2015 writer base offset, so this path does not infer it from
   // raw_offset. Passing initial_offset == raw_offset preserves the previous before-first-transition
@@ -1371,14 +1372,14 @@ std::unique_ptr<cudf::column> convert_orc_writer_reader_timezones(
   return convert_orc_writer_reader_timezones(
     input,
     writer_2015_year_base_offset_us,
-    spark_rapids_jni::orc_tz_side{writer_tz_info_table,
-                                  /*initial_offset=*/writer_raw_offset,
-                                  writer_raw_offset},
-    spark_rapids_jni::orc_tz_side{reader_tz_info_table,
-                                  /*initial_offset=*/reader_raw_offset,
-                                  reader_raw_offset},
+    cudf_spark_jni::orc_tz_side{writer_tz_info_table,
+                                /*initial_offset=*/writer_raw_offset,
+                                writer_raw_offset},
+    cudf_spark_jni::orc_tz_side{reader_tz_info_table,
+                                /*initial_offset=*/reader_raw_offset,
+                                reader_raw_offset},
     stream,
     mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

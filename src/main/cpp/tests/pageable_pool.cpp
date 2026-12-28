@@ -30,7 +30,7 @@
 #include <thread>
 #include <vector>
 
-using namespace spark_rapids_jni;
+using namespace cudf_spark_jni;
 
 namespace {
 

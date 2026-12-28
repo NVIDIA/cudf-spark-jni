@@ -40,13 +40,13 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_iceberg_IcebergTruncate
       case cudf::type_id::DECIMAL64:
       case cudf::type_id::DECIMAL128:
         return cudf::jni::release_as_jlong(
-          spark_rapids_jni::truncate_integral(*input_cv, width, cudf::get_default_stream()));
+          cudf_spark_jni::truncate_integral(*input_cv, width, cudf::get_default_stream()));
       case cudf::type_id::STRING:
         return cudf::jni::release_as_jlong(
-          spark_rapids_jni::truncate_string(*input_cv, width, cudf::get_default_stream()));
+          cudf_spark_jni::truncate_string(*input_cv, width, cudf::get_default_stream()));
       case cudf::type_id::LIST:
         return cudf::jni::release_as_jlong(
-          spark_rapids_jni::truncate_binary(*input_cv, width, cudf::get_default_stream()));
+          cudf_spark_jni::truncate_binary(*input_cv, width, cudf::get_default_stream()));
       default:
         JNI_THROW_NEW(
           env, "java/lang/IllegalArgumentException", "Unsupported type for truncation", 0);

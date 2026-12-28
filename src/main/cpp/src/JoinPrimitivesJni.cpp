@@ -15,6 +15,7 @@
  */
 
 #include "cudf_jni_apis.hpp"
+#include "definitions.hpp"
 #include "jni_compiled_expr.hpp"
 #include "join_primitives.hpp"
 
@@ -23,30 +24,33 @@
 #include <cudf/table/table_view.hpp>
 #include <cudf/types.hpp>
 
-#include <rmm/device_uvector.hpp>
+#include <cuda/buffer>
 
 #include <bit>
+#include <cstddef>
 
 namespace {
 
 /**
- * @brief Convert pair of device vectors to Java long array
+ * @brief Convert pair of device buffers to Java long array
  * Returns a 5-element array: [size_in_bytes, left_ptr, left_handle, right_ptr, right_handle]
  */
 jlongArray gather_maps_to_java(
   JNIEnv* env,
-  std::pair<rmm::device_uvector<cudf::size_type>, rmm::device_uvector<cudf::size_type>> gather_maps)
+  std::pair<cuda::device_buffer<cudf::size_type>, cuda::device_buffer<cudf::size_type>> gather_maps)
 {
   // Both gather maps must have the same size for paired results
-  CUDF_EXPECTS(gather_maps.first.size() == gather_maps.second.size(),
-               "Left and right gather maps must have the same size");
+  JNI_EXPECTS(gather_maps.first.size() == gather_maps.second.size(),
+              "Left and right gather maps must have the same size");
 
   // Release the underlying device buffers to Java
-  auto left_map_buffer  = std::make_unique<rmm::device_buffer>(gather_maps.first.release());
-  auto right_map_buffer = std::make_unique<rmm::device_buffer>(gather_maps.second.release());
+  auto left_map_buffer = std::make_unique<cuda::device_buffer<std::byte>>(
+    std::move(gather_maps.first).as_bytes<std::byte>());
+  auto right_map_buffer = std::make_unique<cuda::device_buffer<std::byte>>(
+    std::move(gather_maps.second).as_bytes<std::byte>());
 
   cudf::jni::native_jlongArray result(env, 5);
-  // Return size in bytes (as expected by DeviceMemoryBuffer.fromRmm)
+  // Return size in bytes (as expected by DeviceMemoryBuffer.fromCuda)
   result[0] = static_cast<jlong>(left_map_buffer->size());
   result[1] = cudf::jni::ptr_as_jlong(left_map_buffer->data());
   result[2] = cudf::jni::release_as_jlong(left_map_buffer);
@@ -56,16 +60,17 @@ jlongArray gather_maps_to_java(
 }
 
 /**
- * @brief Convert device vector to Java long array (single gather map)
- * Returns a 3-element array: [size_in_bytes, device_ptr, rmm_handle]
+ * @brief Convert device buffer to Java long array (single gather map)
+ * Returns a 3-element array: [size_in_bytes, device_ptr, buffer_handle]
  */
-jlongArray gather_single_map_to_java(JNIEnv* env, rmm::device_uvector<cudf::size_type> gather_map)
+jlongArray gather_single_map_to_java(JNIEnv* env, cuda::device_buffer<cudf::size_type> gather_map)
 {
   cudf::jni::native_jlongArray result(env, 3);
-  result[0]              = static_cast<jlong>(gather_map.size() * sizeof(cudf::size_type));
-  auto gather_map_buffer = std::make_unique<rmm::device_buffer>(gather_map.release());
-  result[1]              = cudf::jni::ptr_as_jlong(gather_map_buffer->data());
-  result[2]              = cudf::jni::release_as_jlong(std::move(gather_map_buffer));
+  result[0] = static_cast<jlong>(gather_map.size() * sizeof(cudf::size_type));
+  auto gather_map_buffer =
+    std::make_unique<cuda::device_buffer<std::byte>>(std::move(gather_map).as_bytes<std::byte>());
+  result[1] = cudf::jni::ptr_as_jlong(gather_map_buffer->data());
+  result[2] = cudf::jni::release_as_jlong(std::move(gather_map_buffer));
   return result.get_jArray();
 }
 
@@ -115,8 +120,8 @@ Java_com_nvidia_spark_rapids_jni_JoinPrimitives_nativeSortMergeInnerJoin(JNIEnv*
     auto const nulls_equal =
       j_nulls_equal ? cudf::null_equality::EQUAL : cudf::null_equality::UNEQUAL;
 
-    auto result = spark_rapids_jni::sort_merge_inner_join(
-      *left_keys, *right_keys, is_right_sorted, nulls_equal);
+    auto result =
+      cudf_spark_jni::sort_merge_inner_join(*left_keys, *right_keys, is_right_sorted, nulls_equal);
 
     return gather_maps_to_java(env, std::move(result));
   }
@@ -139,7 +144,7 @@ JNIEXPORT jlongArray JNICALL Java_com_nvidia_spark_rapids_jni_JoinPrimitives_nat
     auto const nulls_equal =
       j_nulls_equal ? cudf::null_equality::EQUAL : cudf::null_equality::UNEQUAL;
 
-    auto result = spark_rapids_jni::hash_inner_join(*left_keys, *right_keys, nulls_equal);
+    auto result = cudf_spark_jni::hash_inner_join(*left_keys, *right_keys, nulls_equal);
 
     return gather_maps_to_java(env, std::move(result));
   }
@@ -200,7 +205,7 @@ Java_com_nvidia_spark_rapids_jni_JoinPrimitives_nativeFilterGatherMapsByAST(
     auto right_indices =
       wrap_buffer_as_span(std::bit_cast<void*>(j_right_buffer_address), j_right_buffer_length);
 
-    auto result = spark_rapids_jni::filter_gather_maps_by_ast(
+    auto result = cudf_spark_jni::filter_gather_maps_by_ast(
       left_indices, right_indices, *left_table, *right_table, condition->get_top_expression());
 
     return gather_maps_to_java(env, std::move(result));
@@ -253,7 +258,7 @@ Java_com_nvidia_spark_rapids_jni_JoinPrimitives_nativeMakeLeftOuter(JNIEnv* env,
     auto right_indices =
       wrap_buffer_as_span(std::bit_cast<void*>(j_right_buffer_address), j_right_buffer_length);
 
-    auto result = spark_rapids_jni::make_left_outer(
+    auto result = cudf_spark_jni::make_left_outer(
       left_indices, right_indices, j_left_table_size, j_right_table_size);
 
     return gather_maps_to_java(env, std::move(result));
@@ -302,7 +307,7 @@ Java_com_nvidia_spark_rapids_jni_JoinPrimitives_nativeMakeFullOuter(JNIEnv* env,
     auto right_indices =
       wrap_buffer_as_span(std::bit_cast<void*>(j_right_buffer_address), j_right_buffer_length);
 
-    auto result = spark_rapids_jni::make_full_outer(
+    auto result = cudf_spark_jni::make_full_outer(
       left_indices, right_indices, j_left_table_size, j_right_table_size);
 
     return gather_maps_to_java(env, std::move(result));
@@ -337,7 +342,7 @@ Java_com_nvidia_spark_rapids_jni_JoinPrimitives_nativeMakeSemi(JNIEnv* env,
     auto left_indices =
       wrap_buffer_as_span(std::bit_cast<void*>(j_left_buffer_address), j_left_buffer_length);
 
-    auto result = spark_rapids_jni::make_semi(left_indices, j_left_table_size);
+    auto result = cudf_spark_jni::make_semi(left_indices, j_left_table_size);
 
     return gather_single_map_to_java(env, std::move(result));
   }
@@ -367,7 +372,7 @@ Java_com_nvidia_spark_rapids_jni_JoinPrimitives_nativeMakeAnti(JNIEnv* env,
     auto left_indices =
       wrap_buffer_as_span(std::bit_cast<void*>(j_left_buffer_address), j_left_buffer_length);
 
-    auto result = spark_rapids_jni::make_anti(left_indices, j_left_table_size);
+    auto result = cudf_spark_jni::make_anti(left_indices, j_left_table_size);
 
     return gather_single_map_to_java(env, std::move(result));
   }
@@ -396,7 +401,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_JoinPrimitives_nativeGe
     // Wrap buffer address as device_span (zero-copy, does not take ownership)
     auto gather_map = wrap_buffer_as_span(std::bit_cast<void*>(j_buffer_address), j_buffer_length);
 
-    auto result = spark_rapids_jni::get_matched_rows(gather_map, j_table_size);
+    auto result = cudf_spark_jni::get_matched_rows(gather_map, j_table_size);
 
     return cudf::jni::release_as_jlong(result);
   }

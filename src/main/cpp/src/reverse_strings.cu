@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, NVIDIA CORPORATION.
+ * Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -28,6 +28,7 @@
 #include <rmm/exec_policy.hpp>
 
 #include <cuda/iterator>
+#include <cuda/memory_resource>
 #include <cuda/std/algorithm>
 #include <cuda/stream>
 #include <thrust/for_each.h>
@@ -36,7 +37,7 @@
 
 #include <memory>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 namespace detail {
 namespace {
 
@@ -95,7 +96,7 @@ struct reverse_characters_fn {
 
 std::unique_ptr<cudf::column> reverse_strings(cudf::strings_column_view const& input,
                                               cuda::stream_ref stream,
-                                              rmm::device_async_resource_ref mr)
+                                              cuda::mr::device_resource_ref mr)
 {
   if (input.is_empty()) { return cudf::make_empty_column(cudf::type_id::STRING); }
 
@@ -119,10 +120,10 @@ std::unique_ptr<cudf::column> reverse_strings(cudf::strings_column_view const& i
 
 std::unique_ptr<cudf::column> reverse_strings(cudf::strings_column_view const& input,
                                               cuda::stream_ref stream,
-                                              rmm::device_async_resource_ref mr)
+                                              cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return detail::reverse_strings(input, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

@@ -40,11 +40,11 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_CharsetDecode_decodeNat
     cudf::jni::auto_set_device(env);
     auto const input = *std::bit_cast<cudf::column_view const*>(input_column);
     auto result =
-      spark_rapids_jni::decode_charset(input,
-                                       static_cast<spark_rapids_jni::charset_type>(charset),
-                                       static_cast<spark_rapids_jni::error_action>(error_action),
-                                       cudf::get_default_stream(),
-                                       cudf::get_current_device_resource_ref());
+      cudf_spark_jni::decode_charset(input,
+                                     static_cast<cudf_spark_jni::charset_type>(charset),
+                                     static_cast<cudf_spark_jni::error_action>(error_action),
+                                     cudf::get_default_stream(),
+                                     cudf::get_current_device_resource_ref());
     if (result.malformed) {
       cudf::jni::throw_java_exception(
         env,

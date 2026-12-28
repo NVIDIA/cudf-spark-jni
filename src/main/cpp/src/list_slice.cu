@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "list_slice.hpp"
 #include "nvtx_ranges.hpp"
 
@@ -30,12 +31,13 @@
 #include <cuda/cmath>
 #include <cuda/functional>
 #include <cuda/hierarchy>
+#include <cuda/memory_resource>
 #include <cuda/stream>
 #include <thrust/logical.h>
 
 using namespace cudf;
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace detail {
 
@@ -51,7 +53,7 @@ void assert_start_is_not_zero(column_device_view const& start, cuda::stream_ref 
                      if (start.is_null(index)) return true;
                      return start.element<int32_t>(index) != 0;
                    }));
-  CUDF_EXPECTS(start_valid, "Invalid start value: start must not be 0");
+  JNI_EXPECTS(start_valid, "Invalid start value: start must not be 0");
 }
 
 void assert_length_is_not_negative(column_device_view const& length, cuda::stream_ref stream)
@@ -64,7 +66,7 @@ void assert_length_is_not_negative(column_device_view const& length, cuda::strea
                      if (length.is_null(index)) return true;
                      return length.element<int32_t>(index) >= 0;
                    }));
-  CUDF_EXPECTS(length_valid, "Invalid length value: length must be >= 0");
+  JNI_EXPECTS(length_valid, "Invalid length value: length must be >= 0");
 }
 
 struct int_iterator_from_scalar {
@@ -89,12 +91,12 @@ struct int_iterator_from_column {
 };
 
 template <typename SRART_ITERATOR, typename LENGTH_ITERATOR>
-CUDF_KERNEL void compute_starts_and_sizes_kernel(size_type const* offsets_of_input_lists,
-                                                 size_type const num_rows,
-                                                 SRART_ITERATOR const start_iterator,
-                                                 LENGTH_ITERATOR const length_iterator,
-                                                 size_type* d_starts,
-                                                 size_type* d_sizes)
+JNI_KERNEL void compute_starts_and_sizes_kernel(size_type const* offsets_of_input_lists,
+                                                size_type const num_rows,
+                                                SRART_ITERATOR const start_iterator,
+                                                LENGTH_ITERATOR const length_iterator,
+                                                size_type* d_starts,
+                                                size_type* d_sizes)
 {
   auto const tid = cuda::gpu_thread.index_as<cudf::thread_index_type>(cuda::grid).x;
   if (tid >= num_rows) { return; }
@@ -127,11 +129,11 @@ CUDF_KERNEL void compute_starts_and_sizes_kernel(size_type const* offsets_of_inp
   d_sizes[tid] = cuda::std::min(length_of_list - start, length);
 }
 
-CUDF_KERNEL void compute_gather_map(size_type const num_rows_of_input,
-                                    size_type const* d_offsets,
-                                    size_type const* d_starts,
-                                    size_type const* output_offset,
-                                    size_type* d_gather_map)
+JNI_KERNEL void compute_gather_map(size_type const num_rows_of_input,
+                                   size_type const* d_offsets,
+                                   size_type const* d_starts,
+                                   size_type const* output_offset,
+                                   size_type* d_gather_map)
 {
   auto const tid = cuda::gpu_thread.index_as<cudf::thread_index_type>(cuda::grid).x;
   if (tid >= num_rows_of_input) { return; }
@@ -178,7 +180,7 @@ std::unique_ptr<cudf::column> legal_list_slice(lists_column_view const& input,
                                                column_view const& starts,
                                                column_view const& sizes,
                                                cuda::stream_ref stream,
-                                               rmm::device_async_resource_ref mr)
+                                               cuda::mr::device_resource_ref mr)
 {
   auto const num_rows = input.size();
   // make output_offset
@@ -224,11 +226,11 @@ std::unique_ptr<cudf::column> list_slice(lists_column_view const& input,
                                          size_type const length,
                                          bool check_start_length,
                                          cuda::stream_ref stream,
-                                         rmm::device_async_resource_ref mr)
+                                         cuda::mr::device_resource_ref mr)
 {
   if (check_start_length) {
-    CUDF_EXPECTS(start != 0, "Invalid start value: start must not be 0");
-    CUDF_EXPECTS(length >= 0, "Invalid length value: length must be >= 0");
+    JNI_EXPECTS(start != 0, "Invalid start value: start must not be 0");
+    JNI_EXPECTS(length >= 0, "Invalid length value: length must be >= 0");
   }
 
   auto const num_rows = input.size();
@@ -248,16 +250,16 @@ std::unique_ptr<cudf::column> list_slice(lists_column_view const& input,
                                          column_view const& length,
                                          bool check_start_length,
                                          cuda::stream_ref stream,
-                                         rmm::device_async_resource_ref mr)
+                                         cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(length.type().id() == type_id::INT32,
-               "Invalid length type: length must be INT32",
-               cudf::data_type_error);
-  CUDF_EXPECTS(input.size() == length.size(), "Input and length size mismatch");
+  JNI_EXPECTS(length.type().id() == type_id::INT32,
+              "Invalid length type: length must be INT32",
+              cudf::data_type_error);
+  JNI_EXPECTS(input.size() == length.size(), "Input and length size mismatch");
 
   auto const length_cdv = column_device_view::create(length, stream);
   if (check_start_length) {
-    CUDF_EXPECTS(start != 0, "Invalid start value: start must not be 0");
+    JNI_EXPECTS(start != 0, "Invalid start value: start must not be 0");
     assert_length_is_not_negative(*length_cdv, stream);
   }
 
@@ -281,17 +283,17 @@ std::unique_ptr<cudf::column> list_slice(lists_column_view const& input,
                                          size_type const length,
                                          bool check_start_length,
                                          cuda::stream_ref stream,
-                                         rmm::device_async_resource_ref mr)
+                                         cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(start.type().id() == type_id::INT32,
-               "Invalid start type: start must be INT32",
-               cudf::data_type_error);
-  CUDF_EXPECTS(input.size() == start.size(), "Input and start size mismatch");
+  JNI_EXPECTS(start.type().id() == type_id::INT32,
+              "Invalid start type: start must be INT32",
+              cudf::data_type_error);
+  JNI_EXPECTS(input.size() == start.size(), "Input and start size mismatch");
 
   auto const start_cdv = column_device_view::create(start, stream);
   if (check_start_length) {
     assert_start_is_not_zero(*start_cdv, stream);
-    CUDF_EXPECTS(length >= 0, "Invalid length value: length must be >= 0");
+    JNI_EXPECTS(length >= 0, "Invalid length value: length must be >= 0");
   }
 
   auto const num_rows = input.size();
@@ -314,16 +316,16 @@ std::unique_ptr<cudf::column> list_slice(lists_column_view const& input,
                                          column_view const& length,
                                          bool check_start_length,
                                          cuda::stream_ref stream,
-                                         rmm::device_async_resource_ref mr)
+                                         cuda::mr::device_resource_ref mr)
 {
-  CUDF_EXPECTS(start.type().id() == type_id::INT32,
-               "Invalid start type: start must be INT32",
-               cudf::data_type_error);
-  CUDF_EXPECTS(length.type().id() == type_id::INT32,
-               "Invalid length type: length must be INT32",
-               cudf::data_type_error);
-  CUDF_EXPECTS(input.size() == start.size(), "Input and start size mismatch");
-  CUDF_EXPECTS(input.size() == length.size(), "Input and length size mismatch");
+  JNI_EXPECTS(start.type().id() == type_id::INT32,
+              "Invalid start type: start must be INT32",
+              cudf::data_type_error);
+  JNI_EXPECTS(length.type().id() == type_id::INT32,
+              "Invalid length type: length must be INT32",
+              cudf::data_type_error);
+  JNI_EXPECTS(input.size() == start.size(), "Input and start size mismatch");
+  JNI_EXPECTS(input.size() == length.size(), "Input and length size mismatch");
 
   auto const start_cdv  = column_device_view::create(start, stream);
   auto const length_cdv = column_device_view::create(length, stream);
@@ -357,7 +359,7 @@ std::unique_ptr<cudf::column> list_slice(lists_column_view const& input,
                                          size_type const length,
                                          bool check_start_length,
                                          cuda::stream_ref stream,
-                                         rmm::device_async_resource_ref mr)
+                                         cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return detail::list_slice(input, start, length, check_start_length, stream, mr);
@@ -368,7 +370,7 @@ std::unique_ptr<cudf::column> list_slice(lists_column_view const& input,
                                          column_view const& length,
                                          bool check_start_length,
                                          cuda::stream_ref stream,
-                                         rmm::device_async_resource_ref mr)
+                                         cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return detail::list_slice(input, start, length, check_start_length, stream, mr);
@@ -379,7 +381,7 @@ std::unique_ptr<cudf::column> list_slice(lists_column_view const& input,
                                          size_type const length,
                                          bool check_start_length,
                                          cuda::stream_ref stream,
-                                         rmm::device_async_resource_ref mr)
+                                         cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return detail::list_slice(input, start, length, check_start_length, stream, mr);
@@ -390,10 +392,10 @@ std::unique_ptr<cudf::column> list_slice(lists_column_view const& input,
                                          column_view const& length,
                                          bool check_start_length,
                                          cuda::stream_ref stream,
-                                         rmm::device_async_resource_ref mr)
+                                         cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
   return detail::list_slice(input, start, length, check_start_length, stream, mr);
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

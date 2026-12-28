@@ -51,14 +51,57 @@ repos:
         entry: '\bcudaMemcpy(?:HostToHost|HostToDevice|DeviceToHost|DeviceToDevice)\b'
         language: pygrep
         types_or: [c, c++, cuda]
-        files: '^src/main/cpp/'
+        files: '^(cpp|src/main/cpp)/'
       - id: use-rmm-exec-policy-nosync
         name: Use rmm::exec_policy_nosync
         description: Enforce rmm::exec_policy_nosync instead of rmm::exec_policy
         entry: '\brmm::exec_policy\s*\('
         language: pygrep
         types_or: [c, c++, cuda]
-        files: '^src/main/cpp/'
+        files: '^(cpp|src/main/cpp)/'
+      - id: use-cudf-memcpy-async
+        name: Use cudf_spark_jni::memcpy_async
+        description: 'Enforce that cudf_spark_jni::memcpy_async or memcpy_batch_async is used instead of cudaMemcpyAsync (see developer guide)'
+        entry: 'cudaMemcpyAsync'
+        language: pygrep
+        types_or: [c, c++, cuda]
+        files: '^(cpp|src/main/cpp)/'
+        exclude: |
+          (?x)^(
+            cpp/lib/src/utilities/cuda_memcpy\.cu|
+            cpp/lib/internal/support/cuda_memcpy\.hpp|
+            cpp/lib/internal/support/definitions\.hpp|
+            cpp/lib/tests/definitions\.cu|
+            cpp/lib/tests/utilities\.cpp
+          )$
+      - id: use-cuda-std-integral-traits
+        name: Use cuda::std integral traits
+        description: 'Enforce that cuda::std integral, signedness and arithmetic traits and concepts are used instead of the std ones, which disagree on __int128_t across compilers and language modes'
+        entry: '(?<![\w:])std::(?:is_(?:integral|signed|unsigned|arithmetic)(?:_v)?\b|(?:signed_|unsigned_)?integral\b|make_(?:un)?signed(?:_t)?\b)'
+        language: pygrep
+        types_or: [c, c++, cuda]
+        files: '^(cpp|src/main/cpp)/'
+      - id: exec-policy-nosync-memory-resource
+        name: exec-policy-nosync-memory-resource
+        description: 'Enforce that rmm::exec_policy_nosync is always passed a memory resource as its second argument'
+        entry: 'rmm::exec_policy_nosync\([^,)]+\)'
+        language: pygrep
+        types_or: [c, c++, cuda]
+        files: '^(cpp/lib|src/main/cpp)/(src|include)/'
+      - id: no-anonymous-namespaces-in-headers
+        name: no-anonymous-namespaces-in-headers
+        description: 'Anonymous namespaces in headers pollute every includer and defeat ODR discipline; use named namespaces'
+        entry: '^\s*namespace\s*(?:/\*.*\*/\s*)?\{'
+        language: pygrep
+        types_or: [c, c++, cuda]
+        files: '^(cpp|src/main/cpp)/.*[.](h|hpp|cuh)$'
+      - id: use-jni-macros
+        name: Use JNI_* macros
+        description: 'Enforce the JNI_* macro spellings (JNI_HOST_DEVICE, JNI_KERNEL, JNI_EXPECTS, JNI_FAIL, JNI_UNREACHABLE, JNI_CUDA_TRY, JNI_CHECK_CUDA) instead of the cudf CUDF_* ones they replace'
+        entry: '\bCUDF_(HOST_DEVICE|KERNEL|EXPECTS|FAIL|UNREACHABLE|CUDA_TRY|CHECK_CUDA)\b'
+        language: pygrep
+        types_or: [c, c++, cuda]
+        files: '^(cpp|src/main/cpp)/'
   - repo: https://github.com/rapidsai/pre-commit-hooks
     rev: v1.6.0
     hooks:

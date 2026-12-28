@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -15,10 +15,11 @@
  */
 
 #include "cudf_jni_apis.hpp"
-#include "exception_with_row_index.hpp"
+#include "exception_with_row_index_jni.hpp"
 #include "jni_utils.hpp"
-#include "multiply.hpp"
-#include "round_float.hpp"
+
+#include <cudf_spark/multiply.hpp>
+#include <cudf_spark/round_float.hpp>
 
 #include <bit>
 
@@ -44,17 +45,17 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_Arithmetic_multiply(JNI
       auto const& left_cv  = *std::bit_cast<cudf::column_view const*>(left);
       auto const& right_cv = *std::bit_cast<cudf::column_view const*>(right);
       return cudf::jni::release_as_jlong(
-        spark_rapids_jni::multiply(left_cv, right_cv, ansi_enabled, is_try_mode));
+        cudf_spark_jni::multiply(left_cv, right_cv, ansi_enabled, is_try_mode));
     } else if (is_left_cv && !is_right_cv) {
       auto const& left_cv      = *std::bit_cast<cudf::column_view const*>(left);
       auto const& right_scalar = *std::bit_cast<cudf::scalar const*>(right);
       return cudf::jni::release_as_jlong(
-        spark_rapids_jni::multiply(left_cv, right_scalar, ansi_enabled, is_try_mode));
+        cudf_spark_jni::multiply(left_cv, right_scalar, ansi_enabled, is_try_mode));
     } else if (!is_left_cv && is_right_cv) {
       auto const& left_scalar = *std::bit_cast<cudf::scalar const*>(left);
       auto const& right_cv    = *std::bit_cast<cudf::column_view*>(right);
       return cudf::jni::release_as_jlong(
-        spark_rapids_jni::multiply(left_scalar, right_cv, ansi_enabled, is_try_mode));
+        cudf_spark_jni::multiply(left_scalar, right_cv, ansi_enabled, is_try_mode));
     } else {
       throw cudf::logic_error("Unsupported: Both left and right are scalars");
     }
@@ -78,7 +79,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_Arithmetic_round(JNIEnv
     cudf::column_view* input     = std::bit_cast<cudf::column_view*>(input_ptr);
     cudf::rounding_method method = static_cast<cudf::rounding_method>(rounding_method);
     return cudf::jni::release_as_jlong(
-      spark_rapids_jni::round(*input, decimal_places, method, is_ansi_mode));
+      cudf_spark_jni::round(*input, decimal_places, method, is_ansi_mode));
   }
   // throw ExceptionWithRowIndex if an exception occurs if in ansi mode
   CATCH_EXCEPTION_WITH_ROW_INDEX(env, 0);

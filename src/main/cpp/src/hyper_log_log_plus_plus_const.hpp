@@ -16,7 +16,7 @@
 
 #pragma once
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 /**
  * @brief The number of bits that is required for a HLLPP register value.
@@ -34,4 +34,4 @@ constexpr int REGISTER_VALUE_BITS = 6;
  */
 constexpr int REGISTERS_PER_LONG = 64 / REGISTER_VALUE_BITS;
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

@@ -42,7 +42,7 @@ TEST_F(FloatToStringTests, FromFloats32)
                                                   123456789012.34f,
                                                   -0.0f};
 
-  auto results = spark_rapids_jni::float_to_string(floats, cudf::get_default_stream());
+  auto results = cudf_spark_jni::float_to_string(floats, cudf::get_default_stream());
 
   auto const expected = cudf::test::strings_column_wrapper{
     "100.0", "654321.25", "-12761.125", "0.0", "5.0", "-4.0", "NaN", "1.2345679E11", "-0.0"};
@@ -65,7 +65,7 @@ TEST_F(FloatToStringTests, FromFloats64)
                                                    839542223232.794248339d,
                                                    -0.0d};
 
-  auto results = spark_rapids_jni::float_to_string(floats, cudf::get_default_stream());
+  auto results = cudf_spark_jni::float_to_string(floats, cudf::get_default_stream());
 
   auto const expected = cudf::test::strings_column_wrapper{"100.0",
                                                            "654321.25",
@@ -92,10 +92,10 @@ TEST_F(FloatToStringTests, FromFloats32ToJsonString)
                                                   -std::numeric_limits<float>::infinity(),
                                                   -0.0f};
 
-  auto results = spark_rapids_jni::float_to_string(floats,
-                                                   /*json_string=*/true,
-                                                   cudf::get_default_stream(),
-                                                   cudf::get_current_device_resource_ref());
+  auto results = cudf_spark_jni::float_to_string(floats,
+                                                 /*json_string=*/true,
+                                                 cudf::get_default_stream(),
+                                                 cudf::get_current_device_resource_ref());
 
   auto const expected = cudf::test::strings_column_wrapper{
     "100.0", "-4.0", "\"NaN\"", "\"Infinity\"", "\"-Infinity\"", "-0.0"};
@@ -113,10 +113,10 @@ TEST_F(FloatToStringTests, FromFloats64ToJsonString)
                                                    -std::numeric_limits<double>::infinity(),
                                                    -0.0d};
 
-  auto results = spark_rapids_jni::float_to_string(floats,
-                                                   /*json_string=*/true,
-                                                   cudf::get_default_stream(),
-                                                   cudf::get_current_device_resource_ref());
+  auto results = cudf_spark_jni::float_to_string(floats,
+                                                 /*json_string=*/true,
+                                                 cudf::get_default_stream(),
+                                                 cudf::get_current_device_resource_ref());
 
   auto const expected = cudf::test::strings_column_wrapper{
     "100.0", "-4.0", "\"NaN\"", "\"Infinity\"", "\"-Infinity\"", "-0.0"};

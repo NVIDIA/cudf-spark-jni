@@ -18,7 +18,7 @@
 
 #include <cudf/types.hpp>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 /**
  * Timezone type
@@ -48,4 +48,4 @@ enum class TZ_TYPE : uint8_t {
   INVALID_TZ = 3
 };
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

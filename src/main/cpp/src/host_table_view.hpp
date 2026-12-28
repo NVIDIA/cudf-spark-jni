@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
+
 #include <cudf/lists/lists_column_view.hpp>
 #include <cudf/strings/strings_column_view.hpp>
 #include <cudf/types.hpp>
@@ -22,7 +24,7 @@
 #include <algorithm>
 #include <vector>
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 /**
  * @brief A non-owning, immutable view of host data as a column of elements,
@@ -69,23 +71,23 @@ class host_column_view {
       _null_count{null_count},
       _children{children}
   {
-    CUDF_EXPECTS(size >= 0, "Column size cannot be negative.");
+    JNI_EXPECTS(size >= 0, "Column size cannot be negative.");
     if (type.id() == cudf::type_id::EMPTY) {
       _null_count = size;
-      CUDF_EXPECTS(nullptr == data, "EMPTY column should have no data.");
-      CUDF_EXPECTS(nullptr == null_mask, "EMPTY column should have no null mask.");
+      JNI_EXPECTS(nullptr == data, "EMPTY column should have no data.");
+      JNI_EXPECTS(nullptr == null_mask, "EMPTY column should have no null mask.");
     } else if (cudf::is_compound(type)) {
       if (type.id() != cudf::type_id::STRING) {
-        CUDF_EXPECTS(nullptr == data, "Compound (parent) columns cannot have data");
+        JNI_EXPECTS(nullptr == data, "Compound (parent) columns cannot have data");
       }
     } else if (size > 0) {
-      CUDF_EXPECTS(nullptr != data, "Null data pointer.");
+      JNI_EXPECTS(nullptr != data, "Null data pointer.");
     }
     if ((null_count > 0) and (type.id() != cudf::type_id::EMPTY)) {
-      CUDF_EXPECTS(nullptr != null_mask, "Invalid null mask for non-zero null count.");
+      JNI_EXPECTS(nullptr != null_mask, "Invalid null mask for non-zero null count.");
     }
     if (type.id() == cudf::type_id::EMPTY) {
-      CUDF_EXPECTS(num_children() == 0, "EMPTY column cannot have children.");
+      JNI_EXPECTS(num_children() == 0, "EMPTY column cannot have children.");
     }
   }
 
@@ -246,7 +248,7 @@ class host_table_view {
   {
     if (num_columns() > 0) {
       std::for_each(_columns.begin(), _columns.end(), [this](host_column_view const& col) {
-        CUDF_EXPECTS(col.size() == _columns.front().size(), "Column size mismatch.");
+        JNI_EXPECTS(col.size() == _columns.front().size(), "Column size mismatch.");
       });
       _num_rows = _columns.front().size();
     } else {
@@ -317,4 +319,4 @@ class host_table_view {
   [[nodiscard]] cudf::size_type num_rows() const noexcept { return _num_rows; }
 };
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

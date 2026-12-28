@@ -15,6 +15,7 @@
  */
 
 #include "cudf_jni_apis.hpp"
+#include "definitions.hpp"
 #include "memory_utils.hpp"
 
 #include <cudf/utilities/error.hpp>
@@ -59,14 +60,14 @@ Java_com_nvidia_spark_rapids_jni_PackedHostToDeviceCopy_copyAsync(JNIEnv* env,
 
     cudf::jni::native_jlongArray addrs(env, j_addrs);
     cudf::jni::native_jlongArray lens(env, j_lens);
-    CUDF_EXPECTS(addrs.size() == lens.size(),
-                 "host buffer addresses and lengths must have the same count");
-    CUDF_EXPECTS(j_max_pack_bytes >= 0, "max pack bytes must not be negative");
+    JNI_EXPECTS(addrs.size() == lens.size(),
+                "host buffer addresses and lengths must have the same count");
+    JNI_EXPECTS(j_max_pack_bytes >= 0, "max pack bytes must not be negative");
 
     std::vector<std::span<uint8_t const>> buffers;
     buffers.reserve(lens.size());
     for (int i = 0; i < lens.size(); ++i) {
-      CUDF_EXPECTS(lens[i] >= 0, "host buffer length must not be negative");
+      JNI_EXPECTS(lens[i] >= 0, "host buffer length must not be negative");
       buffers.emplace_back(reinterpret_cast<uint8_t const*>(addrs[i]),
                            static_cast<std::size_t>(lens[i]));
     }
@@ -77,7 +78,7 @@ Java_com_nvidia_spark_rapids_jni_PackedHostToDeviceCopy_copyAsync(JNIEnv* env,
     // Plan the packs, then make the result buffers before copying, so nothing after the copies are
     // queued can throw.
     auto const plan =
-      spark_rapids_jni::plan_packs(buffers, static_cast<std::size_t>(j_max_pack_bytes));
+      cudf_spark_jni::plan_packs(buffers, static_cast<std::size_t>(j_max_pack_bytes));
     auto const pack_count   = static_cast<int>(plan.pack_sizes.size());
     auto const buffer_count = static_cast<int>(buffers.size());
     auto const base         = 1 + 3 * pack_count;
@@ -85,7 +86,7 @@ Java_com_nvidia_spark_rapids_jni_PackedHostToDeviceCopy_copyAsync(JNIEnv* env,
     auto* const out = layout.data();
 
     // Copy the buffers to packed device allocations.
-    auto packs = spark_rapids_jni::copy_packed_async(buffers, plan, as_stream(j_stream));
+    auto packs = cudf_spark_jni::copy_packed_async(buffers, plan, as_stream(j_stream));
 
     // Build and return the layout.
     out[0] = pack_count;

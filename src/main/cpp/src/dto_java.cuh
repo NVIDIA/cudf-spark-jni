@@ -96,7 +96,7 @@
 #error "128-bit integer support required"
 #endif
 
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 namespace dto_java {
 
 constexpr int EXP_SHIFT            = 52;
@@ -1557,4 +1557,4 @@ JAVA_DTO_DEVICE int dtoa_java_json(double value, char* const out)
 }
 
 }  // namespace dto_java
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

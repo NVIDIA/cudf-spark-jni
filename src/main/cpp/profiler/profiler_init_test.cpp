@@ -178,7 +178,7 @@ INSTANTIATE_TEST_SUITE_P(CuptiSetupFailures,
 
 }  // namespace
 
-namespace spark_rapids_jni::profiler {
+namespace cudf_spark_jni::profiler {
 
 // Keep the real writer thread and queue; serialization is outside this test's scope.
 profiler_serializer::profiler_serializer(JNIEnv*, jobject writer, size_t, size_t, bool)
@@ -189,7 +189,7 @@ profiler_serializer::profiler_serializer(JNIEnv*, jobject writer, size_t, size_t
 void profiler_serializer::process_cupti_buffer(uint8_t*, size_t) {}
 void profiler_serializer::flush() {}
 
-}  // namespace spark_rapids_jni::profiler
+}  // namespace cudf_spark_jni::profiler
 
 extern "C" {
 

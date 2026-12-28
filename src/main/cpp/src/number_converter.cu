@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "definitions.hpp"
 #include "number_converter.hpp"
 
 #include <cudf/column/column_factories.hpp>
@@ -24,6 +25,7 @@
 #include <cudf/types.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 
+#include <cuda/memory_resource>
 #include <cuda/std/cmath>
 #include <cuda/std/functional>
 #include <cuda/std/type_traits>
@@ -35,7 +37,7 @@
 /**
  * This file is ported from Spark 3.5.0 org.apache.spark.sql.catalyst.util.NumberConverter
  */
-namespace spark_rapids_jni {
+namespace cudf_spark_jni {
 
 namespace {
 
@@ -55,7 +57,7 @@ enum class ansi_mode {
   ON  = 1,
 };
 
-CUDF_HOST_DEVICE bool is_invalid_base_range(int from_base, int to_base)
+JNI_HOST_DEVICE bool is_invalid_base_range(int from_base, int to_base)
 {
   return from_base < MIN_BASE || from_base > MAX_BASE || cuda::std::abs(to_base) < MIN_BASE ||
          cuda::std::abs(to_base) > MAX_BASE;
@@ -275,9 +277,9 @@ struct base_iter {
 struct const_base {
   int base;
 
-  CUDF_HOST_DEVICE bool is_null(cudf::size_type idx) const { return false; }
+  JNI_HOST_DEVICE bool is_null(cudf::size_type idx) const { return false; }
 
-  CUDF_HOST_DEVICE int get(cudf::size_type) const { return base; }
+  JNI_HOST_DEVICE int get(cudf::size_type) const { return base; }
 };
 
 template <typename STR_ITERATOR, typename FROM_BASE_ITERATOR, typename TO_BASE_ITERATOR>
@@ -371,7 +373,7 @@ std::unique_ptr<cudf::column> convert_impl(cudf::size_type num_rows,
                                            FROM_BASE_ITERATOR from_base,
                                            TO_BASE_ITERATOR to_base,
                                            cuda::stream_ref stream,
-                                           rmm::device_async_resource_ref mr)
+                                           cuda::mr::device_resource_ref mr)
 {
   static constexpr bool IS_CONST_BASES = cuda::std::is_same_v<const_base, FROM_BASE_ITERATOR> &&
                                          cuda::std::is_same_v<const_base, TO_BASE_ITERATOR>;
@@ -458,7 +460,7 @@ bool is_convert_overflow_impl(cudf::size_type num_rows,
                               FROM_BASE_ITERATOR from_base,
                               TO_BASE_ITERATOR to_base,
                               cuda::stream_ref stream,
-                              rmm::device_async_resource_ref mr)
+                              cuda::mr::device_resource_ref mr)
 {
   static constexpr bool IS_CONST_BASES = cuda::std::is_same_v<const_base, FROM_BASE_ITERATOR> &&
                                          cuda::std::is_same_v<const_base, TO_BASE_ITERATOR>;
@@ -487,27 +489,27 @@ void check_types(convert_number_t const& input,
   // check input type
   if (is_cv(input)) {
     auto const input_cv = std::get<cudf::column_view>(input);
-    CUDF_EXPECTS(input_cv.type().id() == cudf::type_id::STRING,
-                 "Input column must be of type STRING");
+    JNI_EXPECTS(input_cv.type().id() == cudf::type_id::STRING,
+                "Input column must be of type STRING");
   } else {
     auto const input_scalar = std::get<cudf::string_scalar>(input);
-    CUDF_EXPECTS(input_scalar.type().id() == cudf::type_id::STRING,
-                 "Input scalar must be of type STRING");
-    CUDF_EXPECTS(input_scalar.is_valid(stream), "Input scalar must be valid");
+    JNI_EXPECTS(input_scalar.type().id() == cudf::type_id::STRING,
+                "Input scalar must be of type STRING");
+    JNI_EXPECTS(input_scalar.is_valid(stream), "Input scalar must be valid");
   }
 
   // check from_base type
   if (is_cv(from_base)) {
     auto const from_base_cv = std::get<cudf::column_view>(from_base);
-    CUDF_EXPECTS(from_base_cv.type().id() == cudf::type_id::INT32,
-                 "From base column must be of type INT32");
+    JNI_EXPECTS(from_base_cv.type().id() == cudf::type_id::INT32,
+                "From base column must be of type INT32");
   }
 
   // check to_base type
   if (is_cv(to_base)) {
     auto const to_base_cv = std::get<cudf::column_view>(to_base);
-    CUDF_EXPECTS(to_base_cv.type().id() == cudf::type_id::INT32,
-                 "To base column must be of type INT32");
+    JNI_EXPECTS(to_base_cv.type().id() == cudf::type_id::INT32,
+                "To base column must be of type INT32");
   }
 }
 
@@ -517,7 +519,7 @@ std::unique_ptr<cudf::column> convert(convert_number_t const& input,
                                       convert_number_t const& from_base,
                                       convert_number_t const& to_base,
                                       cuda::stream_ref stream,
-                                      rmm::device_async_resource_ref mr)
+                                      cuda::mr::device_resource_ref mr)
 {
   check_types(input, from_base, to_base, stream);
 
@@ -621,7 +623,7 @@ std::unique_ptr<cudf::column> convert(convert_number_t const& input,
                                                               mr);
       } else {
         // MUST not be here
-        CUDF_FAIL("Input is string scalar, from base is int scalar, to base is int scalar");
+        JNI_FAIL("Input is string scalar, from base is int scalar, to base is int scalar");
       }
     }
   }
@@ -631,7 +633,7 @@ bool is_convert_overflow(convert_number_t const& input,
                          convert_number_t const& from_base,
                          convert_number_t const& to_base,
                          cuda::stream_ref stream,
-                         rmm::device_async_resource_ref mr)
+                         cuda::mr::device_resource_ref mr)
 {
   check_types(input, from_base, to_base, stream);
 
@@ -739,10 +741,10 @@ bool is_convert_overflow(convert_number_t const& input,
           mr);
       } else {
         // MUST not be here
-        CUDF_FAIL("Input is string scalar, from base is int scalar, to base is int scalar");
+        JNI_FAIL("Input is string scalar, from base is int scalar, to base is int scalar");
       }
     }
   }
 }
 
-}  // namespace spark_rapids_jni
+}  // namespace cudf_spark_jni

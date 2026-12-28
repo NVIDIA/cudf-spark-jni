@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024-2025, NVIDIA CORPORATION.
+ * Copyright (c) 2024-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -14,8 +14,9 @@
  * limitations under the License.
  */
 
-#include "case_when.hpp"
 #include "cudf_jni_apis.hpp"
+
+#include <cudf_spark/case_when.hpp>
 
 extern "C" {
 
@@ -29,7 +30,7 @@ JNIEXPORT jlong JNICALL Java_com_nvidia_spark_rapids_jni_CaseWhen_selectFirstTru
     cudf::jni::native_jpointerArray<cudf::column_view> n_cudf_bool_columns(env, bool_cols);
     auto bool_column_views = n_cudf_bool_columns.get_dereferenced();
     return cudf::jni::release_as_jlong(
-      spark_rapids_jni::select_first_true_index(cudf::table_view(bool_column_views)));
+      cudf_spark_jni::select_first_true_index(cudf::table_view(bool_column_views)));
   }
   JNI_CATCH(env, 0);
 }
