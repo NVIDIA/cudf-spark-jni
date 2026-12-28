@@ -416,16 +416,29 @@ public class JoinPrimitivesTest {
     }
   }
 
+  private static void assumeAvailableDeviceMemory(long requiredGiB) {
+    // CUDA reports free memory outside the RMM pool. Pooled allocations use its headroom.
+    long available = Rmm.isPoolingEnabled()
+        ? Rmm.getPoolSize() - Rmm.getTotalBytesAllocated()
+        : Cuda.memGetInfo().free;
+    assumeTrue(available >= (requiredGiB << 30),
+        "Requires " + requiredGiB + " GiB of available device memory");
+  }
+
+  private static GatherMap makeWideGatherMap() {
+    // All indices are 0 except the final one at offset 2^31, whose low byte is 1.
+    long bytes = (Integer.MAX_VALUE + 2L) * Integer.BYTES;
+    return Arms.closeIfException(new GatherMap(DeviceMemoryBuffer.allocate(bytes)), input -> {
+      Cuda.memset(input.getBufferAddress(), (byte) 0, bytes);
+      Cuda.memset(input.getBufferAddress() + bytes - Integer.BYTES, (byte) 1, 1);
+      return input;
+    });
+  }
+
   @Test
   void testFilterGatherMapsByASTBeyondIntMax() {
     // Share one 8 GiB input between both sides, plus a 2 GiB mask and temporary storage.
-    long required = 12L << 30;
-    assumeTrue(Cuda.memGetInfo().free >= required &&
-        (!Rmm.isPoolingEnabled() || Rmm.getPoolSize() - Rmm.getTotalBytesAllocated() >= required),
-        "Filtering more than INT_MAX pairs requires 12 GiB of available device memory");
-
-    long numPairs = Integer.MAX_VALUE + 2L;
-    long bytes = numPairs * Integer.BYTES;
+    assumeAvailableDeviceMemory(12);
     BinaryOperation expr = new BinaryOperation(BinaryOperator.GREATER,
         new ColumnReference(0, TableReference.LEFT),
         new ColumnReference(0, TableReference.RIGHT));
@@ -434,11 +447,8 @@ public class JoinPrimitivesTest {
          Table left = new Table(leftData);
          Table right = new Table(rightData);
          CompiledExpression condition = expr.compile();
-         GatherMap input = new GatherMap(DeviceMemoryBuffer.allocate(bytes))) {
-      // Only the pair at offset 2^31 matches. Set the low byte of its INT32 index to 1.
-      Cuda.memset(input.getBufferAddress(), (byte) 0, bytes);
-      Cuda.memset(input.getBufferAddress() + bytes - Integer.BYTES, (byte) 1, 1);
-
+         GatherMap input = makeWideGatherMap()) {
+      // Only the pair at offset 2^31 matches.
       GatherMap[] filtered = JoinPrimitives.filterGatherMapsByAST(
           input, input, left, right, condition);
       try {
@@ -453,6 +463,43 @@ public class JoinPrimitivesTest {
   // =============================================================================
   // MAKE OUTER JOINS
   // =============================================================================
+
+  private static void assertGatherMapTail(GatherMap map, long start, int... expected) {
+    assertEquals(start + expected.length, map.getRowCount());
+    try (ColumnView tail = map.toColumnView(start, expected.length);
+         HostColumnVector host = tail.copyToHost()) {
+      for (int i = 0; i < expected.length; i++) {
+        assertEquals(expected[i], host.getInt(i), "Gather map index " + (start + i));
+      }
+    }
+  }
+
+  @Test
+  void testMakeOuterBeyondIntMax() {
+    // One shared 8 GiB input and two 8 GiB outputs at a time, plus temporary storage.
+    assumeAvailableDeviceMemory(28);
+    try (GatherMap input = makeWideGatherMap()) {
+      // Check the last matched pair (1, 1) followed by unmatched left row 2 and,
+      // for the full join, unmatched right rows 2 and 3.
+      long lastMatch = input.getRowCount() - 1;
+      GatherMap[] leftOuter = JoinPrimitives.makeLeftOuter(input, input, 3, 4);
+      try {
+        assertGatherMapTail(leftOuter[0], lastMatch, 1, 2);
+        assertGatherMapTail(leftOuter[1], lastMatch, 1, GATHER_MAP_SENTINEL);
+      } finally {
+        Arms.closeAll(leftOuter);
+      }
+
+      GatherMap[] fullOuter = JoinPrimitives.makeFullOuter(input, input, 3, 4);
+      try {
+        assertGatherMapTail(fullOuter[0], lastMatch, 1, 2,
+            GATHER_MAP_SENTINEL, GATHER_MAP_SENTINEL);
+        assertGatherMapTail(fullOuter[1], lastMatch, 1, GATHER_MAP_SENTINEL, 2, 3);
+      } finally {
+        Arms.closeAll(fullOuter);
+      }
+    }
+  }
 
   @Test
   void testMakeLeftOuter() {
