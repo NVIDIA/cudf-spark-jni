@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "cuda_memcpy.hpp"
 #include "definitions.hpp"
 
 #include <cudf/column/column.hpp>
@@ -40,7 +41,6 @@
 #include <cuda/std/functional>
 #include <cuda/std/limits>
 #include <cuda/stream>
-#include <thrust/copy.h>
 #include <thrust/tabulate.h>
 
 #include <cudf_spark/decimal_utils.hpp>
@@ -958,10 +958,11 @@ std::unique_ptr<cudf::column> make_overflow_column(
   auto mask = cudf::create_null_mask(num_rows, state, stream, mr);
   if (!result_mask.empty()) {
     // bitmask_and leaves the padding after the last logical word uninitialized.
-    thrust::copy_n(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
-                   result_mask.data(),
-                   cudf::num_bitmask_words(num_rows),
-                   mask.data());
+    JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
+      mask.data(),
+      result_mask.data(),
+      static_cast<std::size_t>(cudf::num_bitmask_words(num_rows)) * sizeof(cudf::bitmask_type),
+      stream));
   }
   return cudf::make_fixed_width_column(
     cudf::data_type{cudf::type_id::BOOL8}, num_rows, std::move(mask), null_count, stream, mr);

@@ -17,6 +17,7 @@
 #include <cudf_test/base_fixture.hpp>
 #include <cudf_test/column_utilities.hpp>
 #include <cudf_test/column_wrapper.hpp>
+#include <cudf_test/cudf_gtest.hpp>
 #include <cudf_test/default_stream.hpp>
 #include <cudf_test/memory_resource_utilities.hpp>
 #include <cudf_test/stream_checking_resource_adaptor.hpp>
@@ -26,7 +27,6 @@
 #include <cudf/copying.hpp>
 #include <cudf/fixed_point/fixed_point.hpp>
 #include <cudf/table/table.hpp>
-#include <cudf/utilities/default_stream.hpp>
 
 #include <rmm/cuda_device.hpp>
 #include <rmm/mr/statistics_resource_adaptor.hpp>
@@ -35,13 +35,13 @@
 #include <cuda/stream>
 
 #include <cudf_spark/decimal_utils.hpp>
-#include <gtest/gtest.h>
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
 #include <memory>
+#include <optional>
 
 namespace {
 using decimal = cudf::test::fixed_point_column_wrapper<__int128_t>;
@@ -54,38 +54,13 @@ constexpr __int128_t ten19 = 10000000000000000000ULL;
 constexpr __int128_t max38 = ten19 * ten19 - 1;
 
 struct DecimalUtilsTest : cudf::test::BaseFixture {
-  void check(decltype(add_decimal128) op,
-             cudf::column_view lhs,
-             cudf::column_view rhs,
-             int scale,
-             cudf::column_view overflow,
-             std::initializer_list<__int128_t> values = {})
-  {
-    auto stream    = cuda::stream{cuda::device_ref{rmm::get_current_cuda_device().value()}};
-    auto output_mr = rmm::mr::statistics_resource_adaptor{mr()};
-    cudf::get_default_stream().sync();
-    auto result = op(lhs, rhs, scale, stream, output_mr);
-    stream.sync();
-    EXPECT_EQ(output_mr.get_bytes_counter().value, result->alloc_size());
-    EXPECT_EQ(result->get_column(1).type().scale(), scale);
-    EXPECT_EQ(result->get_column(0).nullable(), overflow.nullable());
-    CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->get_column(0), overflow);
-    if (values.size() != 0) {
-      decimal expected(values, scale_type{scale});
-      CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->get_column(1), expected);
-    }
-    result.reset();
-    stream.sync();
-    EXPECT_EQ(output_mr.get_bytes_counter().value, 0);
-  }
-
   template <typename Operation, typename... Options>
   void check_operation(Operation operation,
                        cudf::column_view lhs,
                        cudf::column_view rhs,
                        int scale,
                        cudf::column_view expected_overflow,
-                       cudf::column_view expected_result,
+                       std::optional<cudf::column_view> expected_result,
                        Options... options)
   {
     auto stream    = cuda::stream{cuda::device_ref{rmm::get_current_cuda_device().value()}};
@@ -103,12 +78,31 @@ struct DecimalUtilsTest : cudf::test::BaseFixture {
     ASSERT_EQ(result->num_columns(), 2);
     EXPECT_EQ(bytes.value, result->alloc_size());
     EXPECT_EQ(bytes.total, result->alloc_size());
+    EXPECT_EQ(result->get_column(1).type().scale(), scale);
     EXPECT_EQ(result->get_column(0).nullable(), expected_overflow.nullable());
+    EXPECT_EQ(result->get_column(1).nullable(), expected_overflow.nullable());
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->get_column(0), expected_overflow);
-    CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->get_column(1), expected_result);
+    if (expected_result.has_value()) {
+      CUDF_TEST_EXPECT_COLUMNS_EQUAL(result->get_column(1), *expected_result);
+    }
     result.reset();
     stream.sync();
     EXPECT_EQ(output_mr.get_bytes_counter().value, 0);
+  }
+
+  void check(decltype(add_decimal128) op,
+             cudf::column_view lhs,
+             cudf::column_view rhs,
+             int scale,
+             cudf::column_view overflow,
+             std::initializer_list<__int128_t> values = {})
+  {
+    if (values.size() != 0) {
+      decimal expected(values, scale_type{scale});
+      check_operation(op, lhs, rhs, scale, overflow, expected);
+    } else {
+      check_operation(op, lhs, rhs, scale, overflow, std::nullopt);
+    }
   }
 };
 
