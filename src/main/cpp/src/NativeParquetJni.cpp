@@ -147,7 +147,9 @@ enum class Tag { VALUE = 0, STRUCT, LIST, MAP };
 
 static int32_t checked_num_children(pq::SchemaElement const& element)
 {
-  if (element.num_children < 0) { throw std::runtime_error("Negative Parquet schema child count"); }
+  if (element.num_children < 0) {
+    throw std::invalid_argument("Negative Parquet schema child count");
+  }
   return element.num_children;
 }
 
@@ -356,7 +358,7 @@ class column_pruner {
   {
     auto const& struct_schema_item = schema.at(current_input_schema_index);
     if (struct_schema_item.type != pq::Type::UNDEFINED) {
-      throw std::runtime_error("Found a leaf node, but expected to find a struct");
+      throw std::invalid_argument("Found a leaf node, but expected to find a struct");
     }
 
     auto const num_children = checked_num_children(struct_schema_item);
