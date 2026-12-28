@@ -95,9 +95,13 @@ projection transform(
   } else if (input.keys_size() <= max_retained_keys) {
     storage = op(input.keys(), stream, mr);
     return {with_keys(input, storage->view()), std::move(storage)};
+  } else if (input.keys_size() <= input.size()) {
+    auto const keys_out = op(input.keys(), stream, cudf::get_current_device_resource_ref());
+    storage             = cudf::dictionary::decode(with_keys(input, keys_out->view()), stream, mr);
   } else {
-    auto keys_out = op(input.keys(), stream, cudf::get_current_device_resource_ref());
-    storage       = cudf::dictionary::decode(with_keys(input, keys_out->view()), stream, mr);
+    auto const decoded = cudf::dictionary::decode(
+      with_keys(input, input.keys()), stream, cudf::get_current_device_resource_ref());
+    storage = op(decoded->view(), stream, mr);
   }
   return {storage->view(), std::move(storage)};
 }
@@ -115,6 +119,11 @@ result gather(dict const& input, pattern target, stream_ref stream, resource mr,
   auto const keyed = has_keys(input);
   // Validate the target ourselves when we skip the cuDF lookup.
   if (!keyed) { JNI_EXPECTS(target.is_valid(stream), "Parameter target must be valid."); }
+  if (keyed && input.keys_size() > input.size()) {
+    auto const decoded = cudf::dictionary::decode(
+      with_keys(input, input.keys()), stream, cudf::get_current_device_resource_ref());
+    return op(decoded->view(), target, stream, mr);
+  }
   auto const lookup =
     keyed ? op(input.keys(), target, stream, cudf::get_current_device_resource_ref()) : nullptr;
   auto mask = cudf::copy_bitmask(input.parent(), stream, mr);
@@ -127,7 +136,7 @@ result gather(dict const& input, pattern target, stream_ref stream, resource mr,
   thrust::tabulate(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
                    data,
                    data + input.size(),
-                   [col = *device_input, values] __device__(size_type row) {
+                   [col = *device_input, values] __device__(size_type row) -> bool {
                      return col.is_valid(row) &&
                             values[col.element<cudf::dictionary32>(row).value()];
                    });
@@ -163,7 +172,7 @@ projection dictionary_trim(dict const& input,
     input, max_retained_keys, stream, mr, [](column_view keys, auto op_stream, auto op_mr) {
       return cudf::strings::strip(keys,
                                   cudf::strings::side_type::BOTH,
-                                  cudf::string_scalar{"", true, op_stream},
+                                  cudf::string_scalar{" ", true, op_stream},
                                   op_stream,
                                   op_mr);
     });

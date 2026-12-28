@@ -43,7 +43,8 @@ struct dictionary_string_result {
 };
 
 /**
- * @brief Convert dictionary strings to uppercase.
+ * @brief Convert dictionary strings to uppercase using cuDF's context-free per-code-point case
+ * mapping (`cudf::strings::to_upper`).
  * @param input Dictionary with STRING keys
  * @param max_retained_keys Inclusive key count limit for retaining the mapping
  * @param stream CUDA stream for this operation
@@ -59,7 +60,8 @@ dictionary_string_result dictionary_to_upper(
   cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
- * @brief Convert dictionary strings to lowercase.
+ * @brief Convert dictionary strings to lowercase using cuDF's context-free per-code-point case
+ * mapping (`cudf::strings::to_lower`, without conditional casing such as Greek final sigma).
  * @param input Dictionary with STRING keys
  * @param max_retained_keys Inclusive key count limit for retaining the mapping
  * @param stream CUDA stream for this operation
@@ -75,7 +77,8 @@ dictionary_string_result dictionary_to_lower(
   cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
- * @brief Strip whitespace from both ends of dictionary strings.
+ * @brief Strip leading and trailing ASCII spaces (' ', 0x20) from dictionary strings, preserving
+ * tabs, newlines, and other non-space characters.
  * @param input Dictionary with STRING keys
  * @param max_retained_keys Inclusive key count limit for retaining the mapping
  * @param stream CUDA stream for this operation

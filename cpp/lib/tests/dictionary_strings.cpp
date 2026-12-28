@@ -19,6 +19,7 @@
 #include <cudf_test/column_wrapper.hpp>
 #include <cudf_test/default_stream.hpp>
 #include <cudf_test/iterator_utilities.hpp>
+#include <cudf_test/memory_resource_utilities.hpp>
 
 #include <cudf/column/column_factories.hpp>
 #include <cudf/column/column_view.hpp>
@@ -47,6 +48,8 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <string>
+#include <vector>
 
 namespace {
 using namespace cudf_spark_jni;
@@ -58,7 +61,7 @@ struct DictionaryStrings : cudf::test::BaseFixture {};
 template <typename Index>
 void check_slice()
 {
-  cudf::test::strings_column_wrapper keys{" a ", "ABéa", "aB", "ab", "unused"};
+  cudf::test::strings_column_wrapper keys{" \ta\n ", "ABéa", "\raB ", " ab\t", "unused"};
   // Fill a complete 64-byte validity mask so libcudf need not copy unused mask padding.
   std::array<Index, 515> ids{4, 4, 4, 2, std::numeric_limits<Index>::max(), 1, 0, 3};
   fixed_width_column_wrapper<Index> indices(
@@ -100,7 +103,7 @@ void check_slice()
   };
   unary(dictionary_to_upper, to_upper(flat->view()));
   unary(dictionary_to_lower, to_lower(flat->view()));
-  unary(dictionary_trim, strip(flat->view()));
+  unary(dictionary_trim, strip(flat->view(), side_type::BOTH, cudf::string_scalar{" "}));
   auto predicate = [&input, &target, &stream, &output_mr](auto fn, auto expected) {
     auto result = fn(input, target, stream, output_mr);
     stream.sync();
@@ -128,8 +131,13 @@ TEST_F(DictionaryStrings, EmptyAndAllNull)
   fixed_width_column_wrapper<int32_t> indices{{-1, -1, -1, -1}, {0, 0, 0, 0}};
   auto nulls = cudf::make_dictionary_column(keys, indices);
   cudf::column_view invalid{nulls->type(), 4, nullptr, nullptr, 0, 0, {indices, keys}};
-  EXPECT_THROW(dictionary_trim(invalid, 0), cudf::logic_error);
   cudf::string_scalar target{"x"};
+  EXPECT_THROW(dictionary_to_upper(invalid, 0), cudf::logic_error);
+  EXPECT_THROW(dictionary_to_lower(invalid, 0), cudf::logic_error);
+  EXPECT_THROW(dictionary_trim(invalid, 0), cudf::logic_error);
+  EXPECT_THROW(dictionary_starts_with(invalid, target), cudf::logic_error);
+  EXPECT_THROW(dictionary_ends_with(invalid, target), cudf::logic_error);
+  EXPECT_THROW(dictionary_contains(invalid, target), cudf::logic_error);
   for (auto dict_col : {empty->view(), encoded->view(), nulls->view()}) {
     for (auto fn : {dictionary_to_upper, dictionary_to_lower, dictionary_trim}) {
       auto result =
@@ -173,7 +181,8 @@ TEST_F(DictionaryStrings, EmptyAndAllNull)
   auto flat    = cudf::slice(decoded->view(), {1, 1})[0];
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*to_upper(flat), dictionary_to_upper(slice, 2).output);
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*to_lower(flat), dictionary_to_lower(slice, 2).output);
-  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*strip(flat), dictionary_trim(slice, 2).output);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*strip(flat, side_type::BOTH, cudf::string_scalar{" "}),
+                                 dictionary_trim(slice, 2).output);
   for (auto const* pattern : {&target, &invalid_target}) {
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(*starts_with(flat, *pattern),
                                    *dictionary_starts_with(slice, *pattern));
@@ -192,6 +201,128 @@ TEST_F(DictionaryStrings, EmptyAndAllNull)
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(*contains(empty_strings, invalid_target),
                                    *dictionary_contains(dict_col, invalid_target));
   }
+}
+
+TEST_F(DictionaryStrings, TrimPreservesControlWhitespace)
+{
+  cudf::test::strings_column_wrapper keys{" \t hello \n ", "  \r\n  ", "\tworld\r ", "   "};
+  fixed_width_column_wrapper<int32_t> indices{0, 1, 2, 3, 0};
+  auto dict = cudf::make_dictionary_column(keys, indices);
+  cudf::test::strings_column_wrapper expected{
+    "\t hello \n", "\r\n", "\tworld\r", "", "\t hello \n"};
+
+  auto retained = dictionary_trim(dict->view(), 4);
+  ASSERT_EQ(retained.output.type().id(), type_id::DICTIONARY32);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *cudf::dictionary::decode(retained.output));
+
+  auto flat = dictionary_trim(dict->view(), 2);
+  ASSERT_EQ(flat.output.type().id(), type_id::STRING);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, flat.output);
+}
+
+TEST_F(DictionaryStrings, SmallSliceOfLargeDictionary)
+{
+  constexpr int num_keys = 65536;
+  std::vector<std::string> host_keys;
+  host_keys.reserve(num_keys);
+  host_keys.emplace_back(" \talpha_key_00\n ");
+  host_keys.emplace_back("\rBETA_KEY_0001\t ");
+  for (int i = 2; i < num_keys; ++i) {
+    auto tag = std::to_string(10000 + (i % 89999));
+    host_keys.emplace_back(" key_pad_" + tag + "  ");
+  }
+  cudf::test::strings_column_wrapper keys(host_keys.begin(), host_keys.end());
+
+  // 512 sliced rows fill a 64-byte validity mask while staying 128x smaller than num_keys.
+  std::array<int32_t, 515> ids{};
+  ids.fill(2);
+  ids[3] = 0;
+  ids[4] = std::numeric_limits<int32_t>::max();
+  ids[5] = 1;
+  ids[6] = 30000;
+  fixed_width_column_wrapper<int32_t> indices(
+    ids.begin() + 1, ids.end(), cudf::test::iterators::null_at(3));
+  auto dict  = cudf::make_dictionary_column(keys, indices);
+  auto slice = cudf::slice(dict->view(), {2, 514})[0];
+  auto flat  = cudf::dictionary::decode(slice);
+  fixed_width_column_wrapper<int32_t> padded(ids.begin(), ids.end());
+  auto child = cudf::slice(padded, {1, 515})[0];
+  cudf::column_view input{slice.type(), 512, nullptr, slice.null_mask(), 1, 2, {child, keys}};
+
+  auto exp_upper = to_upper(flat->view());
+  auto exp_lower = to_lower(flat->view());
+  auto exp_trim  = strip(flat->view(), side_type::BOTH, cudf::string_scalar{" "});
+  cudf::string_scalar target{" \talpha"};
+  auto exp_starts = starts_with(flat->view(), target);
+  auto exp_ends   = ends_with(flat->view(), cudf::string_scalar{"\n "});
+  auto exp_cont   = contains(flat->view(), cudf::string_scalar{"BETA_KEY"});
+
+  cudf::string_scalar start_pat{" \talpha"};
+  cudf::string_scalar end_pat{"\n "};
+  cudf::string_scalar cont_pat{"BETA_KEY"};
+  cudf::string_scalar invalid_target{"x", false};
+  cudf::get_default_stream().sync();
+  cudf::test::get_default_stream().sync();
+  cuda::stream stream{cuda::device_ref{rmm::get_current_cuda_device().value()}};
+  auto upstream = cudf::get_current_device_resource_ref();
+  rmm::mr::callback_memory_resource checked{
+    [&stream, &upstream](auto alloc_stream, auto bytes, auto alignment, auto) {
+      EXPECT_EQ(alloc_stream.get(), stream.get());
+      return upstream.allocate(alloc_stream, bytes, alignment);
+    },
+    [&upstream](auto alloc_stream, auto ptr, auto bytes, auto alignment, auto) {
+      upstream.deallocate(alloc_stream, ptr, bytes, alignment);
+    }};
+  rmm::mr::statistics_resource_adaptor output_mr{checked};
+
+  // Transforming or scanning all 65,536 keys would allocate >= 64 KiB (predicates) or >= 1.2 MiB
+  // (transforms) of temporary storage; decoding the 512-row slice first stays under 48 KiB.
+  auto check_unary = [&input, &stream, &checked, &output_mr](auto fn, cudf::column_view expected) {
+    dictionary_string_result result;
+    {
+      rmm::mr::statistics_resource_adaptor temp_mr{checked};
+      cudf::test::scoped_current_device_resource scoped_temp{temp_mr};
+      result = fn(input, 16, stream, output_mr);
+      stream.sync();
+      EXPECT_LT(temp_mr.get_bytes_counter().peak, std::size_t{48 * 1024});
+      EXPECT_EQ(temp_mr.get_bytes_counter().value, 0);
+    }
+    EXPECT_EQ(result.output.type().id(), type_id::STRING);
+    EXPECT_EQ(output_mr.get_bytes_counter().value, result.storage->alloc_size());
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, result.output);
+  };
+  check_unary(dictionary_to_upper, exp_upper->view());
+  check_unary(dictionary_to_lower, exp_lower->view());
+  check_unary(dictionary_trim, exp_trim->view());
+
+  auto check_pred = [&input, &stream, &checked, &output_mr](
+                      auto fn, cudf::string_scalar const& pat, cudf::column_view expected) {
+    std::unique_ptr<cudf::column> result;
+    {
+      rmm::mr::statistics_resource_adaptor temp_mr{checked};
+      cudf::test::scoped_current_device_resource scoped_temp{temp_mr};
+      result = fn(input, pat, stream, output_mr);
+      stream.sync();
+      EXPECT_LT(temp_mr.get_bytes_counter().peak, std::size_t{48 * 1024});
+      EXPECT_EQ(temp_mr.get_bytes_counter().value, 0);
+    }
+    EXPECT_EQ(output_mr.get_bytes_counter().value, result->alloc_size());
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *result);
+  };
+  check_pred(dictionary_starts_with, start_pat, exp_starts->view());
+  check_pred(dictionary_ends_with, end_pat, exp_ends->view());
+  check_pred(dictionary_contains, cont_pat, exp_cont->view());
+
+  {
+    rmm::mr::statistics_resource_adaptor temp_mr{checked};
+    cudf::test::scoped_current_device_resource scoped_temp{temp_mr};
+    EXPECT_THROW(dictionary_starts_with(input, invalid_target, stream, output_mr),
+                 cudf::logic_error);
+    stream.sync();
+    EXPECT_EQ(temp_mr.get_bytes_counter().value, 0);
+  }
+  stream.sync();
+  EXPECT_EQ(output_mr.get_bytes_counter().value, 0);
 }
 
 TEST_F(DictionaryStrings, RejectNumericKeys)

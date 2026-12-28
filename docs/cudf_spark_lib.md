@@ -93,7 +93,10 @@ cmake --build build -j
 | `<cudf_spark/exception_with_row_index_utilities.hpp>` | `cudf_spark_jni::throw_row_error_if_any` helper for ANSI overflow checks |
 
 Unary results borrow indices and validity from the input up to `max_retained_keys`. Larger dictionaries,
-empty inputs and zero-key all-null inputs yield flat strings. Predicates gather BOOL8 results.
+empty inputs and zero-key all-null inputs yield flat strings, decoding first when `keys_size() > size()`.
+Predicates gather `BOOL8` results from the keys when `keys_size() <= size()` and decode first otherwise.
+`dictionary_trim` strips only ASCII space (`0x20`), and `dictionary_to_upper` / `dictionary_to_lower`
+use cuDF's context-free per-code-point case mapping.
 
 ### 1. Integral and Floating-Point `Multiply`
 
