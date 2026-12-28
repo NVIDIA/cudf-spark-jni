@@ -23,50 +23,12 @@
 #include <cuda/memory_resource>
 #include <cuda/stream>
 
+#include <cudf_spark/murmur_hash.hpp>
+
 namespace cudf_spark_jni {
 
 constexpr int64_t DEFAULT_XXHASH64_SEED = 42;
 constexpr int MAX_STACK_DEPTH           = 8;
-
-/**
- * @brief Compute signed Spark Murmur3 hashes and positive modulo in one row
- * kernel.
- *
- * No intermediate hash column is allocated; only the non-nullable INT32 partition map
- * and hash-preprocessing temporaries are allocated. Null and
- * nested-value hashing follows murmur_hash3_32. The caller must normalize
- * floating-point inputs as usual.
- *
- * @param input Table of partition keys
- * @param num_partitions Positive divisor
- * @param seed Initial hash seed
- * @param stream CUDA stream for the operation
- * @param mr Resource for the result column
- * @return Partition IDs in [0, num_partitions)
- * @throws cudf::logic_error If num_partitions is not positive or input has no columns
- */
-std::unique_ptr<cudf::column> murmur_hash3_32_pmod(
-  cudf::table_view const& input,
-  cudf::size_type num_partitions,
-  uint32_t seed                    = 0,
-  cuda::stream_ref stream          = cudf::get_default_stream(),
-  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
-
-/**
- * @brief Computes the murmur32 hash value of each row in the input set of columns.
- *
- * @param input The table of columns to hash
- * @param seed Optional seed value to use for the hash function
- * @param stream CUDA stream used for device memory operations and kernel launches
- * @param mr Device memory resource used to allocate the returned column's device memory
- *
- * @returns A column where each row is the hash of a column from the input.
- */
-std::unique_ptr<cudf::column> murmur_hash3_32(
-  cudf::table_view const& input,
-  uint32_t seed                    = 0,
-  cuda::stream_ref stream          = cudf::get_default_stream(),
-  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
  * @brief Computes the xxhash64 hash value of each row in the input set of columns.
