@@ -17,9 +17,11 @@
 #include <cudf_test/base_fixture.hpp>
 #include <cudf_test/column_utilities.hpp>
 #include <cudf_test/column_wrapper.hpp>
+#include <cudf_test/cudf_gtest.hpp>
 #include <cudf_test/default_stream.hpp>
 #include <cudf_test/iterator_utilities.hpp>
 #include <cudf_test/memory_resource_utilities.hpp>
+#include <cudf_test/stream_checking_resource_adaptor.hpp>
 
 #include <cudf/column/column_factories.hpp>
 #include <cudf/column/column_view.hpp>
@@ -40,14 +42,16 @@
 #include <rmm/mr/callback_memory_resource.hpp>
 #include <rmm/mr/statistics_resource_adaptor.hpp>
 
+#include <cuda/devices>
 #include <cuda/stream>
 
 #include <cudf_spark/dictionary_strings.hpp>
-#include <gtest/gtest.h>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -138,17 +142,36 @@ TEST_F(DictionaryStrings, EmptyAndAllNull)
   EXPECT_THROW(dictionary_starts_with(invalid, target), cudf::logic_error);
   EXPECT_THROW(dictionary_ends_with(invalid, target), cudf::logic_error);
   EXPECT_THROW(dictionary_contains(invalid, target), cudf::logic_error);
+  cudf::test::strings_column_wrapper all_null_strings{{"", "", "", ""}, {0, 0, 0, 0}};
+  cudf::get_default_stream().sync();
+  cudf::test::get_default_stream().sync();
+  cuda::stream stream{cuda::device_ref{rmm::get_current_cuda_device().value()}};
   for (auto dict_col : {empty->view(), encoded->view(), nulls->view()}) {
+    cudf::column_view const expected_strings =
+      dict_col.is_empty() ? cudf::column_view{keys} : cudf::column_view{all_null_strings};
     for (auto fn : {dictionary_to_upper, dictionary_to_lower, dictionary_trim}) {
-      auto result =
-        fn(dict_col, 0, cudf::get_default_stream(), cudf::get_current_device_resource_ref());
+      rmm::mr::statistics_resource_adaptor temp_mr{
+        cudf::test::stream_checking_resource_adaptor{mr(), true, true}};
+      rmm::mr::statistics_resource_adaptor output_mr{
+        cudf::test::stream_checking_resource_adaptor{mr(), true, true}};
+      dictionary_string_result result;
+      {
+        cudf::test::scoped_current_device_resource const scoped_temp{temp_mr};
+        result = fn(dict_col, 0, stream, output_mr);
+        stream.sync();
+      }
+      EXPECT_EQ(temp_mr.get_bytes_counter().total, 0);
+      auto const bytes = output_mr.get_bytes_counter();
+      EXPECT_EQ(bytes.value, result.storage->alloc_size());
+      EXPECT_EQ(bytes.total, result.storage->alloc_size());
       EXPECT_EQ(result.output.type().id(), type_id::STRING);
       EXPECT_EQ(result.output.size(), dict_col.size());
       EXPECT_EQ(result.output.null_count(), dict_col.size());
+      CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected_strings, result.output);
     }
     for (auto fn : {dictionary_starts_with, dictionary_ends_with, dictionary_contains}) {
-      auto result =
-        fn(dict_col, target, cudf::get_default_stream(), cudf::get_current_device_resource_ref());
+      auto result = fn(dict_col, target, stream, cudf::get_current_device_resource_ref());
+      stream.sync();
       EXPECT_EQ(result->type().id(), type_id::BOOL8);
       EXPECT_EQ(result->size(), dict_col.size());
       EXPECT_EQ(result->null_count(), dict_col.size());
@@ -218,6 +241,46 @@ TEST_F(DictionaryStrings, TrimPreservesControlWhitespace)
   auto flat = dictionary_trim(dict->view(), 2);
   ASSERT_EQ(flat.output.type().id(), type_id::STRING);
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, flat.output);
+}
+
+TEST_F(DictionaryStrings, CollidingRetainedKeys)
+{
+  cudf::test::strings_column_wrapper keys{
+    "  Z ", "aB", "ab", "AB", "Éb", "éb", " a", "a ", "  a  "};
+  fixed_width_column_wrapper<int32_t> indices{6, 3, 1, 2, 0, 5, 4, 7, 6, 8};
+  auto dict  = cudf::make_dictionary_column(keys, indices);
+  auto slice = cudf::slice(dict->view(), {1, 10})[0];
+
+  cudf::get_default_stream().sync();
+  cudf::test::get_default_stream().sync();
+  cuda::stream stream{cuda::device_ref{rmm::get_current_cuda_device().value()}};
+  rmm::mr::statistics_resource_adaptor output_mr{
+    cudf::test::stream_checking_resource_adaptor{mr(), true, true}};
+
+  auto check_retained = [&slice, &dict, &stream, &output_mr](auto fn, cudf::column_view expected) {
+    auto result = fn(slice, 9, stream, output_mr);
+    stream.sync();
+    auto const bytes = output_mr.get_bytes_counter();
+    EXPECT_EQ(bytes.value, result.storage->alloc_size());
+    ASSERT_EQ(result.output.type().id(), type_id::DICTIONARY32);
+    EXPECT_EQ(cudf::dictionary_column_view{result.output}.keys_size(), 9);
+    EXPECT_EQ(result.output.offset(), slice.offset());
+    EXPECT_EQ(result.output.child(0).head(), dict->view().child(0).head());
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *cudf::dictionary::decode(result.output));
+  };
+
+  cudf::test::strings_column_wrapper expected_lower{
+    "ab", "ab", "ab", "  z ", "éb", "éb", "a ", " a", "  a  "};
+  cudf::test::strings_column_wrapper expected_upper{
+    "AB", "AB", "AB", "  Z ", "ÉB", "ÉB", "A ", " A", "  A  "};
+  cudf::test::strings_column_wrapper expected_trimmed{
+    "AB", "aB", "ab", "Z", "éb", "Éb", "a", "a", "a"};
+
+  check_retained(dictionary_to_lower, expected_lower);
+  check_retained(dictionary_to_upper, expected_upper);
+  check_retained(dictionary_trim, expected_trimmed);
+  stream.sync();
+  EXPECT_EQ(output_mr.get_bytes_counter().value, 0);
 }
 
 TEST_F(DictionaryStrings, SmallSliceOfLargeDictionary)
