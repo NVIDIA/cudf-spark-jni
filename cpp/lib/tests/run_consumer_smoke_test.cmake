@@ -65,6 +65,9 @@ file(WRITE "${_src_dir}/main.cpp" [=[
 
 #include <cudf/column/column_factories.hpp>
 #include <cudf/fixed_point/fixed_point.hpp>
+#include <cudf/scalar/scalar.hpp>
+
+#include <cstdint>
 
 int main()
 {
@@ -89,6 +92,11 @@ int main()
   auto shifted = cudf_spark_jni::spark_binary_operation(
     *empty_i32, *empty_i32, cudf_spark_jni::spark_binary_operator::SHIFT_LEFT);
   if (shifted->size() != 0 || shifted->type() != empty_i32->type()) { return 8; }
+  auto scalar_shifted = cudf_spark_jni::spark_binary_operation(
+    *empty_i32,
+    cudf_spark_jni::spark_scalar{cudf::numeric_scalar<int32_t>{1, true}, true},
+    cudf_spark_jni::spark_binary_operator::SHIFT_LEFT);
+  if (scalar_shifted->size() != 0 || scalar_shifted->type() != empty_i32->type()) { return 9; }
   auto mul_col   = cudf_spark_jni::multiply(*empty_i32, *empty_i32, true, false);
   if (mul_col->size() != 0 || mul_col->type().id() != cudf::type_id::INT32) { return 4; }
 

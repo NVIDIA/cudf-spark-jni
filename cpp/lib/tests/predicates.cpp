@@ -25,7 +25,11 @@
 #include <cudf/column/column.hpp>
 #include <cudf/column/column_view.hpp>
 #include <cudf/copying.hpp>
+#include <cudf/null_mask.hpp>
 #include <cudf/scalar/scalar.hpp>
+#include <cudf/scalar/scalar_factories.hpp>
+#include <cudf/table/table_view.hpp>
+#include <cudf/types.hpp>
 #include <cudf/utilities/error.hpp>
 
 #include <rmm/cuda_stream.hpp>
@@ -40,14 +44,21 @@
 #include <cudf_spark/predicates.hpp>
 
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <memory>
+#include <semaphore>
+#include <utility>
 #include <vector>
 
 namespace {
 using op = cudf_spark_jni::spark_binary_operator;
 using cudf_spark_jni::spark_binary_operation;
+using cudf_spark_jni::spark_scalar;
 template <typename T>
 using col = cudf::test::fixed_width_column_wrapper<T>;
 
@@ -97,10 +108,14 @@ struct Predicates : cudf::test::BaseFixture {
     check(lhs_view, cudf::slice(rhs, {3, size + 3}).front(), kind, expected);
     check(col<T>{}, col<R>{}, kind, col<Out>{});
     for (int j = 0; j < int(right_values.size()); ++j) {
-      cudf::numeric_scalar<R> scalar(right_values[j], j != int(right_values.size()) - 1, stream);
-      auto rows = cudf::slice(expected, {j * width, (j + 1) * width});
-      check(cudf::slice(lhs_view, {0, width}).front(), scalar, kind, rows.front());
+      bool const scalar_valid = j != int(right_values.size()) - 1;
+      cudf::numeric_scalar<R> scalar(right_values[j], scalar_valid, stream);
+      auto const slice = cudf::slice(lhs_view, {0, width}).front();
+      auto const rows  = cudf::slice(expected, {j * width, (j + 1) * width}).front();
+      check(slice, scalar, kind, rows);
       check(col<T>{}, scalar, kind, col<Out>{});
+      check(slice, spark_scalar{scalar, scalar_valid}, kind, rows);
+      check(col<T>{}, spark_scalar{scalar, scalar_valid}, kind, col<Out>{});
     }
   }
 
@@ -142,11 +157,24 @@ struct Predicates : cudf::test::BaseFixture {
 TEST_F(Predicates, NonNullable)
 {
   col<float> floats{1, 3};
+  cudf::numeric_scalar<float> float_scalar{2, true, stream};
   check(floats, col<float>{2, 2}, op::LESS, col<bool>{true, false});
-  check(floats, cudf::numeric_scalar<float>{2, true, stream}, op::LESS, col<bool>{true, false});
+  check(floats, float_scalar, op::LESS, col<bool>{true, false});
+  check(floats, spark_scalar{float_scalar, true}, op::LESS, col<bool>{true, false});
   col<int> integers{1, 3};
+  cudf::numeric_scalar<int> shift_scalar{1, true, stream};
   check(integers, col<int>{1, 2}, op::SHIFT_LEFT, col<int>{2, 12});
-  check(integers, cudf::numeric_scalar<int>{1, true, stream}, op::SHIFT_LEFT, col<int>{2, 6});
+  check(integers, shift_scalar, op::SHIFT_LEFT, col<int>{2, 6});
+  check(integers, spark_scalar{shift_scalar, true}, op::SHIFT_LEFT, col<int>{2, 6});
+}
+
+TEST_F(Predicates, EqualNullSafeUninitializedNullScalar)
+{
+  col<float> lhs({1.0f, 0.0f, 3.0f}, {1, 0, 1});
+  auto null_scalar = cudf::make_numeric_scalar(cudf::data_type{cudf::type_id::FLOAT32}, stream);
+  col<bool> expected{false, true, false};
+  check(lhs, *null_scalar, op::EQUAL_NULL_SAFE, expected);
+  check(lhs, spark_scalar{*null_scalar, false}, op::EQUAL_NULL_SAFE, expected);
 }
 
 TEST_F(Predicates, CartesianProducts)
@@ -195,12 +223,26 @@ TEST_F(Predicates, SingleOperandMaskSkipsCounting)
 {
   col<float> nullable_raw({9, 1, 2, 3, 4}, {0, 1, 0, 1, 0});
   auto const nullable = cudf::slice(nullable_raw, {1, 5}).front();
+  col<float> nullable_unsliced({1, 2, 3, 4}, {1, 0, 1, 0});
   col<float> non_null{2, 2, 2, 2};
   col<float> valid_masked({2, 2, 2, 2}, {1, 1, 1, 1});
   cudf::numeric_scalar<float> scalar{2, true, stream};
+  cudf::numeric_scalar<float> null_scalar{0, false, stream};
   col<bool> lhs_expected({true, false, false, false}, {1, 0, 1, 0});
   col<bool> rhs_expected({false, false, true, false}, {1, 0, 1, 0});
   col<bool> both_expected({false, false, false, false}, {1, 0, 1, 0});
+  col<bool> valid_eq_expected{false, false, false, false};
+  col<bool> null_eq_expected{false, true, false, true};
+  col<bool> all_null_expected({false, false, false, false}, {0, 0, 0, 0});
+  col<float> coalesce_valid_expected{1, 2, 3, 2};
+
+  // Warm up kernel instantiations before holding the stream with a host callback.
+  (void)spark_binary_operation(nullable, non_null, op::LESS, stream);
+  (void)spark_binary_operation(nullable, scalar, op::EQUAL_NULL_SAFE, stream);
+  (void)spark_binary_operation(nullable, spark_scalar{scalar, true}, op::LESS, stream);
+  (void)spark_binary_operation(
+    nullable, spark_scalar{null_scalar, false}, op::EQUAL_NULL_SAFE, stream);
+  (void)spark_binary_operation(nullable, spark_scalar{scalar, true}, op::COALESCE, stream);
   cudf::test::get_default_stream().sync();
   stream.synchronize();
 
@@ -218,38 +260,157 @@ TEST_F(Predicates, SingleOperandMaskSkipsCounting)
     EXPECT_EQ(active.get(), expected_stream.get());
     upstream.deallocate(active, ptr, bytes, align);
   };
-  auto verify =
-    [&allocate, &deallocate, this](
-      cudf::column_view lhs, auto const& rhs, cudf::column_view expected, bool expect_counting) {
-      rmm::mr::callback_memory_resource temporary_checked{allocate, deallocate};
-      rmm::mr::callback_memory_resource output_checked{allocate, deallocate};
-      auto temporary_mr = rmm::mr::statistics_resource_adaptor{temporary_checked};
-      auto output_mr    = rmm::mr::statistics_resource_adaptor{output_checked};
-      std::unique_ptr<cudf::column> result;
+  [[maybe_unused]] bool const launch_blocking =
+    std::getenv("CUDA_LAUNCH_BLOCKING") != nullptr ||
+    std::getenv("NV_SANITIZER_INJECTION_TRANSPORT_TYPE") != nullptr ||
+    std::getenv("CUDA_INJECTION64_PATH") != nullptr;
+  auto verify_op = [&allocate, &deallocate, launch_blocking, this](
+                     cudf::column_view lhs,
+                     auto const& rhs,
+                     op kind,
+                     cudf::column_view expected,
+                     bool expect_counting,
+                     [[maybe_unused]] bool expect_async) {
+    rmm::mr::callback_memory_resource temporary_checked{allocate, deallocate};
+    rmm::mr::callback_memory_resource output_checked{allocate, deallocate};
+    auto temporary_mr = rmm::mr::statistics_resource_adaptor{temporary_checked};
+    auto output_mr    = rmm::mr::statistics_resource_adaptor{output_checked};
+    std::unique_ptr<cudf::column> result;
+    {
+      cudf::test::scoped_current_device_resource scope{temporary_mr};
+#ifdef NDEBUG
+      if (expect_async && !launch_blocking) {
+        struct gate_state {
+          std::binary_semaphore ready{0};
+          std::atomic<bool> finished{false};
+          std::atomic<bool> acquired{false};
+        } gate;
+        EXPECT_CUDA_SUCCEEDED(cudaLaunchHostFunc(
+          stream.value(),
+          [](auto raw_state) {
+            auto& state = *static_cast<gate_state*>(raw_state);
+            state.acquired.store(state.ready.try_acquire_for(std::chrono::seconds{2}),
+                                 std::memory_order_relaxed);
+            state.finished.store(true, std::memory_order_release);
+          },
+          &gate));
+        bool returned_before_gate = false;
+        try {
+          result               = spark_binary_operation(lhs, rhs, kind, stream, output_mr);
+          returned_before_gate = !gate.finished.load(std::memory_order_acquire);
+          cudf::test::get_default_stream().sync();
+        } catch (...) {
+          gate.ready.release();
+          stream.synchronize();
+          throw;
+        }
+        gate.ready.release();
+        stream.synchronize();
+        EXPECT_TRUE(returned_before_gate);
+        EXPECT_TRUE(gate.acquired.load(std::memory_order_relaxed));
+      } else
+#endif
       {
-        cudf::test::scoped_current_device_resource scope{temporary_mr};
-        result = spark_binary_operation(lhs, rhs, op::LESS, stream, output_mr);
+        result = spark_binary_operation(lhs, rhs, kind, stream, output_mr);
         stream.synchronize();
       }
-      if (expect_counting) {
-        EXPECT_GT(temporary_mr.get_bytes_counter().total, 0);
-      } else {
-        EXPECT_EQ(temporary_mr.get_bytes_counter().total, 0);
-      }
-      EXPECT_EQ(temporary_mr.get_bytes_counter().value, 0);
-      EXPECT_EQ(output_mr.get_bytes_counter().value, result->alloc_size());
-      EXPECT_EQ(expected.null_count(), result->null_count());
-      CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *result);
-      result.reset();
-      stream.synchronize();
-      EXPECT_EQ(output_mr.get_bytes_counter().value, 0);
-    };
+    }
+    if (expect_counting) {
+      EXPECT_GT(temporary_mr.get_bytes_counter().total, 0);
+    } else {
+      EXPECT_EQ(temporary_mr.get_bytes_counter().total, 0);
+    }
+    EXPECT_EQ(temporary_mr.get_bytes_counter().value, 0);
+    EXPECT_EQ(output_mr.get_bytes_counter().value, result->alloc_size());
+    EXPECT_EQ(expected.null_count(), result->null_count());
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *result);
+    result.reset();
+    stream.synchronize();
+    EXPECT_EQ(output_mr.get_bytes_counter().value, 0);
+  };
 
-  verify(nullable, scalar, lhs_expected, false);
-  verify(nullable, non_null, lhs_expected, false);
-  verify(nullable, valid_masked, lhs_expected, false);
-  verify(non_null, nullable, rhs_expected, false);
-  verify(nullable, nullable, both_expected, true);
+  verify_op(nullable, non_null, op::LESS, lhs_expected, false, true);
+  verify_op(nullable_unsliced, non_null, op::LESS, lhs_expected, false, true);
+  verify_op(nullable, valid_masked, op::LESS, lhs_expected, false, true);
+  verify_op(non_null, nullable, op::LESS, rhs_expected, false, true);
+  verify_op(non_null, nullable_unsliced, op::LESS, rhs_expected, false, true);
+  verify_op(non_null, nullable, op::COALESCE, non_null, false, true);
+  verify_op(nullable, nullable, op::LESS, both_expected, true, false);
+
+  verify_op(nullable, scalar, op::EQUAL_NULL_SAFE, valid_eq_expected, false, true);
+  verify_op(nullable, null_scalar, op::EQUAL_NULL_SAFE, null_eq_expected, false, true);
+
+  verify_op(non_null,
+            spark_scalar{scalar, true},
+            op::LESS,
+            col<bool>{false, false, false, false},
+            false,
+            true);
+  verify_op(nullable, spark_scalar{scalar, true}, op::LESS, lhs_expected, false, true);
+  verify_op(nullable_unsliced, spark_scalar{scalar, true}, op::LESS, lhs_expected, false, true);
+  verify_op(nullable, spark_scalar{null_scalar, false}, op::LESS, all_null_expected, false, true);
+  verify_op(
+    nullable, spark_scalar{null_scalar, false}, op::EQUAL_NULL_SAFE, null_eq_expected, false, true);
+  verify_op(
+    nullable, spark_scalar{scalar, true}, op::COALESCE, coalesce_valid_expected, false, true);
+  verify_op(nullable, spark_scalar{null_scalar, false}, op::COALESCE, nullable, false, true);
+}
+
+TEST_F(Predicates, UninitializedMaskPaddingOffsetZero)
+{
+  // bitmask_and and the both-nullable path only populate logical words of a 64-byte mask.
+  col<float> raw_a({1, 2, 3, 4}, {1, 0, 1, 1});
+  col<float> raw_b({4, 3, 2, 1}, {1, 1, 1, 0});
+  col<float> non_null{2, 2, 2, 2};
+  cudf::test::get_default_stream().sync();
+
+  auto [and_mask, and_nulls] = cudf::bitmask_and(cudf::table_view{{raw_a, raw_b}}, stream);
+  cudf::column_view bitmask_and_col(cudf::data_type{cudf::type_id::FLOAT32},
+                                    4,
+                                    cudf::column_view{raw_a}.head(),
+                                    and_mask.data(),
+                                    and_nulls,
+                                    0);
+  col<bool> expected({true, false, false, false}, {1, 0, 1, 0});
+  auto from_bitmask_and = spark_binary_operation(bitmask_and_col, non_null, op::LESS, stream);
+  // Copying the returned offset-0 column reads its full 64-byte mask buffer under initcheck.
+  cudf::column copied_from_bitmask_and(*from_bitmask_and, stream);
+  stream.synchronize();
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, copied_from_bitmask_and);
+
+  col<int> shift_lhs({1, 2, 3, 4}, {1, 0, 1, 1});
+  col<int> shift_rhs({1, 1, 1, 1}, {1, 1, 1, 0});
+  auto both_nullable_shifted = spark_binary_operation(shift_lhs, shift_rhs, op::SHIFT_LEFT, stream);
+  auto chained =
+    spark_binary_operation(*both_nullable_shifted, col<int>{0, 0, 0, 0}, op::SHIFT_LEFT, stream);
+  auto chained_scalar =
+    spark_binary_operation(*both_nullable_shifted,
+                           spark_scalar{cudf::numeric_scalar<int>{0, true, stream}, true},
+                           op::SHIFT_LEFT,
+                           stream);
+  cudf::column copied_chained(*chained, stream);
+  cudf::column copied_chained_scalar(*chained_scalar, stream);
+  stream.synchronize();
+  col<int> expected_shifted({2, 0, 6, 0}, {1, 0, 1, 0});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected_shifted, copied_chained);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected_shifted, copied_chained_scalar);
+
+  // Two partial logical words (63 rows) catch single-word copy regressions even without initcheck.
+  constexpr std::size_t rows = 63;
+  std::array<float, rows> values{};
+  std::array<float, rows> twos{};
+  std::array<bool, rows> valid{};
+  std::array<bool, rows> less_out{};
+  twos.fill(2.0f);
+  for (std::size_t i = 0; i < rows; ++i) {
+    values[i]   = static_cast<float>(i % 4);
+    valid[i]    = i % 3 != 1;
+    less_out[i] = values[i] < 2.0f;
+  }
+  col<float> wide_lhs(values.begin(), values.end(), valid.begin());
+  col<float> wide_rhs(twos.begin(), twos.end());
+  col<bool> wide_expected(less_out.begin(), less_out.end(), valid.begin());
+  check(wide_lhs, wide_rhs, op::LESS, wide_expected);
 }
 
 template <typename T>
@@ -260,14 +421,19 @@ TYPED_TEST_SUITE(Coalesce, NumericTypes);
 TYPED_TEST(Coalesce, ColumnAndScalar)
 {
   using T = TypeParam;
-  col<T> lhs{{1, 2, 3}, {1, 0, 0}};
+  col<T> raw_lhs{{9, 1, 2, 3}, {0, 1, 0, 0}};
+  auto const lhs = cudf::slice(raw_lhs, {1, 4}).front();
   col<T> rhs{{4, 5, 6}, {1, 1, 0}};
   cudf::numeric_scalar<T> fallback{7, true, this->stream};
+  cudf::numeric_scalar<T> null_fallback{0, false, this->stream};
   this->check(lhs, rhs, op::COALESCE, col<T>{{1, 5, 0}, {1, 1, 0}});
   this->check(lhs, fallback, op::COALESCE, col<T>{1, 7, 7});
-  this->check(lhs, cudf::numeric_scalar<T>{0, false, this->stream}, op::COALESCE, lhs);
+  this->check(lhs, spark_scalar{fallback, true}, op::COALESCE, col<T>{1, 7, 7});
+  this->check(lhs, null_fallback, op::COALESCE, lhs);
+  this->check(lhs, spark_scalar{null_fallback, false}, op::COALESCE, lhs);
   this->check(col<T>{}, col<T>{}, op::COALESCE, col<T>{});
   this->check(col<T>{}, fallback, op::COALESCE, col<T>{});
+  this->check(col<T>{}, spark_scalar{fallback, true}, op::COALESCE, col<T>{});
 }
 
 TEST_F(Predicates, Validation)
@@ -282,6 +448,12 @@ TEST_F(Predicates, Validation)
   EXPECT_THROW(spark_binary_operation(floats, integers, op::SHIFT_LEFT), cudf::logic_error);
   EXPECT_THROW(spark_binary_operation(integers, integers, op{-1}), cudf::logic_error);
   EXPECT_THROW(spark_binary_operation(integers, cudf::numeric_scalar<float>{0}, op::COALESCE),
+               cudf::logic_error);
+  EXPECT_THROW(spark_binary_operation(
+                 integers, spark_scalar{cudf::numeric_scalar<float>{0}, true}, op::COALESCE),
+               cudf::logic_error);
+  EXPECT_THROW(spark_binary_operation(
+                 col<int16_t>{1}, spark_scalar{cudf::numeric_scalar<int>{1}, true}, op::SHIFT_LEFT),
                cudf::logic_error);
 }
 }  // namespace

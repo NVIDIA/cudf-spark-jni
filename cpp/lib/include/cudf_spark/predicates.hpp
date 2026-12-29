@@ -43,6 +43,17 @@ enum class spark_binary_operator {
   COALESCE
 };
 
+/// Right-hand scalar paired with its host-known validity to avoid host readback synchronization.
+struct spark_scalar {
+  cudf::scalar const& value;
+  bool is_valid;
+
+  spark_scalar(cudf::scalar const& scalar_value, bool scalar_is_valid) noexcept
+    : value{scalar_value}, is_valid{scalar_is_valid}
+  {
+  }
+};
+
 /**
  * @brief Evaluate a Spark expression row by row.
  *
@@ -53,7 +64,7 @@ enum class spark_binary_operator {
  * EQUAL_NULL_SAFE, which returns a non-nullable result and considers two nulls equal.
  *
  * @param lhs Left column
- * @param rhs Right column of the same length or a scalar
+ * @param rhs Right column of the same length
  * @param kind Expression to evaluate
  * @param stream CUDA stream for all work
  * @param mr Output memory resource
@@ -67,10 +78,47 @@ std::unique_ptr<cudf::column> spark_binary_operation(
   cuda::stream_ref stream          = cudf::get_default_stream(),
   cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
-/// @overload Broadcast the right scalar (possibly null) to every row.
+/**
+ * @brief Broadcast the right scalar (possibly null) to every row.
+ *
+ * `EQUAL_NULL_SAFE` evaluates `rhs.validity_data()` on device and stays asynchronous.
+ * Other non-empty operations read `rhs.is_valid(stream)` when scalar validity can affect
+ * output nullability; pass `spark_scalar{rhs, is_valid}` to avoid that synchronization.
+ *
+ * @param lhs Left column
+ * @param rhs Right scalar
+ * @param kind Expression to evaluate
+ * @param stream CUDA stream for all work
+ * @param mr Output memory resource
+ * @return A new BOOL8 column for comparisons, otherwise a column of the left type
+ * @throws cudf::logic_error for unsupported operators or types
+ */
 std::unique_ptr<cudf::column> spark_binary_operation(
   cudf::column_view const& lhs,
   cudf::scalar const& rhs,
+  spark_binary_operator kind,
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
+
+/**
+ * @brief Broadcast the right scalar to every row using caller-supplied scalar validity.
+ *
+ * Supplying `rhs.is_valid` avoids reading `rhs.value.is_valid(stream)` on the host so
+ * scalar comparisons, shifts and COALESCE remain asynchronous on `stream`. `rhs.is_valid`
+ * must match the validity of `rhs.value` on `stream`; when `rhs.is_valid` is true,
+ * `rhs.value` must hold an initialized value on `stream`.
+ *
+ * @param lhs Left column
+ * @param rhs Right scalar and its host-known validity
+ * @param kind Expression to evaluate
+ * @param stream CUDA stream for all work
+ * @param mr Output memory resource
+ * @return A new BOOL8 column for comparisons, otherwise a column of the left type
+ * @throws cudf::logic_error for unsupported operators or types
+ */
+std::unique_ptr<cudf::column> spark_binary_operation(
+  cudf::column_view const& lhs,
+  spark_scalar rhs,
   spark_binary_operator kind,
   cuda::stream_ref stream          = cudf::get_default_stream(),
   cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());

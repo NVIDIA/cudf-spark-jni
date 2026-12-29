@@ -40,12 +40,15 @@
 #include <cuda/std/optional>
 #include <cuda/std/type_traits>
 #include <cuda/stream>
+#include <cuda_runtime_api.h>
 
 #include <cudf_spark/predicates.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <utility>
 
 namespace cudf_spark_jni {
 namespace {
@@ -54,23 +57,113 @@ using id        = cudf::type_id;
 using state     = cudf::mask_state;
 using resource  = cuda::mr::device_resource_ref;
 using view_type = cudf::column_view;
+using sp_scalar = spark_scalar;
 
-// Scalar validity is checked once on the caller's stream before launch.
 template <typename T>
 struct broadcast {
   T const* value;
-  __device__ cuda::std::optional<T> operator[](cudf::thread_index_type) const { return *value; }
+  bool const* valid;
+  __device__ cuda::std::optional<T> operator[](cudf::thread_index_type) const
+  {
+    return !valid || *valid ? cuda::std::optional<T>{*value} : cuda::std::nullopt;
+  }
 };
 
 template <typename T>
-auto input(auto const& operand, cuda::stream_ref stream)
+auto input(auto const& operand, cuda::stream_ref stream, bool check_device_validity = false)
 {
   if constexpr (cuda::std::is_same_v<decltype(operand), cudf::scalar const&>) {
-    return broadcast<T>{static_cast<cudf::numeric_scalar<T> const&>(operand).data()};
+    auto const& scalar = static_cast<cudf::numeric_scalar<T> const&>(operand);
+    return broadcast<T>{scalar.data(), check_device_validity ? scalar.validity_data() : nullptr};
   } else {
     auto view = cudf::column_device_view::create(operand, stream);
     return view->template optional_begin<T>(cudf::nullate::DYNAMIC{operand.has_nulls()});
   }
+}
+
+void zero_bitmask_padding(cudf::bitmask_type* mask, int size, cuda::stream_ref stream)
+{
+  auto const logical_words = static_cast<std::size_t>(cudf::num_bitmask_words(size));
+  auto const logical_bytes = logical_words * sizeof(cudf::bitmask_type);
+  auto const total_bytes   = cudf::bitmask_allocation_size_bytes(size);
+  if (total_bytes > logical_bytes) {
+    JNI_CUDA_TRY(
+      cudaMemsetAsync(mask + logical_words, 0, total_bytes - logical_bytes, stream.get()));
+  }
+}
+
+cuda::device_buffer<cudf::bitmask_type> copy_null_mask(view_type const& source,
+                                                       cuda::stream_ref stream,
+                                                       resource mr)
+{
+  int const size = source.size();
+  if (source.offset() != 0) {
+    auto mask = cudf::copy_bitmask(source, stream, mr);
+    zero_bitmask_padding(mask.data(), size, stream);
+    return mask;
+  }
+  auto mask = cudf::create_null_mask(size, state::UNINITIALIZED, stream, mr);
+  auto const logical =
+    static_cast<std::size_t>(cudf::num_bitmask_words(size)) * sizeof(cudf::bitmask_type);
+  JNI_CUDA_TRY(memcpy_async(mask.data(), source.null_mask(), logical, stream));
+  zero_bitmask_padding(mask.data(), size, stream);
+  return mask;
+}
+
+std::unique_ptr<cudf::column> copy_numeric_column(view_type const& source,
+                                                  cuda::stream_ref stream,
+                                                  resource mr)
+{
+  int const size = source.size();
+  auto out       = cudf::make_numeric_column(source.type(), size, state::UNALLOCATED, stream, mr);
+  auto const elem_bytes  = cudf::size_of(source.type());
+  auto const byte_offset = static_cast<std::size_t>(source.offset()) * elem_bytes;
+  JNI_CUDA_TRY(memcpy_async(out->mutable_view().head<uint8_t>(),
+                            source.head<uint8_t>() + byte_offset,
+                            static_cast<std::size_t>(size) * elem_bytes,
+                            stream));
+  if (source.nullable()) {
+    out->set_null_mask(copy_null_mask(source, stream, mr), source.null_count());
+  }
+  return out;
+}
+
+template <typename T>
+JNI_KERNEL void coalesce_scalar_kernel(auto lhs, T const* rhs, int size, T* out)
+{
+  auto const i = cuda::gpu_thread.index_as<cudf::thread_index_type>(cuda::grid).x;
+  if (i < size) {
+    auto const left = lhs[i];
+    out[i]          = left ? *left : *rhs;
+  }
+}
+
+std::unique_ptr<cudf::column> coalesce_with_valid_scalar(view_type const& lhs,
+                                                         cudf::scalar const& rhs,
+                                                         cuda::stream_ref stream,
+                                                         resource mr)
+{
+  int const size = lhs.size();
+  auto out       = cudf::make_numeric_column(lhs.type(), size, state::UNALLOCATED, stream, mr);
+  auto view      = out->mutable_view();
+  auto launch    = [&lhs, &rhs, size, &view, stream]<typename T>() {
+    auto device_lhs   = cudf::column_device_view::create(lhs, stream);
+    auto left         = device_lhs->template optional_begin<T>(cudf::nullate::YES{});
+    auto const* right = static_cast<cudf::numeric_scalar<T> const&>(rhs).data();
+    coalesce_scalar_kernel<<<(size - 1) / 256 + 1, 256, 0, stream.get()>>>(
+      left, right, size, view.data<T>());
+    JNI_CHECK_CUDA(stream.get());
+  };
+  switch (lhs.type().id()) {
+    case id::INT8: launch.template operator()<int8_t>(); break;
+    case id::INT16: launch.template operator()<int16_t>(); break;
+    case id::INT32: launch.template operator()<int32_t>(); break;
+    case id::INT64: launch.template operator()<int64_t>(); break;
+    case id::FLOAT32: launch.template operator()<float>(); break;
+    case id::FLOAT64: launch.template operator()<double>(); break;
+    default: JNI_FAIL("Unsupported type for spark_binary_operation");
+  }
+  return out;
 }
 
 template <typename T>
@@ -106,11 +199,9 @@ JNI_KERNEL void compute(
     auto const left  = lhs[i];
     auto const right = rhs[i];
     valid            = left && right;
-    if (valid) {
-      out[i] = evaluate(*left, *right, kind);
-    } else if (kind == op::EQUAL_NULL_SAFE) {
-      out[i] = !left && !right;
-    }
+    using out_type   = cuda::std::remove_pointer_t<decltype(out)>;
+    out[i]           = valid ? evaluate(*left, *right, kind)
+                             : static_cast<out_type>(kind == op::EQUAL_NULL_SAFE && !left && !right);
   }
   if (mask) {
     auto const word = __ballot_sync(0xffffffff, valid);
@@ -124,13 +215,28 @@ JNI_KERNEL void compute(
 }
 
 template <typename RHS>
-std::unique_ptr<cudf::column> apply(
-  view_type const& lhs, RHS const& rhs, op kind, cuda::stream_ref stream, resource mr)
+std::unique_ptr<cudf::column> apply(view_type const& lhs,
+                                    RHS const& rhs,
+                                    op kind,
+                                    std::optional<bool> rhs_validity,
+                                    cuda::stream_ref stream,
+                                    resource mr)
 {
   auto const type = lhs.type();
+  int const size  = lhs.size();
   if (kind == op::COALESCE) {
     JNI_EXPECTS(type == rhs.type() && is_basic_spark_numeric(type), "Expected matching numbers");
-    return cudf::replace_nulls(lhs, rhs, stream, mr);
+    if (!size) return cudf::make_empty_column(type);
+    if (!lhs.has_nulls()) return copy_numeric_column(lhs, stream, mr);
+    if constexpr (cuda::std::is_same_v<RHS, cudf::scalar>) {
+      bool const rhs_valid = rhs_validity ? *rhs_validity : rhs.is_valid(stream);
+      if (!rhs_valid) return copy_numeric_column(lhs, stream, mr);
+      return coalesce_with_valid_scalar(lhs, rhs, stream, mr);
+    } else {
+      auto out = cudf::replace_nulls(lhs, rhs, stream, mr);
+      if (out->nullable()) { zero_bitmask_padding(out->mutable_view().null_mask(), size, stream); }
+      return out;
+    }
   }
   bool const compare = kind >= op::EQUAL && kind <= op::GREATER_EQUAL;
   if (compare) {
@@ -143,12 +249,17 @@ std::unique_ptr<cudf::column> apply(
                 "Expected INT32 or INT64 shift with INT32 distance");
   }
   auto const result = compare ? cudf::data_type{id::BOOL8} : type;
-  int const size    = lhs.size();
   if (!size) return cudf::make_empty_column(result);
+  bool check_device_rhs_validity = false;
   if constexpr (cuda::std::is_same_v<RHS, cudf::scalar>) {
-    if (!rhs.is_valid(stream)) {
-      if (kind == op::EQUAL_NULL_SAFE) return cudf::is_null(lhs, stream, mr);
-      return cudf::make_numeric_column(result, size, state::ALL_NULL, stream, mr);
+    if (kind == op::EQUAL_NULL_SAFE && !rhs_validity.has_value()) {
+      check_device_rhs_validity = true;
+    } else {
+      bool const rhs_valid = rhs_validity ? *rhs_validity : rhs.is_valid(stream);
+      if (!rhs_valid) {
+        if (kind == op::EQUAL_NULL_SAFE) return cudf::is_null(lhs, stream, mr);
+        return cudf::make_numeric_column(result, size, state::ALL_NULL, stream, mr);
+      }
     }
   }
   bool const lhs_nulls         = kind != op::EQUAL_NULL_SAFE && lhs.has_nulls();
@@ -165,23 +276,31 @@ std::unique_ptr<cudf::column> apply(
   std::optional<rmm::device_scalar<int>> count;
   if (count_nulls) { count.emplace(stream).set_value_to_zero_async(stream); }
   auto* valid_count = count ? count->data() : nullptr;
-  auto launch =
-    [&lhs, &rhs, stream, kind, size, &view, valid_count]<typename T, typename R, typename Out>() {
-      auto left  = input<T>(lhs, stream);
-      auto right = input<R>(rhs, stream);
-      compute<<<(size - 1) / 256 + 1, 256, 0, stream.get()>>>(
-        left, right, kind, size, view.data<Out>(), view.null_mask(), valid_count);
-      JNI_CHECK_CUDA(stream.get());
-    };
+  auto launch       = [&lhs,
+                 &rhs,
+                 stream,
+                 kind,
+                 size,
+                 &view,
+                 valid_count,
+                 check_device_rhs_validity]<typename T, typename R, typename Out>() {
+    auto left  = input<T>(lhs, stream);
+    auto right = input<R>(rhs, stream, check_device_rhs_validity);
+    compute<<<(size - 1) / 256 + 1, 256, 0, stream.get()>>>(
+      left, right, kind, size, view.data<Out>(), view.null_mask(), valid_count);
+    JNI_CHECK_CUDA(stream.get());
+  };
   switch (type.id()) {
     case id::FLOAT32: launch.template operator()<float, float, bool>(); break;
     case id::FLOAT64: launch.template operator()<double, double, bool>(); break;
     case id::INT32: launch.template operator()<int32_t, int32_t, int32_t>(); break;
-    default: launch.template operator()<int64_t, int32_t, int64_t>();
+    case id::INT64: launch.template operator()<int64_t, int32_t, int64_t>(); break;
+    default: JNI_FAIL("Unsupported type for spark_binary_operation");
   }
   if (mask_source) {
-    out->set_null_mask(cudf::copy_bitmask(*mask_source, stream, mr), mask_source->null_count());
+    out->set_null_mask(copy_null_mask(*mask_source, stream, mr), mask_source->null_count());
   } else if (count) {
+    zero_bitmask_padding(view.null_mask(), size, stream);
     // Keep the count readback off pageable host memory.
     cuda::host_buffer<int> host_count(stream, cudf::get_pinned_memory_resource(), 1, cuda::no_init);
     JNI_CUDA_TRY(memcpy_async(host_count.data(), valid_count, sizeof(int), stream));
@@ -197,13 +316,20 @@ std::unique_ptr<cudf::column> spark_binary_operation(
 {
   SRJ_FUNC_RANGE();
   JNI_EXPECTS(lhs.size() == rhs.size(), "Mismatched column sizes");
-  return apply(lhs, rhs, kind, stream, mr);
+  return apply(lhs, rhs, kind, std::nullopt, stream, mr);
 }
 
 std::unique_ptr<cudf::column> spark_binary_operation(
   view_type const& lhs, cudf::scalar const& rhs, op kind, cuda::stream_ref stream, resource mr)
 {
   SRJ_FUNC_RANGE();
-  return apply(lhs, rhs, kind, stream, mr);
+  return apply(lhs, rhs, kind, std::nullopt, stream, mr);
+}
+
+std::unique_ptr<cudf::column> spark_binary_operation(
+  view_type const& lhs, sp_scalar rhs, op kind, cuda::stream_ref stream, resource mr)
+{
+  SRJ_FUNC_RANGE();
+  return apply(lhs, rhs.value, kind, rhs.is_valid, stream, mr);
 }
 }  // namespace cudf_spark_jni

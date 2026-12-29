@@ -67,20 +67,22 @@ ConfigureNativeTest(DECIMAL_UTILS PUBLIC_HEADERS_ONLY decimal_utils.cpp)
 find_program(
   CUDF_SPARK_COMPUTE_SANITIZER
   NAMES compute-sanitizer
-  HINTS "${CUDAToolkit_BIN_DIR}" "${CUDAToolkit_BIN_DIR}/../compute-sanitizer"
+  PATHS "${CUDAToolkit_BIN_DIR}" "${CUDAToolkit_BIN_DIR}/../compute-sanitizer"
 )
 if(CUDF_SPARK_COMPUTE_SANITIZER)
-  add_test(
-    NAME DECIMAL_UTILS_INITCHECK
-    COMMAND
-      "${CUDF_SPARK_COMPUTE_SANITIZER}" --tool initcheck --error-exitcode 99
-      "$<TARGET_FILE:DECIMAL_UTILS>"
-  )
-  set_tests_properties(
-    DECIMAL_UTILS_INITCHECK
-    PROPERTIES ENVIRONMENT "LIBCUDF_PINNED_POOL_SIZE=0"
-               SKIP_REGULAR_EXPRESSION "========= Error: Device not supported\\."
-  )
+  foreach(_initcheck_target IN ITEMS DECIMAL_UTILS PREDICATES)
+    add_test(
+      NAME ${_initcheck_target}_INITCHECK
+      COMMAND
+        "${CUDF_SPARK_COMPUTE_SANITIZER}" --tool initcheck --error-exitcode 99
+        "$<TARGET_FILE:${_initcheck_target}>"
+    )
+    set_tests_properties(
+      ${_initcheck_target}_INITCHECK
+      PROPERTIES ENVIRONMENT "LIBCUDF_PINNED_POOL_SIZE=0"
+                 SKIP_REGULAR_EXPRESSION "========= Error: Device not supported\\."
+    )
+  endforeach()
 endif()
 
 if(CUDF_SPARK_LIB_INSTALL)
