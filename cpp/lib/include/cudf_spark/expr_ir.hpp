@@ -32,13 +32,13 @@
 
 namespace cudf_spark {
 /// @brief Wire magic (`"EXIR"`), format version, child sentinel, capacity bounds, and node flags.
-inline constexpr uint32_t expr_ir_magic = 0x52495845U, expr_ir_version = 1U;
-inline constexpr uint32_t max_expr_ir_bytes = 1U << 20, max_expr_ir_literal_bytes = 65536U;
-inline constexpr uint32_t max_expr_ir_types = 256U, max_expr_ir_nodes = 512U;
-inline constexpr uint32_t max_expr_ir_outputs   = 128U;
+inline constexpr uint32_t expr_ir_magic = 0x52495845U, expr_ir_version = 1U,
+                          max_expr_ir_bytes = 1U << 20, max_expr_ir_literal_bytes = 65536U,
+                          max_expr_ir_types = 256U, max_expr_ir_nodes = 512U,
+                          max_expr_ir_outputs   = 128U;
 inline constexpr uint16_t no_expr_node          = 0xFFFFU;
-inline constexpr uint8_t expr_flag_null_literal = 1U, expr_flag_interim_decimal_round = 2U;
-inline constexpr uint8_t expr_flag_disallow_quoted_qmark = 4U, expr_flag_half_even = 8U;
+inline constexpr uint8_t expr_flag_null_literal = 1U, expr_flag_interim_decimal_round = 2U,
+                         expr_flag_disallow_quoted_qmark = 4U, expr_flag_half_even = 8U;
 /// @brief Engine-neutral per-node runtime error handling policy.
 enum class error_policy : uint8_t { unchecked = 0, null_on_error = 1, fail_with_row_index = 2 };
 /// @brief Zero-allocation validation status returned by `validate_expr_ir`.
@@ -77,8 +77,9 @@ static_assert(sizeof(expr_ir_header) == 48 && sizeof(expr_type_desc) == 8 && siz
               sizeof(expr_node) == 16 && sizeof(expr_ir_word) == 16 && alignof(expr_node) == 16);
 /// @brief Owning 16-byte aligned serialized expression IR buffer convertible to a byte span.
 struct expr_ir_blob {
+  using byte_span = std::span<std::byte const>;
   std::vector<expr_ir_word> words{};
-  operator std::span<std::byte const>() const noexcept { return std::as_bytes(std::span{words}); }
+  explicit operator byte_span() const noexcept { return std::as_bytes(std::span{words}); }
 };
 /// @brief Host builder deduplicating types, pooled literals, commutative operands, and CSE nodes.
 struct expr_ir_builder {
@@ -93,7 +94,7 @@ struct expr_ir_builder {
   uint32_t pool_string(std::string_view utf8)
   {
     req(utf8.size() <= max_expr_ir_literal_bytes - 4U, "String size");
-    uint32_t const len = static_cast<uint32_t>(utf8.size());
+    auto const len = static_cast<uint32_t>(utf8.size());
     std::vector<std::byte> buf(4U + len);
     std::memcpy(buf.data(), &len, 4U);
     if (len > 0U) std::memcpy(buf.data() + 4U, utf8.data(), len);
@@ -134,8 +135,7 @@ struct expr_ir_builder {
   template <typename T>
   uint16_t add_literal(T const& value, expr_type_desc type_desc)
   {
-    static_assert(std::is_trivially_copyable_v<T> && sizeof(T) <= 16 &&
-                  !(sizeof(T) & (sizeof(T) - 1)));
+    static_assert(std::is_trivially_copyable_v<T> && 16 % sizeof(T) == 0);
     uint32_t const literal_offset = pool_bytes(std::as_bytes(std::span{&value, 1}));
     return add_node(expr_opcode::literal, {}, type_desc, {}, 0, literal_offset);
   }
@@ -168,8 +168,8 @@ struct expr_ir_builder {
   template <typename T>
   static uint16_t intern(std::vector<T>& vec, T const& item, uint32_t lim)
   {
-    auto const it       = std::ranges::find(vec, item);
-    uint16_t const slot = static_cast<uint16_t>(it - vec.begin());
+    auto const it   = std::ranges::find(vec, item);
+    auto const slot = static_cast<uint16_t>(it - vec.begin());
     if (it == vec.end()) {
       req(vec.size() < lim, "IR full");
       vec.push_back(item);

@@ -23,35 +23,31 @@
 #include <random>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 
 namespace {
 using namespace cudf_spark;
 using enum expr_opcode;
 using enum error_policy;
-std::size_t heap_used() noexcept
-{
+static_assert(!std::is_convertible_v<expr_ir_blob, std::span<std::byte const>> &&
+              std::is_constructible_v<std::span<std::byte const>, expr_ir_blob const&>);
 #if defined(__GLIBC__) && __GLIBC_PREREQ(2, 33)
-  return mallinfo2().uordblks;
-#elif defined(__GLIBC__)
-  return static_cast<std::size_t>(mallinfo().uordblks);
+std::size_t heap_used() noexcept { return mallinfo2().uordblks; }
 #else
-  return 0U;
+std::size_t heap_used() noexcept { return 0U; }
 #endif
-}
 TEST(ExprIrTest, BuilderDedupAndZeroAllocValidation)
 {
   using enum expr_ir_status;
   using enum cudf::type_id;
   constexpr expr_type_desc i32{INT32}, ki{INT32, 0, 0, false}, d2{DECIMAL128, -2, 18};
   constexpr expr_type_desc d1{DECIMAL128, -1, 18}, b8{BOOL8, 0, 0, false}, str{STRING};
-  expr_type_desc const dt{DICTIONARY32}, sc[]{i32, d2, b8, dt};
-  expr_type_desc const bad_sc[]{i32, {DECIMAL128, -4, 18}, b8, dt};
+  expr_type_desc const dt{DICTIONARY32}, sc[]{i32, d2, b8, dt}, bad_sc[]{i32, d1, b8, dt};
   expr_ir_builder ir;
   auto const c0 = ir.add_node(column_ref, {}, i32), c1 = ir.add_node(column_ref, {}, d2, {}, 0, 1);
-  auto const c2 = ir.add_node(column_ref, {}, b8, {}, 0, 2);
-  auto const c3 = ir.add_node(column_ref, {}, dt, {}, 0, 3);
-  auto const k2 = ir.add_literal<int32_t>(2, ki);
-  auto const m1 = ir.add_node(mul, {c0, k2}, i32, null_on_error);
+  auto const c2 = ir.add_node(column_ref, {}, b8, {}, 0, 2),
+             c3 = ir.add_node(column_ref, {}, dt, {}, 0, 3);
+  auto const k2 = ir.add_literal(2, ki), m1 = ir.add_node(mul, {c0, k2}, i32, null_on_error);
   auto const m2 = ir.add_node(mul, {ir.add_literal(2, ki), c0}, i32, null_on_error);
   auto const m3 = ir.add_node(mul, {c0, k2}, i32, fail_with_row_index);
   auto const rn =
@@ -60,32 +56,33 @@ TEST(ExprIrTest, BuilderDedupAndZeroAllocValidation)
   auto const js = ir.add_node(json, {c3}, str, {}, 0, ir.pool_string("$.x_\xF0\x9F\x9A\x80"));
   auto const st = ir.add_node(literal, {}, str, {}, 0, ir.pool_string("ok_\xE2\xA0\x80"));
   auto const nl = ir.add_node(literal, {}, i32, {}, expr_flag_null_literal);
+  auto const rk = ir.add_node(round, {k2}, ki, {}, 0, 0xFFFFFFFFU);
   EXPECT_TRUE(m1 == m2 && m1 != m3);
   EXPECT_THROW((void)ir.build({}), std::invalid_argument);
   EXPECT_THROW((void)ir.add_node(add, {c0, 999U}, i32), std::invalid_argument);
-  auto valid = ir.build({m1, m3, rn, sl, js, st, nl});
+  auto valid = ir.build({m1, m3, rn, sl, js, st, nl, rk});
   auto bytes = std::as_writable_bytes(std::span{valid.words});
   std::span<std::byte const> const sp{valid};
   auto const* hdr   = reinterpret_cast<expr_ir_header const*>(sp.data());
   auto const h0     = heap_used();
   uint32_t const tb = hdr->total_bytes - 1U, oo = hdr->outputs_offset;
   uint32_t const nf = hdr->nodes_offset, lf = hdr->literals_offset;
-  uint32_t const of[]{0, tb, oo, 55, 54, nf, nf + 1, nf + 6, nf + 86, lf + 32, lf + 39};
-  uint8_t const vl[]{0, 1, 99, 2, 99, 0, 2, 0, 5, 7, 0xED};
-  expr_ir_status const ex[]{header, bounds, bounds, type, type, op, policy, dag, dag, lit, lit};
+  uint32_t const of[]{0, tb, oo, 55, 54, nf, nf + 1, nf + 6, nf + 86, nf + 209, lf + 32, lf + 39};
+  uint8_t const vl[]{0, 1, 99, 2, 99, 0, 2, 0, 5, 1, 7, 0xED};
+  expr_ir_status ex[]{header, bounds, bounds, type, type, op, policy, dag, dag, type, lit, lit};
   EXPECT_TRUE(validate_expr_ir(sp, sc) == ok &&
               !(reinterpret_cast<std::uintptr_t>(sp.data()) & 15U));
   EXPECT_TRUE(validate_expr_ir({}, sc) == bounds && validate_expr_ir(sp, bad_sc) == col);
-  EXPECT_TRUE(validate_expr_ir(sp.subspan(1, 64), sc) == align &&
-              validate_expr_ir(sp.subspan(0, 50), sc) == align);
+  EXPECT_EQ(validate_expr_ir(sp.subspan(1, 64), sc), align);
+  EXPECT_EQ(validate_expr_ir(sp.subspan(0, 50), sc), align);
   std::mt19937_64 rng{0x57812026ULL};
-  for (std::size_t i = 0; i < 523U; ++i) {
-    std::size_t const pos = i < 11U ? of[i] : rng() % bytes.size();
+  for (std::size_t i = 0; i < 524U; ++i) {
+    std::size_t const pos = i < 12U ? of[i] : rng() % bytes.size();
     std::byte const prev  = bytes[pos];
-    bytes[pos]            = i < 11U ? std::byte{vl[i]} : (prev ^ std::byte(1U + rng() % 255U));
-    auto const res        = validate_expr_ir(valid, sc);
+    bytes[pos]            = i < 12U ? std::byte{vl[i]} : (prev ^ std::byte(1U + rng() % 255U));
+    auto const res        = validate_expr_ir(sp, sc);
     bytes[pos]            = prev;
-    EXPECT_TRUE(i >= 11U || res == ex[i]);
+    EXPECT_TRUE(i >= 12U || res == ex[i]);
   }
   EXPECT_EQ(heap_used(), h0);
 }

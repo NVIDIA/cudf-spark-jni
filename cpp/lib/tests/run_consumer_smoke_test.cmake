@@ -97,7 +97,7 @@ int main()
   cudf_spark::expr_type_desc const i32_t{cudf::type_id::INT32};
   cudf_spark::expr_ir_builder ir;
   auto const blob = ir.build({ir.add_node(cudf_spark::expr_opcode::column_ref, {}, i32_t)});
-  if (cudf_spark::validate_expr_ir(blob, {&i32_t, 1}) != cudf_spark::expr_ir_status::ok) { return 8; }
+  if (cudf_spark::validate_expr_ir(std::span<std::byte const>{blob}, {&i32_t, 1}) != cudf_spark::expr_ir_status::ok) { return 8; }
   return 0;
 }
 ]=])
