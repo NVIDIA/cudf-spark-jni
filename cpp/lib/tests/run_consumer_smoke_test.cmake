@@ -22,12 +22,13 @@ endif()
 # exported CMake config/targets contain no hardcoded install-staging paths.
 file(RENAME "${_stage_dir}" "${_reloc_dir}")
 
-# Verify the exact 8-header public allowlist and confirm private headers were not installed.
+# Verify the exact 9-header public allowlist and confirm private headers were not installed.
 set(_expected_headers
   case_when.hpp
   decimal_utils.hpp
   exception_with_row_index.hpp
   exception_with_row_index_utilities.hpp
+  expr_ir.hpp
   get_json_object.hpp
   json_path.hpp
   multiply.hpp
@@ -56,6 +57,7 @@ file(WRITE "${_src_dir}/main.cpp" [=[
 #include <cudf_spark/decimal_utils.hpp>
 #include <cudf_spark/exception_with_row_index.hpp>
 #include <cudf_spark/exception_with_row_index_utilities.hpp>
+#include <cudf_spark/expr_ir.hpp>
 #include <cudf_spark/get_json_object.hpp>
 #include <cudf_spark/json_path.hpp>
 #include <cudf_spark/multiply.hpp>
@@ -92,6 +94,10 @@ int main()
   auto predicate = cudf::make_empty_column(cudf::type_id::BOOL8);
   auto indices = cudf_spark_jni::select_first_true_index(cudf::table_view{{predicate->view()}});
   if (indices->size() != 0 || indices->type().id() != cudf::type_id::INT32) { return 6; }
+  cudf_spark::expr_type_desc const i32_t{cudf::type_id::INT32};
+  cudf_spark::expr_ir_builder ir;
+  auto const blob = ir.build({ir.add_node(cudf_spark::expr_opcode::column_ref, {}, i32_t)});
+  if (cudf_spark::validate_expr_ir(blob, {&i32_t, 1}) != cudf_spark::expr_ir_status::ok) { return 8; }
   return 0;
 }
 ]=])

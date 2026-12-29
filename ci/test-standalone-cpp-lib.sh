@@ -110,6 +110,7 @@ public_headers=(
   decimal_utils.hpp
   exception_with_row_index.hpp
   exception_with_row_index_utilities.hpp
+  expr_ir.hpp
   get_json_object.hpp
   json_path.hpp
   multiply.hpp
@@ -145,6 +146,7 @@ EOF
 #include <cudf_spark/decimal_utils.hpp>
 #include <cudf_spark/exception_with_row_index.hpp>
 #include <cudf_spark/exception_with_row_index_utilities.hpp>
+#include <cudf_spark/expr_ir.hpp>
 #include <cudf_spark/get_json_object.hpp>
 #include <cudf_spark/json_path.hpp>
 #include <cudf_spark/multiply.hpp>
@@ -232,6 +234,10 @@ int main()
   if (indices->size() != 1 || indices->type().id() != cudf::type_id::INT32) { return 17; }
   auto index = cudf::get_element(*indices, 0, stream);
   if (static_cast<cudf::numeric_scalar<int32_t> const&>(*index).value(stream) != 1) { return 18; }
+  cudf_spark::expr_type_desc const ir_i32{cudf::type_id::INT32};
+  cudf_spark::expr_ir_builder ir;
+  auto const blob = ir.build({ir.add_node(cudf_spark::expr_opcode::column_ref, {}, ir_i32)});
+  if (cudf_spark::validate_expr_ir(blob, {&ir_i32, 1}) != cudf_spark::expr_ir_status::ok) { return 20; }
 
   return 0;
 }
