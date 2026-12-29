@@ -22,6 +22,7 @@
 #include <cudf/column/column_device_view.cuh>
 #include <cudf/column/column_factories.hpp>
 #include <cudf/fixed_point/detail/floating_conversion.hpp>
+#include <cudf/fixed_point/fixed_point.hpp>
 #include <cudf/null_mask.hpp>
 #include <cudf/table/table_view.hpp>
 #include <cudf/transform.hpp>
@@ -975,6 +976,19 @@ std::unique_ptr<cudf::column> make_overflow_column(
     cudf::data_type{cudf::type_id::BOOL8}, num_rows, std::move(mask), null_count, stream, mr);
 }
 
+JNI_KERNEL void widen_decimal128_kernel(int64_t const* input,
+                                        cudf::bitmask_type const* mask,
+                                        cudf::size_type offset,
+                                        cudf::size_type size,
+                                        __int128_t* output)
+{
+  auto const row = cuda::gpu_thread.index_as<cudf::thread_index_type>(cuda::grid).x;
+  if (row < size) {
+    bool const valid = !mask || cudf::bit_is_set(mask, offset + row);
+    output[row]      = valid ? static_cast<__int128_t>(input[row]) : __int128_t{0};
+  }
+}
+
 template <int block_size, typename Rep>
 JNI_KERNEL void make_decimal_kernel(int64_t const* input,
                                     cudf::bitmask_type const* mask,
@@ -986,11 +1000,12 @@ JNI_KERNEL void make_decimal_kernel(int64_t const* input,
                                     bool null_on_overflow,
                                     uint32_t* status)
 {
+  static_assert(sizeof(Rep) <= sizeof(int64_t));
   auto const row      = cuda::gpu_thread.index_as<cudf::thread_index_type>(cuda::grid).x;
   auto const tid      = cuda::gpu_thread.index_as<cudf::thread_index_type>(cuda::block).x;
   bool const valid    = row < size && (!mask || cudf::bit_is_set(mask, offset + row));
   auto const value    = valid ? input[row] : 0;
-  bool const overflow = sizeof(Rep) <= sizeof(int64_t) && (value <= -bound || value >= bound);
+  bool const overflow = value <= -bound || value >= bound;
   if (row < size) { output[row] = static_cast<Rep>(value); }
 
   // Each warp writes one mask word. Inactive lanes contribute neither nulls nor errors.
@@ -1050,6 +1065,33 @@ std::unique_ptr<cudf::column> make_decimal(cudf::column_view const& input,
   cudf::data_type const type{id, numeric::scale_type{-scale}};
   if (input.is_empty()) { return cudf::make_empty_column(type); }
 
+  if (id == cudf::type_id::DECIMAL128) {
+    // Every INT64 fits in 19+ digits, so neither ANSI errors nor extra nulls can occur.
+    auto mask = cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED, stream, mr);
+    if (input.nullable() && input.offset() != 0) {
+      mask = cudf::copy_bitmask(input, stream, mr);
+    } else if (input.nullable()) {
+      mask = cudf::create_null_mask(input.size(), cudf::mask_state::UNINITIALIZED, stream, mr);
+      JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
+        mask.data(),
+        input.null_mask(),
+        static_cast<std::size_t>(cudf::num_bitmask_words(input.size())) *
+          sizeof(cudf::bitmask_type),
+        stream));
+    }
+    auto result = cudf::make_fixed_point_column(
+      type, input.size(), std::move(mask), input.null_count(), stream, mr);
+    constexpr int threads = 256;
+    widen_decimal128_kernel<<<1 + (input.size() - 1) / threads, threads, 0, stream.get()>>>(
+      input.data<int64_t>(),
+      input.has_nulls() ? input.null_mask() : nullptr,
+      input.offset(),
+      input.size(),
+      result->mutable_view().data<__int128_t>());
+    JNI_CHECK_CUDA(stream.get());
+    return result;
+  }
+
   auto const state = input.has_nulls() || null_on_overflow ? cudf::mask_state::UNINITIALIZED
                                                            : cudf::mask_state::UNALLOCATED;
   auto result      = cudf::make_fixed_point_column(type, input.size(), state, stream, mr);
@@ -1059,8 +1101,7 @@ std::unique_ptr<cudf::column> make_decimal(cudf::column_view const& input,
   JNI_CUDA_TRY(
     cudaMemsetAsync(d_status.data(), null_on_overflow ? 0 : 0xff, sizeof(uint32_t), stream.get()));
   int64_t bound = 1;
-  // Every INT64 fits at precision 19 or higher.
-  for (int i = 0; i < precision && i < 18; ++i) {
+  for (int i = 0; i < precision; ++i) {
     bound *= 10;
   }
   auto launch = [&input, bound, &out, null_on_overflow, &d_status, stream](auto* data) {
@@ -1077,10 +1118,10 @@ std::unique_ptr<cudf::column> make_decimal(cudf::column_view const& input,
                                                                        d_status.data());
     JNI_CHECK_CUDA(stream.get());
   };
-  switch (id) {
-    case cudf::type_id::DECIMAL32: launch(out.data<int32_t>()); break;
-    case cudf::type_id::DECIMAL64: launch(out.data<int64_t>()); break;
-    default: launch(out.data<__int128_t>()); break;
+  if (id == cudf::type_id::DECIMAL32) {
+    launch(out.data<int32_t>());
+  } else {
+    launch(out.data<int64_t>());
   }
   auto const count_or_row = d_status.value(stream);
   if (!null_on_overflow && count_or_row != UINT32_MAX) {

@@ -161,12 +161,12 @@ auto rounded = cudf_spark_jni::round(input_view,
                                      stream,
                                      mr);
 
-// Spark bround(col, scale) -> HALF_EVEN (omit normalize_negative_zero or pass false to preserve -0.0)
+// Spark bround(col, scale) -> HALF_EVEN (retains existing sign behavior; scaled FLOAT32 already returns +0.0)
 auto brounded = cudf_spark_jni::round(
   input_view, decimal_places, cudf::rounding_method::HALF_EVEN, is_ansi_mode, stream, mr);
 ```
 
-> **Note (Kernel Primitive Scope)**: `cudf_spark_jni::round` supports in-kernel floating-point `-0.0` normalization when `normalize_negative_zero = true` (while the overloads without `normalize_negative_zero` preserve existing sign behavior). Host-layer edge cases currently handled in `cudf-spark`'s Scala expression layer (`GpuRoundBase`)—such as non-ANSI `INT64` `scale = -19` overflow wrapping (`6000000000000000000` rounds to `0` in `libcudf` vs. `-8446744073709551616` in Spark), extreme `decimal_places` handling for `FLOAT64`, and Catalyst Decimal output precision/scale adjustments—remain outside this primitive.
+> **Note (Kernel Primitive Scope)**: `cudf_spark_jni::round` supports in-kernel floating-point `-0.0` normalization when `normalize_negative_zero = true`; omitting `normalize_negative_zero` or passing `false` retains the existing rounding sign behavior (preserving `-0.0` for unscaled `FLOAT32` and `FLOAT64`, while scaled `FLOAT32` already produces `+0.0`). Host-layer edge cases currently handled in `cudf-spark`'s Scala expression layer (`GpuRoundBase`)—such as non-ANSI `INT64` `scale = -19` overflow wrapping (`6000000000000000000` rounds to `0` in `libcudf` vs. `-8446744073709551616` in Spark), extreme `decimal_places` handling for `FLOAT64`, and Catalyst Decimal output precision/scale adjustments—remain outside this primitive.
 
 ### 4. `CASE WHEN`
 

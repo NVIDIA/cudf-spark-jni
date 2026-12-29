@@ -167,7 +167,7 @@ std::unique_ptr<cudf::column> round_with(cudf::column_view const& input,
                     input.begin<T>(),
                     input.end<T>(),
                     out_view.begin<T>(),
-                    [round_value = Functor{factor}, normalize] __device__(T value) mutable {
+                    [round_value = Functor{factor}, normalize] __device__(T value) mutable -> T {
                       auto const rounded = round_value(value);
                       return normalize && rounded == T{0} ? T{0} : rounded;
                     });
