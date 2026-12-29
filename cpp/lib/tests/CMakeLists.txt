@@ -59,10 +59,29 @@ ConfigureNativeTest(GET_JSON_OBJECT PUBLIC_HEADERS_ONLY get_json_object.cpp)
 target_link_libraries(GET_JSON_OBJECT PRIVATE cudf_spark::internal_support)
 ConfigureNativeTest(JSON_PATH PUBLIC_HEADERS_ONLY json_path.cpp)
 ConfigureNativeTest(MULTIPLY PUBLIC_HEADERS_ONLY multiply.cpp)
+ConfigureNativeTest(OOM_FAULT_INJECTION PUBLIC_HEADERS_ONLY oom_fault_injection.cpp)
 ConfigureNativeTest(EXCEPTION_WITH_ROW_INDEX PUBLIC_HEADERS_ONLY exception_with_row_index.cpp)
 ConfigureNativeTest(DEFINITIONS definitions.cu)
 ConfigureNativeTest(UTILITIES utilities.cpp)
 ConfigureNativeTest(DECIMAL_UTILS PUBLIC_HEADERS_ONLY decimal_utils.cpp)
+find_program(
+  CUDF_SPARK_COMPUTE_SANITIZER
+  NAMES compute-sanitizer
+  HINTS "${CUDAToolkit_BIN_DIR}" "${CUDAToolkit_BIN_DIR}/../compute-sanitizer"
+)
+if(CUDF_SPARK_COMPUTE_SANITIZER)
+  add_test(
+    NAME DECIMAL_UTILS_INITCHECK
+    COMMAND
+      "${CUDF_SPARK_COMPUTE_SANITIZER}" --tool initcheck --error-exitcode 99
+      "$<TARGET_FILE:DECIMAL_UTILS>"
+  )
+  set_tests_properties(
+    DECIMAL_UTILS_INITCHECK
+    PROPERTIES ENVIRONMENT "LIBCUDF_PINNED_POOL_SIZE=0"
+               SKIP_REGULAR_EXPRESSION "========= Error: Device not supported\\."
+  )
+endif()
 
 if(CUDF_SPARK_LIB_INSTALL)
   add_test(
