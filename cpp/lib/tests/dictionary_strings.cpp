@@ -53,6 +53,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -233,6 +234,13 @@ TEST_F(DictionaryStrings, EmptyAndAllNull)
     }
   }
 
+  auto const max_rows = std::numeric_limits<cudf::size_type>::max();
+  cudf::column_view max_all_null{
+    nulls->type(), max_rows, nullptr, nulls->view().null_mask(), max_rows, 0, {indices, keys}};
+  EXPECT_THROW(dictionary_to_upper(max_all_null, 0, stream), std::overflow_error);
+  EXPECT_THROW(dictionary_to_lower(max_all_null, 0, stream), std::overflow_error);
+  EXPECT_THROW(dictionary_trim(max_all_null, 0, stream), std::overflow_error);
+
   cudf::string_scalar invalid_target{"X", false};
   cudf::test::strings_column_wrapper unused{"unused"};
   auto keyed = cudf::make_dictionary_column(unused, indices);
@@ -394,20 +402,26 @@ TEST_F(DictionaryStrings, SmallSliceOfLargeDictionary)
   rmm::mr::statistics_resource_adaptor output_mr{checked};
 
   // Transforming or scanning all 65,536 keys would allocate >= 64 KiB (predicates) or >= 1.2 MiB
-  // (transforms) of temporary storage; decoding the 512-row slice first stays under 48 KiB.
-  auto check_unary = [&input, &stream, &checked, &output_mr](auto fn, cudf::column_view expected) {
-    dictionary_string_result result;
-    {
-      rmm::mr::statistics_resource_adaptor temp_mr{checked};
-      cudf::test::scoped_current_device_resource scoped_temp{temp_mr};
-      result = fn(input, 16, stream, output_mr);
-      stream.sync();
-      EXPECT_LT(temp_mr.get_bytes_counter().peak, std::size_t{48 * 1024});
-      EXPECT_EQ(temp_mr.get_bytes_counter().value, 0);
+  // (transforms) of temporary or retained storage; decoding the 512-row slice first stays under
+  // 48 KiB even when max_retained_keys >= num_keys.
+  auto check_unary = [&input, &stream, &checked, &output_mr, num_keys](auto fn,
+                                                                       cudf::column_view expected) {
+    for (cudf::size_type const limit : {16, num_keys, num_keys + 1024}) {
+      SCOPED_TRACE(limit);
+      dictionary_string_result result;
+      {
+        rmm::mr::statistics_resource_adaptor temp_mr{checked};
+        cudf::test::scoped_current_device_resource scoped_temp{temp_mr};
+        result = fn(input, limit, stream, output_mr);
+        stream.sync();
+        EXPECT_LT(temp_mr.get_bytes_counter().peak, std::size_t{48 * 1024});
+        EXPECT_EQ(temp_mr.get_bytes_counter().value, 0);
+      }
+      EXPECT_EQ(result.output.type().id(), type_id::STRING);
+      EXPECT_LT(result.storage->alloc_size(), std::size_t{16 * 1024});
+      EXPECT_EQ(output_mr.get_bytes_counter().value, result.storage->alloc_size());
+      CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, result.output);
     }
-    EXPECT_EQ(result.output.type().id(), type_id::STRING);
-    EXPECT_EQ(output_mr.get_bytes_counter().value, result.storage->alloc_size());
-    CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, result.output);
   };
   check_unary(dictionary_to_upper, exp_upper->view());
   check_unary(dictionary_to_lower, exp_lower->view());
@@ -443,6 +457,59 @@ TEST_F(DictionaryStrings, SmallSliceOfLargeDictionary)
   EXPECT_EQ(output_mr.get_bytes_counter().value, 0);
 }
 
+TEST_F(DictionaryStrings, AllValidKeyedPredicates)
+{
+  cudf::test::strings_column_wrapper keys{
+    "alpha_start", "beta_mid_end", "alpha_end", "mid_beta_other", "other"};
+  std::array<int32_t, 263> ids{};
+  for (std::size_t idx = 0; idx < ids.size(); ++idx) {
+    ids[idx] = static_cast<int32_t>((idx + 2) % 5);
+  }
+  ids[0] = 4;
+  ids[1] = 4;
+  ids[2] = 4;
+  fixed_width_column_wrapper<int32_t> indices(ids.begin() + 1, ids.end());
+  auto dict  = cudf::make_dictionary_column(keys, indices);
+  auto slice = cudf::slice(dict->view(), {2, 262})[0];
+  auto flat  = cudf::dictionary::decode(slice);
+  fixed_width_column_wrapper<int32_t> padded(ids.begin(), ids.end());
+  auto child = cudf::slice(padded, {1, 263})[0];
+  cudf::column_view input{slice.type(), 260, nullptr, nullptr, 0, 2, {child, keys}};
+  ASSERT_EQ(slice.null_count(), 0);
+  ASSERT_FALSE(slice.nullable());
+  ASSERT_EQ(input.null_count(), 0);
+  ASSERT_FALSE(input.nullable());
+
+  cudf::string_scalar start_pat{"alpha"};
+  cudf::string_scalar end_pat{"_end"};
+  cudf::string_scalar cont_pat{"beta"};
+  auto exp_starts = starts_with(flat->view(), start_pat);
+  auto exp_ends   = ends_with(flat->view(), end_pat);
+  auto exp_cont   = contains(flat->view(), cont_pat);
+
+  cudf::get_default_stream().sync();
+  cudf::test::get_default_stream().sync();
+  cuda::stream stream{cuda::device_ref{rmm::get_current_cuda_device().value()}};
+  rmm::mr::statistics_resource_adaptor output_mr{
+    cudf::test::stream_checking_resource_adaptor{mr(), true, true}};
+
+  auto check_pred = [&slice, &input, &stream, &output_mr](
+                      auto fn, cudf::string_scalar const& pat, cudf::column_view expected) {
+    for (cudf::column_view dict_view : {slice, input}) {
+      auto result = fn(dict_view, pat, stream, output_mr);
+      stream.sync();
+      EXPECT_EQ(result->null_count(), 0);
+      EXPECT_FALSE(result->nullable());
+      EXPECT_EQ(output_mr.get_bytes_counter().value, result->alloc_size());
+      CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *result);
+    }
+  };
+  check_pred(dictionary_starts_with, start_pat, exp_starts->view());
+  check_pred(dictionary_ends_with, end_pat, exp_ends->view());
+  check_pred(dictionary_contains, cont_pat, exp_cont->view());
+  EXPECT_EQ(output_mr.get_bytes_counter().value, 0);
+}
+
 TEST_F(DictionaryStrings, RejectNumericKeys)
 {
   fixed_width_column_wrapper<int> numbers{1};
@@ -452,7 +519,7 @@ TEST_F(DictionaryStrings, RejectNumericKeys)
     EXPECT_THROW(dictionary_contains(dict_col->view(), cudf::string_scalar{"x"}),
                  cudf::logic_error);
   }
-  cudf::test::strings_column_wrapper str_keys{"a"};
+  cudf::test::strings_column_wrapper str_keys{"a", "b"};
   fixed_width_column_wrapper<uint32_t> unsigned_indices{0};
   cudf::column_view unsigned_dict{cudf::data_type{type_id::DICTIONARY32},
                                   1,
@@ -461,6 +528,9 @@ TEST_F(DictionaryStrings, RejectNumericKeys)
                                   0,
                                   0,
                                   {unsigned_indices, str_keys}};
-  EXPECT_THROW(dictionary_starts_with(unsigned_dict, cudf::string_scalar{"a"}), cudf::logic_error);
+  cudf::string_scalar target{"a"};
+  EXPECT_THROW(dictionary_starts_with(unsigned_dict, target), cudf::logic_error);
+  EXPECT_THROW(dictionary_ends_with(unsigned_dict, target), cudf::logic_error);
+  EXPECT_THROW(dictionary_contains(unsigned_dict, target), cudf::logic_error);
 }
 }  // namespace

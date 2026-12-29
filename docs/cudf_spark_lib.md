@@ -85,18 +85,29 @@ cmake --build build -j
 | `<cudf_spark/case_when.hpp>` | `cudf_spark_jni::select_first_true_index` (first true `CASE WHEN` predicate per row) |
 | `<cudf_spark/multiply.hpp>` | `cudf_spark_jni::multiply` (Column-Column, Column-Scalar, Scalar-Column for `INT8`, `INT16`, `INT32`, `INT64`, `FLOAT32`, `FLOAT64`) |
 | `<cudf_spark/decimal_utils.hpp>` | `cudf::jni::multiply_decimal128` (plus `divide_decimal128`, `integer_divide_decimal128`, `remainder_decimal128`, `add_decimal128`, `sub_decimal128`, `floating_point_to_decimal`) |
-| `<cudf_spark/dictionary_strings.hpp>` | `cudf_spark_jni::dictionary_to_upper`, `dictionary_to_lower`, `dictionary_trim`, `dictionary_starts_with`, `dictionary_ends_with`, `dictionary_contains` |
+| `<cudf_spark/dictionary_strings.hpp>` | `cudf_spark_jni::dictionary_string_result`, `dictionary_to_upper`, `dictionary_to_lower`, `dictionary_trim`, `dictionary_starts_with`, `dictionary_ends_with`, `dictionary_contains` |
 | `<cudf_spark/round_float.hpp>` | `cudf_spark_jni::round` (`HALF_UP` for Spark `round`, `HALF_EVEN` for Spark `bround`, supporting integral, floating-point, and fixed-point columns with optional ANSI overflow checking) |
 | `<cudf_spark/get_json_object.hpp>` | `cudf_spark_jni::get_json_object` and `cudf_spark_jni::get_json_object_multiple_paths` accept parsed instructions. `cudf_spark_jni::get_json_object_from_path` and `cudf_spark_jni::get_json_object_from_paths` accept Spark JSONPath strings. Malformed paths, bare object wildcards and indices above INT32_MAX produce nulls. String paths follow `parse_json_path` and throw `std::invalid_argument` on excess depth. After `stream` and `mr`, pass `allow_quoted_question_mark=false` for Spark 3.x syntax. Only the instruction API `get_json_object_multiple_paths` accepts `named_field_match_policy::LAST_NON_NULL` for top-level named fields. |
 | `<cudf_spark/json_path.hpp>` | `cudf_spark_jni::inspect_json_path`, `cudf_spark_jni::parse_json_path` (Spark-compatible `get_json_object` `JSONPath` parser) |
 | `<cudf_spark/exception_with_row_index.hpp>` | `cudf_spark_jni::exception_with_row_index` thrown in ANSI mode with the first offending row index |
 | `<cudf_spark/exception_with_row_index_utilities.hpp>` | `cudf_spark_jni::throw_row_error_if_any` helper for ANSI overflow checks |
 
-Unary results borrow indices and validity from the input up to `max_retained_keys`. Larger dictionaries,
-empty inputs and zero-key all-null inputs yield flat strings, decoding first when `keys_size() > size()`.
-Predicates gather `BOOL8` results from the keys when `keys_size() <= size()` and decode first otherwise.
-`dictionary_trim` strips only ASCII space (`0x20`), and `dictionary_to_upper` / `dictionary_to_lower`
-use cuDF's context-free per-code-point case mapping.
+`dictionary_to_upper`, `dictionary_to_lower`, and `dictionary_trim` return a
+`cudf_spark_jni::dictionary_string_result` struct with `.output` (`cudf::column_view`) and
+`.storage` (`std::unique_ptr<cudf::column>`). When `0 < keys_size() <= size()` and
+`keys_size() <= max_retained_keys`, `.storage` owns the transformed `STRING` keys column and
+`.output` is a `DICTIONARY32` view borrowing the input's indices and null mask (keys may collide
+or change order). Otherwise—above `max_retained_keys`, when `keys_size() > size()`, or for empty
+or zero-key all-null inputs—`.storage` owns a flat `STRING` column and `.output` views `.storage`,
+decoding the slice first when `keys_size() > size()`. Callers must keep **both** the input
+dictionary column and the returned `dictionary_string_result` alive through the last use of
+`.output` (do not keep only `.output` from a temporary `dictionary_string_result`). Predicates
+(`dictionary_starts_with`, `dictionary_ends_with`, `dictionary_contains`) return an owning `BOOL8`
+column, gathering key predicate results when `keys_size() <= size()` and decoding first otherwise.
+`dictionary_trim` strips only ASCII space (`0x20`), and `dictionary_to_upper` /
+`dictionary_to_lower` use cuDF's context-free BMP (`<= U+FFFF`) per-code-point case mapping
+(without conditional casing such as Greek final sigma; code points above `U+FFFF` pass through
+unchanged).
 
 ### 1. Integral and Floating-Point `Multiply`
 

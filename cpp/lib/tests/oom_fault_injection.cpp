@@ -20,8 +20,10 @@
 #include <cudf_test/memory_resource_utilities.hpp>
 
 #include <cudf/column/column.hpp>
+#include <cudf/dictionary/dictionary_factories.hpp>
 #include <cudf/fixed_point/fixed_point.hpp>
 #include <cudf/round.hpp>
+#include <cudf/scalar/scalar.hpp>
 #include <cudf/strings/strings_column_view.hpp>
 #include <cudf/table/table.hpp>
 #include <cudf/table/table_view.hpp>
@@ -36,6 +38,7 @@
 
 #include <cudf_spark/case_when.hpp>
 #include <cudf_spark/decimal_utils.hpp>
+#include <cudf_spark/dictionary_strings.hpp>
 #include <cudf_spark/get_json_object.hpp>
 #include <cudf_spark/multiply.hpp>
 #include <cudf_spark/round_float.hpp>
@@ -289,6 +292,28 @@ TEST_F(OomFaultInjection, SelectFirstTrueIndex)
   cudf::table_view const predicates{{input}};
   sweep([this, &predicates](auto... output_mr) {
     return cudf_spark_jni::select_first_true_index(predicates, stream, output_mr...);
+  });
+}
+
+TEST_F(OomFaultInjection, DictionaryStringsKeylessAllNull)
+{
+  cudf::test::strings_column_wrapper keys{};
+  cudf::test::fixed_width_column_wrapper<int32_t> indices({-1, -1}, {false, false});
+  auto dict = cudf::make_dictionary_column(keys, indices);
+  sweep([this, &dict](auto... output_mr) {
+    return cudf_spark_jni::dictionary_to_upper(dict->view(), 0, stream, output_mr...).storage;
+  });
+}
+
+TEST_F(OomFaultInjection, DictionaryStringsPredicate)
+{
+  cudf::test::strings_column_wrapper keys{"alpha", "beta"};
+  cudf::test::fixed_width_column_wrapper<int32_t> indices({0, -1, 1}, {true, false, true});
+  auto dict = cudf::make_dictionary_column(keys, indices);
+  cudf::string_scalar target{"a", true, stream};
+  stream.sync();
+  sweep([this, &dict, &target](auto... output_mr) {
+    return cudf_spark_jni::dictionary_starts_with(dict->view(), target, stream, output_mr...);
   });
 }
 

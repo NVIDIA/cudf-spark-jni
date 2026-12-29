@@ -19,10 +19,13 @@
 #include "definitions.hpp"
 
 #include <cudf_test/base_fixture.hpp>
+#include <cudf_test/column_utilities.hpp>
+#include <cudf_test/column_wrapper.hpp>
 
 #include <cudf/types.hpp>
 
 #include <rmm/device_uvector.hpp>
+#include <rmm/mr/statistics_resource_adaptor.hpp>
 
 #include <cuda_runtime_api.h>
 
@@ -30,6 +33,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
+#include <stdexcept>
 #include <vector>
 
 class UtilitiesTest : public cudf::test::BaseFixture {};
@@ -149,4 +154,27 @@ TEST_F(UtilitiesTest, BitwiseOrExpectedFailures)
   {
     EXPECT_THROW(cudf_spark_jni::bitmask_bitwise_or({}, stream), cudf::logic_error);
   }
+}
+
+TEST_F(UtilitiesTest, MakeAllNullStringsColumn)
+{
+  auto stream = cudf::get_default_stream();
+  rmm::mr::statistics_resource_adaptor output_mr{cudf::get_current_device_resource_ref()};
+
+  auto empty = cudf_spark_jni::make_all_null_strings_column(0, stream, output_mr);
+  EXPECT_EQ(empty->type().id(), cudf::type_id::STRING);
+  EXPECT_EQ(empty->size(), 0);
+  EXPECT_EQ(output_mr.get_bytes_counter().total, 0);
+
+  cudf::test::strings_column_wrapper expected{{"", "", "", "", ""}, {0, 0, 0, 0, 0}};
+  auto nulls = cudf_spark_jni::make_all_null_strings_column(5, stream, output_mr);
+  stream.sync();
+  EXPECT_EQ(output_mr.get_bytes_counter().value, nulls->alloc_size());
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *nulls);
+
+  EXPECT_THROW(cudf_spark_jni::make_all_null_strings_column(-1, stream, output_mr),
+               cudf::logic_error);
+  EXPECT_THROW(cudf_spark_jni::make_all_null_strings_column(
+                 std::numeric_limits<cudf::size_type>::max(), stream, output_mr),
+               std::overflow_error);
 }

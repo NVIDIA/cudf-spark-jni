@@ -32,10 +32,12 @@
 namespace cudf_spark_jni {
 
 /**
- * @brief Unary result for STRING dictionaries. Keep this result and the input alive through
- * the last use of output. Storage owns transformed keys when K <= max_retained_keys.
- * The DICTIONARY32 view borrows input indices and validity. Keys may collide or reorder.
- * Otherwise storage owns flat STRING output, also used for empty or zero-key all-null inputs.
+ * @brief Unary result for STRING dictionaries. Keep both this result and the input column alive
+ * through the last use of `output`. When `0 < keys_size() <= size()` and
+ * `keys_size() <= max_retained_keys`, `storage` owns the transformed STRING keys and `output` is a
+ * DICTIONARY32 view borrowing the input indices and validity mask (keys may collide or change
+ * order). Otherwise—above `max_retained_keys`, when `keys_size() > size()`, or for empty or
+ * zero-key all-null inputs—`storage` owns a flat STRING column and `output` views `storage`.
  */
 struct dictionary_string_result {
   cudf::column_view output;
@@ -43,14 +45,17 @@ struct dictionary_string_result {
 };
 
 /**
- * @brief Convert dictionary strings to uppercase using cuDF's context-free per-code-point case
- * mapping (`cudf::strings::to_upper`).
+ * @brief Convert dictionary strings to uppercase using cuDF's context-free BMP (`<= U+FFFF`)
+ * per-code-point case mapping (`cudf::strings::to_upper`; code points above `U+FFFF` pass through
+ * unchanged).
  * @param input Dictionary with STRING keys
- * @param max_retained_keys Inclusive key count limit for retaining the mapping
+ * @param max_retained_keys Inclusive key count limit for retaining DICTIONARY32 when
+ *        `keys_size() <= size()`
  * @param stream CUDA stream for this operation
  * @param mr Device resource for the returned storage
- * @return DICTIONARY32 borrowing input indices and validity, or owned flat STRING above
- *         the limit and for empty or keyless input. See dictionary_string_result.
+ * @return DICTIONARY32 borrowing input indices and validity when `0 < keys_size() <= size()` and
+ *         `keys_size() <= max_retained_keys`, or owned flat STRING otherwise (above the limit, when
+ *         `keys_size() > size()`, or for empty or keyless input). See `dictionary_string_result`.
  * @throws cudf::logic_error For non-string keys or missing keys for valid rows
  * @throws std::overflow_error When the row count reaches the `cudf::size_type` limit on the
  *         keyless all-null path
@@ -62,14 +67,17 @@ dictionary_string_result dictionary_to_upper(
   cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
 /**
- * @brief Convert dictionary strings to lowercase using cuDF's context-free per-code-point case
- * mapping (`cudf::strings::to_lower`, without conditional casing such as Greek final sigma).
+ * @brief Convert dictionary strings to lowercase using cuDF's context-free BMP (`<= U+FFFF`)
+ * per-code-point case mapping (`cudf::strings::to_lower`, without conditional casing such as Greek
+ * final sigma; code points above `U+FFFF` pass through unchanged).
  * @param input Dictionary with STRING keys
- * @param max_retained_keys Inclusive key count limit for retaining the mapping
+ * @param max_retained_keys Inclusive key count limit for retaining DICTIONARY32 when
+ *        `keys_size() <= size()`
  * @param stream CUDA stream for this operation
  * @param mr Device resource for the returned storage
- * @return DICTIONARY32 borrowing input indices and validity, or owned flat STRING above
- *         the limit and for empty or keyless input. See dictionary_string_result.
+ * @return DICTIONARY32 borrowing input indices and validity when `0 < keys_size() <= size()` and
+ *         `keys_size() <= max_retained_keys`, or owned flat STRING otherwise (above the limit, when
+ *         `keys_size() > size()`, or for empty or keyless input). See `dictionary_string_result`.
  * @throws cudf::logic_error For non-string keys or missing keys for valid rows
  * @throws std::overflow_error When the row count reaches the `cudf::size_type` limit on the
  *         keyless all-null path
@@ -84,11 +92,13 @@ dictionary_string_result dictionary_to_lower(
  * @brief Strip leading and trailing ASCII spaces (' ', 0x20) from dictionary strings, preserving
  * tabs, newlines, and other non-space characters.
  * @param input Dictionary with STRING keys
- * @param max_retained_keys Inclusive key count limit for retaining the mapping
+ * @param max_retained_keys Inclusive key count limit for retaining DICTIONARY32 when
+ *        `keys_size() <= size()`
  * @param stream CUDA stream for this operation
  * @param mr Device resource for the returned storage
- * @return DICTIONARY32 borrowing input indices and validity, or owned flat STRING above
- *         the limit and for empty or keyless input. See dictionary_string_result.
+ * @return DICTIONARY32 borrowing input indices and validity when `0 < keys_size() <= size()` and
+ *         `keys_size() <= max_retained_keys`, or owned flat STRING otherwise (above the limit, when
+ *         `keys_size() > size()`, or for empty or keyless input). See `dictionary_string_result`.
  * @throws cudf::logic_error For non-string keys or missing keys for valid rows
  * @throws std::overflow_error When the row count reaches the `cudf::size_type` limit on the
  *         keyless all-null path
@@ -106,8 +116,8 @@ dictionary_string_result dictionary_trim(
  * @param stream CUDA stream for this operation
  * @param mr Device resource for the returned storage
  * @return Owning BOOL8 column with the input nulls
- * @throws cudf::logic_error For non-string keys or missing keys for valid rows,
- *         or an invalid target on nonempty input
+ * @throws cudf::logic_error For non-string keys, missing keys for valid rows,
+ *         non-signed-integral dictionary indices, or an invalid target on nonempty input
  */
 std::unique_ptr<cudf::column> dictionary_starts_with(
   cudf::dictionary_column_view const& input,
@@ -122,8 +132,8 @@ std::unique_ptr<cudf::column> dictionary_starts_with(
  * @param stream CUDA stream for this operation
  * @param mr Device resource for the returned storage
  * @return Owning BOOL8 column with the input nulls
- * @throws cudf::logic_error For non-string keys or missing keys for valid rows,
- *         or an invalid target on nonempty input
+ * @throws cudf::logic_error For non-string keys, missing keys for valid rows,
+ *         non-signed-integral dictionary indices, or an invalid target on nonempty input
  */
 std::unique_ptr<cudf::column> dictionary_ends_with(
   cudf::dictionary_column_view const& input,
@@ -138,8 +148,8 @@ std::unique_ptr<cudf::column> dictionary_ends_with(
  * @param stream CUDA stream for this operation
  * @param mr Device resource for the returned storage
  * @return Owning BOOL8 column with the input nulls
- * @throws cudf::logic_error For non-string keys or missing keys for valid rows,
- *         or an invalid target on nonempty input
+ * @throws cudf::logic_error For non-string keys, missing keys for valid rows,
+ *         non-signed-integral dictionary indices, or an invalid target on nonempty input
  */
 std::unique_ptr<cudf::column> dictionary_contains(
   cudf::dictionary_column_view const& input,

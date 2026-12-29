@@ -16,6 +16,7 @@
 
 #include "definitions.hpp"
 #include "nvtx_ranges.hpp"
+#include "utilities.hpp"
 
 #include <cudf/column/column.hpp>
 #include <cudf/column/column_device_view.cuh>
@@ -36,12 +37,9 @@
 
 #include <rmm/exec_policy.hpp>
 
-#include <cuda/buffer>
 #include <cuda/memory_resource>
 #include <cuda/std/concepts>
-#include <cuda/std/limits>
 #include <cuda/stream>
-#include <cuda_runtime_api.h>
 #include <thrust/tabulate.h>
 
 #include <cudf_spark/dictionary_strings.hpp>
@@ -49,7 +47,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <stdexcept>
 #include <utility>
 
 namespace cudf_spark_jni {
@@ -131,25 +128,6 @@ struct gather_lookup_fn {
   }
 };
 
-result make_all_null_strings_column(size_type num_rows, stream_ref stream, resource mr)
-{
-  JNI_EXPECTS(num_rows < cuda::std::numeric_limits<size_type>::max(),
-              "Too many string offsets",
-              std::overflow_error);
-  auto offsets = cudf::make_numeric_column(
-    cudf::data_type{type_id::INT32}, num_rows + 1, cudf::mask_state::UNALLOCATED, stream, mr);
-  JNI_CUDA_TRY(cudaMemsetAsync(offsets->mutable_view().data<int32_t>(),
-                               0,
-                               static_cast<std::size_t>(num_rows + 1) * sizeof(int32_t),
-                               stream.get()));
-  auto null_mask = cudf::create_null_mask(num_rows, cudf::mask_state::ALL_NULL, stream, mr);
-  return cudf::make_strings_column(num_rows,
-                                   std::move(offsets),
-                                   cuda::device_buffer<char>{stream, mr},
-                                   num_rows,
-                                   std::move(null_mask));
-}
-
 projection transform(
   dict const& input, size_type max_retained_keys, stream_ref stream, resource mr, auto op)
 {
@@ -159,16 +137,16 @@ projection transform(
     storage = cudf::make_empty_column(type_id::STRING);
   } else if (!has_keys(input)) {
     storage = make_all_null_strings_column(input.size(), stream, mr);
-  } else if (input.keys_size() <= max_retained_keys) {
-    storage = op(input.keys(), stream, mr);
-    return {with_keys(input, storage->view()), std::move(storage)};
-  } else if (input.keys_size() <= input.size()) {
-    auto const keys_out = op(input.keys(), stream, cudf::get_current_device_resource_ref());
-    storage             = cudf::dictionary::decode(with_keys(input, keys_out->view()), stream, mr);
-  } else {
+  } else if (input.keys_size() > input.size()) {
     auto const decoded = cudf::dictionary::decode(
       with_keys(input, input.keys()), stream, cudf::get_current_device_resource_ref());
     storage = op(decoded->view(), stream, mr);
+  } else if (input.keys_size() <= max_retained_keys) {
+    storage = op(input.keys(), stream, mr);
+    return {with_keys(input, storage->view()), std::move(storage)};
+  } else {
+    auto const keys_out = op(input.keys(), stream, cudf::get_current_device_resource_ref());
+    storage             = cudf::dictionary::decode(with_keys(input, keys_out->view()), stream, mr);
   }
   return {storage->view(), std::move(storage)};
 }
@@ -181,6 +159,9 @@ using predicate = result(cudf::strings_column_view const&,
 result gather(dict const& input, pattern target, stream_ref stream, resource mr, predicate op)
 {
   validate_key_type(input);
+  JNI_EXPECTS(input.parent().num_children() == 0 || (cudf::is_signed(input.indices().type()) &&
+                                                     cudf::is_index_type(input.indices().type())),
+              "Dictionary indices must be a signed integral type");
   if (input.is_empty()) { return cudf::make_empty_column(type_id::BOOL8); }
 
   auto const keyed = has_keys(input);
