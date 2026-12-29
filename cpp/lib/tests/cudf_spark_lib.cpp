@@ -17,6 +17,8 @@
 #include <cudf_test/base_fixture.hpp>
 #include <cudf_test/column_utilities.hpp>
 #include <cudf_test/column_wrapper.hpp>
+#include <cudf_test/cudf_gtest.hpp>
+#include <cudf_test/default_stream.hpp>
 #include <cudf_test/memory_resource_utilities.hpp>
 
 #include <cudf/column/column_factories.hpp>
@@ -344,12 +346,17 @@ TEST_F(NativeRoundTests, IntegralHalfUpHalfEvenAndAnsiOverflow)
 {
   cudf::test::fixed_width_column_wrapper<int8_t> bytes({10, 125, -50}, {1, 1, 1});
 
-  try {
-    (void)cudf_spark_jni::round(bytes, -1, cudf::rounding_method::HALF_UP, /*is_ansi_mode=*/true);
-    FAIL() << "Expected exception_with_row_index at row 1";
-  } catch (cudf_spark_jni::exception_with_row_index const& e) {
-    EXPECT_EQ(e.get_row_index(), 1);
-  }
+  auto check_overflow = [&bytes](auto... options) {
+    try {
+      (void)cudf_spark_jni::round(
+        bytes, -1, cudf::rounding_method::HALF_UP, /*is_ansi_mode=*/true, options...);
+      FAIL() << "Expected exception_with_row_index at row 1";
+    } catch (cudf_spark_jni::exception_with_row_index const& error) {
+      EXPECT_EQ(error.get_row_index(), 1);
+    }
+  };
+  check_overflow();
+  check_overflow(/*normalize_negative_zero=*/true, cudf::test::get_default_stream(), mr());
 
   auto bround_ok =
     cudf_spark_jni::round(bytes, -1, cudf::rounding_method::HALF_EVEN, /*is_ansi_mode=*/true);

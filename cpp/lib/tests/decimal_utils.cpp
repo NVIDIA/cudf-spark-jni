@@ -55,7 +55,7 @@ using cudf::jni::add_decimal128;
 using cudf::jni::sub_decimal128;
 using numeric::scale_type;
 
-constexpr __int128_t ten19 = 10000000000000000000ULL;
+constexpr __int128_t ten19 = 10'000'000'000'000'000'000ULL;
 constexpr __int128_t max38 = ten19 * ten19 - 1;
 
 struct DecimalUtilsTest : cudf::test::BaseFixture {
@@ -143,31 +143,40 @@ TEST_F(DecimalUtilsTest, MakeDecimalValidation)
 
 TEST_F(DecimalUtilsTest, MakeDecimalLimits)
 {
-  auto stream    = cuda::stream{cuda::device_ref{rmm::get_current_cuda_device().value()}};
-  auto output_mr = rmm::mr::statistics_resource_adaptor{mr()};
-  auto check     = [&stream, &output_mr]<typename Rep>(int32_t precision, Rep bound) {
+  auto stream = cuda::stream{cuda::device_ref{rmm::get_current_cuda_device().value()}};
+  auto check  = [this, &stream]<typename Rep>(int32_t precision, Rep bound) {
     using decimals = cudf::test::fixed_point_column_wrapper<Rep>;
+    auto output_mr = rmm::mr::statistics_resource_adaptor{mr()};
     longs input(
       std::initializer_list<int64_t>{
         0, 1, INT64_MIN, bound - 1, 1 - bound, bound, -bound, INT64_MIN, INT64_MAX},
       std::initializer_list<bool>{true, true, false, true, true, true, true, true, true});
     auto slice = cudf::slice(input, {2, 9}).front();
     decimals expected({0, bound - 1, 1 - bound, 0, 0, 0, 0},
-                          {false, true, true, false, false, false, false},
+                       {false, true, true, false, false, false, false},
                       scale_type{1});
     cudf::test::get_default_stream().sync();
     auto result = make_decimal(slice, precision, -1, true, stream, output_mr);
     stream.sync();
     EXPECT_EQ(output_mr.get_bytes_counter().value, result->alloc_size());
+    EXPECT_EQ(output_mr.get_bytes_counter().total, result->alloc_size());
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(*result, expected);
+    result.reset();
+    EXPECT_EQ(output_mr.get_bytes_counter().value, 0);
     auto valid = make_decimal(cudf::slice(input, {2, 5}).front(), precision, -1, false);
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(*valid, cudf::slice(expected, {0, 3}).front());
+
+    longs in_range({Rep{0}, bound - 1, 1 - bound});
+    auto unmasked = make_decimal(in_range, precision, -1, false);
+    EXPECT_FALSE(unmasked->nullable());
+    EXPECT_EQ(unmasked->null_count(), 0);
+    decimals expected_valid({0, bound - 1, 1 - bound}, scale_type{1});
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*unmasked, expected_valid);
   };
   check(1, 10);
-  check(9, 1000000000);
-  check(10, int64_t{10000000000});
-  check(18, int64_t{1000000000000000000});
-  EXPECT_EQ(output_mr.get_bytes_counter().value, 0);
+  check(9, 1'000'000'000);
+  check(10, int64_t{10'000'000'000});
+  check(18, int64_t{1'000'000'000'000'000'000});
 
   longs wide({int64_t{1}, INT64_MIN, INT64_MAX});
   auto narrow = make_decimal(wide, 18, 2, true);
@@ -205,24 +214,22 @@ TEST_F(DecimalUtilsTest, MakeDecimalLimits)
   check_wide(cudf::slice(wide, {1, 3}).front(), decimal({INT64_MIN, INT64_MAX}, scale_type{38}));
 
   std::vector<int64_t> wide_vals(300);
-  std::vector<__int128_t> expected_wide_vals(293);
+  std::vector<__int128_t> expected_wide_vals(300);
   std::vector<bool> wide_valid(300, true);
   for (std::size_t i = 0; i < wide_vals.size(); ++i) {
-    wide_valid[i] = i != 36 && i != 37 && i != 260 && i != 261;
-    wide_vals[i]  = !wide_valid[i] ? INT64_MAX
-                    : i == 5       ? INT64_MIN
-                    : i == 297     ? INT64_MAX
-                                   : static_cast<int64_t>(i) - 150;
-  }
-  for (std::size_t i = 0; i < expected_wide_vals.size(); ++i) {
-    expected_wide_vals[i] = wide_valid[5 + i] ? static_cast<__int128_t>(wide_vals[5 + i]) : 0;
+    wide_valid[i]         = i != 36 && i != 37 && i != 260 && i != 261;
+    wide_vals[i]          = !wide_valid[i] ? INT64_MAX
+                            : i == 5       ? INT64_MIN
+                            : i == 297     ? INT64_MAX
+                                           : static_cast<int64_t>(i) - 150;
+    expected_wide_vals[i] = wide_valid[i] ? static_cast<__int128_t>(wide_vals[i]) : 0;
   }
   longs wide_nulls(wide_vals.begin(), wide_vals.end(), wide_valid.begin());
+  decimal expected_wide(
+    expected_wide_vals.begin(), expected_wide_vals.end(), wide_valid.begin(), scale_type{38});
+  check_wide(wide_nulls, expected_wide);
   check_wide(cudf::slice(wide_nulls, {5, 298}).front(),
-             decimal(expected_wide_vals.begin(),
-                     expected_wide_vals.end(),
-                     wide_valid.begin() + 5,
-                     scale_type{38}));
+             cudf::slice(expected_wide, {5, 298}).front());
 
   auto padded_i64 = cudf::jni::integer_divide_decimal128(
     decimal({8, 10, 12, 14, 16, 18, 20, 22}, {1, 0, 1, 1, 1, 1, 0, 1}, scale_type{0}),

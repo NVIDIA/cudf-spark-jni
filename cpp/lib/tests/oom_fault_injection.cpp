@@ -16,6 +16,7 @@
 
 #include <cudf_test/base_fixture.hpp>
 #include <cudf_test/column_wrapper.hpp>
+#include <cudf_test/cudf_gtest.hpp>
 #include <cudf_test/default_stream.hpp>
 #include <cudf_test/memory_resource_utilities.hpp>
 
@@ -39,7 +40,6 @@
 #include <cudf_spark/get_json_object.hpp>
 #include <cudf_spark/multiply.hpp>
 #include <cudf_spark/round_float.hpp>
-#include <gtest/gtest.h>
 
 #include <array>
 #include <bit>
@@ -232,6 +232,23 @@ TEST_F(OomFaultInjection, Round)
   sweep([this, &input](auto... output_mr) {
     return cudf_spark_jni::round(input, 2, cudf::rounding_method::HALF_UP, stream, output_mr...);
   });
+  sweep([this, &input](auto... output_mr) {
+    return cudf_spark_jni::round(
+      input, 2, cudf::rounding_method::HALF_UP, true, true, cuda::stream_ref{stream}, output_mr...);
+  });
+}
+
+TEST_F(OomFaultInjection, MakeDecimal)
+{
+  cudf::test::fixed_width_column_wrapper<int64_t> input({1, 2, -3}, {true, false, true});
+  for (auto precision : {9, 18, 19}) {
+    for (bool null_on_overflow : {false, true}) {
+      sweep([this, &input, precision, null_on_overflow](auto... output_mr) {
+        return cudf_spark_jni::make_decimal(
+          input, precision, 2, null_on_overflow, stream, output_mr...);
+      });
+    }
+  }
 }
 
 cudf::test::fixed_point_column_wrapper<__int128_t> decimal_input()

@@ -211,12 +211,14 @@ struct round_type_dispatcher {
   }
 };
 
-static std::unique_ptr<cudf::column> round_impl(cudf::column_view const& input,
-                                                int32_t decimal_places,
-                                                cudf::rounding_method method,
-                                                bool normalize_negative_zero,
-                                                cuda::stream_ref stream,
-                                                cuda::mr::device_resource_ref mr)
+namespace {
+
+std::unique_ptr<cudf::column> round_impl(cudf::column_view const& input,
+                                         int32_t decimal_places,
+                                         cudf::rounding_method method,
+                                         bool normalize_negative_zero,
+                                         cuda::stream_ref stream,
+                                         cuda::mr::device_resource_ref mr)
 {
   JNI_EXPECTS(cudf::is_numeric(input.type()) || cudf::is_fixed_point(input.type()),
               "Only integral/floating point/fixed point currently supported.");
@@ -229,6 +231,8 @@ static std::unique_ptr<cudf::column> round_impl(cudf::column_view const& input,
   auto dispatch = round_type_dispatcher{normalize_negative_zero};
   return cudf::type_dispatcher(input.type(), dispatch, input, decimal_places, method, stream, mr);
 }
+
+}  // anonymous namespace
 
 std::unique_ptr<cudf::column> round(cudf::column_view const& input,
                                     int32_t decimal_places,

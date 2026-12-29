@@ -954,6 +954,27 @@ struct dec128_remainder {
   int const rem_scale;
 };
 
+// At offset zero copy_bitmask reads the entire padded allocation. Producers such as
+// bitmask_and only initialize the logical words.
+auto copy_logical_mask(cudf::bitmask_type const* source,
+                       cudf::size_type num_rows,
+                       cuda::stream_ref stream,
+                       cuda::mr::device_resource_ref mr)
+{
+  auto const state = source ? cudf::mask_state::UNINITIALIZED : cudf::mask_state::UNALLOCATED;
+  auto mask        = cudf::create_null_mask(num_rows, state, stream, mr);
+  if (!mask.empty()) {
+    auto const words = static_cast<std::size_t>(cudf::num_bitmask_words(num_rows));
+    JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
+      mask.data(), source, words * sizeof(cudf::bitmask_type), stream));
+    if (mask.size() > words) {
+      JNI_CUDA_TRY(cudaMemsetAsync(
+        mask.data() + words, 0, (mask.size() - words) * sizeof(cudf::bitmask_type), stream.get()));
+    }
+  }
+  return mask;
+}
+
 std::unique_ptr<cudf::column> make_overflow_column(
   cudf::size_type num_rows,
   cuda::device_buffer<cudf::bitmask_type> const& result_mask,
@@ -961,17 +982,7 @@ std::unique_ptr<cudf::column> make_overflow_column(
   cuda::stream_ref stream,
   cuda::mr::device_resource_ref mr)
 {
-  auto const state =
-    result_mask.empty() ? cudf::mask_state::UNALLOCATED : cudf::mask_state::UNINITIALIZED;
-  auto mask = cudf::create_null_mask(num_rows, state, stream, mr);
-  if (!result_mask.empty()) {
-    // bitmask_and leaves the padding after the last logical word uninitialized.
-    JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
-      mask.data(),
-      result_mask.data(),
-      static_cast<std::size_t>(cudf::num_bitmask_words(num_rows)) * sizeof(cudf::bitmask_type),
-      stream));
-  }
+  auto mask = copy_logical_mask(result_mask.data(), num_rows, stream, mr);
   return cudf::make_fixed_width_column(
     cudf::data_type{cudf::type_id::BOOL8}, num_rows, std::move(mask), null_count, stream, mr);
 }
@@ -1067,18 +1078,8 @@ std::unique_ptr<cudf::column> make_decimal(cudf::column_view const& input,
 
   if (id == cudf::type_id::DECIMAL128) {
     // Every INT64 fits in 19+ digits, so neither ANSI errors nor extra nulls can occur.
-    auto mask = cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED, stream, mr);
-    if (input.nullable() && input.offset() != 0) {
-      mask = cudf::copy_bitmask(input, stream, mr);
-    } else if (input.nullable()) {
-      mask = cudf::create_null_mask(input.size(), cudf::mask_state::UNINITIALIZED, stream, mr);
-      JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
-        mask.data(),
-        input.null_mask(),
-        static_cast<std::size_t>(cudf::num_bitmask_words(input.size())) *
-          sizeof(cudf::bitmask_type),
-        stream));
-    }
+    auto mask = input.offset() == 0 ? copy_logical_mask(input.null_mask(), input.size(), stream, mr)
+                                    : cudf::copy_bitmask(input, stream, mr);
     auto result = cudf::make_fixed_point_column(
       type, input.size(), std::move(mask), input.null_count(), stream, mr);
     constexpr int threads = 256;
