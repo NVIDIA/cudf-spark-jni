@@ -52,6 +52,8 @@ struct dictionary_string_result {
  * @return DICTIONARY32 borrowing input indices and validity, or owned flat STRING above
  *         the limit and for empty or keyless input. See dictionary_string_result.
  * @throws cudf::logic_error For non-string keys or missing keys for valid rows
+ * @throws std::overflow_error When the row count reaches the `cudf::size_type` limit on the
+ *         keyless all-null path
  */
 dictionary_string_result dictionary_to_upper(
   cudf::dictionary_column_view const& input,
@@ -69,6 +71,8 @@ dictionary_string_result dictionary_to_upper(
  * @return DICTIONARY32 borrowing input indices and validity, or owned flat STRING above
  *         the limit and for empty or keyless input. See dictionary_string_result.
  * @throws cudf::logic_error For non-string keys or missing keys for valid rows
+ * @throws std::overflow_error When the row count reaches the `cudf::size_type` limit on the
+ *         keyless all-null path
  */
 dictionary_string_result dictionary_to_lower(
   cudf::dictionary_column_view const& input,
@@ -86,6 +90,8 @@ dictionary_string_result dictionary_to_lower(
  * @return DICTIONARY32 borrowing input indices and validity, or owned flat STRING above
  *         the limit and for empty or keyless input. See dictionary_string_result.
  * @throws cudf::logic_error For non-string keys or missing keys for valid rows
+ * @throws std::overflow_error When the row count reaches the `cudf::size_type` limit on the
+ *         keyless all-null path
  */
 dictionary_string_result dictionary_trim(
   cudf::dictionary_column_view const& input,

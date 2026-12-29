@@ -4,7 +4,7 @@
 
 ## Architecture Overview
 
-- **Standalone `cpp/lib/` module**: Pure JNI-free C++/CUDA implementations live under `cpp/lib/` (`project(CUDF_SPARK_LIB)`), grouped by domain (`cpp/lib/src/arithmetic/`, `cpp/lib/src/conditionals/`, `cpp/lib/src/json/`, and `cpp/lib/src/utilities/`) with an explicit `FILE_SET HEADERS` allowlist under `cpp/lib/include/cudf_spark/` and non-installed internal `INTERFACE` targets (`cudf_spark::nvtx`, `cudf_spark::internal_support`).
+- **Standalone `cpp/lib/` module**: Pure JNI-free C++/CUDA implementations live under `cpp/lib/` (`project(CUDF_SPARK_LIB)`), grouped by domain (`cpp/lib/src/arithmetic/`, `cpp/lib/src/conditionals/`, `cpp/lib/src/json/`, `cpp/lib/src/strings/`, and `cpp/lib/src/utilities/`) with an explicit `FILE_SET HEADERS` allowlist under `cpp/lib/include/cudf_spark/` and non-installed internal `INTERFACE` targets (`cudf_spark::nvtx`, `cudf_spark::internal_support`).
   - Standalone C++ builds invoke `cmake -S cpp/lib` directly with zero JDK/JNI, `libcudfjni.a`, or `libarrow.a` dependency.
   - Combined JNI builds (`src/main/cpp`) consume `cpp/lib` via `add_subdirectory`, building static PIC `cudf_spark_lib` and linking `"$<LINK_LIBRARY:WHOLE_ARCHIVE,cudf_spark::cudf_spark_lib>"` into `cudf_spark_jni` (`libcudf.so`) with zero kernel duplication.
 - **Direct native kernel reuse**: No eager multi-pass `libcudf` host wrappers or duplicate kernels are introduced. Callers include `<cudf_spark/...>` headers and invoke the existing single-pass CUDA implementations directly.

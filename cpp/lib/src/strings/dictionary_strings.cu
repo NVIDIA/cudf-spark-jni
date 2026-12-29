@@ -31,11 +31,14 @@
 #include <cudf/strings/strip.hpp>
 #include <cudf/types.hpp>
 #include <cudf/utilities/memory_resource.hpp>
+#include <cudf/utilities/traits.hpp>
+#include <cudf/utilities/type_dispatcher.hpp>
 
 #include <rmm/exec_policy.hpp>
 
 #include <cuda/buffer>
 #include <cuda/memory_resource>
+#include <cuda/std/concepts>
 #include <cuda/std/limits>
 #include <cuda/stream>
 #include <cuda_runtime_api.h>
@@ -71,13 +74,18 @@ bool has_keys(dict const& input)
   return input.keys_size() != 0;
 }
 
+void const* folded_indices_data(column_view indices_view)
+{
+  return indices_view.head<int8_t>() +
+         static_cast<std::ptrdiff_t>(indices_view.offset()) * cudf::size_of(indices_view.type());
+}
+
 // decode applies the parent offset to the indices head. Fold any independent child slice into it.
 column_view with_keys(dict const& input, column_view keys)
 {
   auto const indices_view = input.indices();
-  auto const data =
-    indices_view.head<int8_t>() + indices_view.offset() * cudf::size_of(indices_view.type());
-  column_view child{indices_view.type(), indices_view.size(), data, nullptr, 0};
+  column_view child{
+    indices_view.type(), indices_view.size(), folded_indices_data(indices_view), nullptr, 0};
   return {input.parent().type(),
           input.size(),
           nullptr,
@@ -86,6 +94,42 @@ column_view with_keys(dict const& input, column_view keys)
           input.offset(),
           {child, keys}};
 }
+
+column_view folded_indices(dict const& input)
+{
+  auto const indices_view = input.indices();
+  return {indices_view.type(),
+          input.size(),
+          folded_indices_data(indices_view),
+          input.null_mask(),
+          input.null_count(),
+          input.offset()};
+}
+
+struct gather_lookup_fn {
+  template <cuda::std::signed_integral IndexType>
+  void operator()(cudf::column_device_view const& indices,
+                  bool const* values,
+                  bool* out_data,
+                  size_type num_rows,
+                  stream_ref stream) const
+  {
+    thrust::tabulate(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
+                     out_data,
+                     out_data + num_rows,
+                     [indices, values] __device__(size_type row) -> bool {
+                       return indices.is_valid(row) &&
+                              values[static_cast<size_type>(indices.element<IndexType>(row))];
+                     });
+  }
+
+  template <typename IndexType, typename... Args>
+    requires(not cuda::std::signed_integral<IndexType>)
+  void operator()(Args&&...) const
+  {
+    JNI_FAIL("Dictionary indices must be a signed integral type");
+  }
+};
 
 result make_all_null_strings_column(size_type num_rows, stream_ref stream, resource mr)
 {
@@ -152,17 +196,16 @@ result gather(dict const& input, pattern target, stream_ref stream, resource mr,
   auto mask = cudf::copy_bitmask(input.parent(), stream, mr);
   auto out  = cudf::make_numeric_column(
     cudf::data_type{type_id::BOOL8}, input.size(), std::move(mask), input.null_count(), stream, mr);
-  if (!lookup) { return out; }
-  auto const device_input = cudf::column_device_view::create(input.parent(), stream);
-  auto const values       = lookup->view().data<bool>();
-  auto const data         = out->mutable_view().data<bool>();
-  thrust::tabulate(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
-                   data,
-                   data + input.size(),
-                   [col = *device_input, values] __device__(size_type row) -> bool {
-                     return col.is_valid(row) &&
-                            values[col.element<cudf::dictionary32>(row).value()];
-                   });
+  if (!lookup || input.null_count() == input.size()) { return out; }
+  auto const indices        = folded_indices(input);
+  auto const device_indices = cudf::column_device_view::create(indices, stream);
+  cudf::type_dispatcher(indices.type(),
+                        gather_lookup_fn{},
+                        *device_indices,
+                        lookup->view().data<bool>(),
+                        out->mutable_view().data<bool>(),
+                        input.size(),
+                        stream);
   return out;
 }
 }  // namespace

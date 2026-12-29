@@ -32,6 +32,7 @@
 #include <cudf/scalar/scalar.hpp>
 #include <cudf/strings/case.hpp>
 #include <cudf/strings/find.hpp>
+#include <cudf/strings/strings_column_view.hpp>
 #include <cudf/strings/strip.hpp>
 #include <cudf/types.hpp>
 #include <cudf/utilities/default_stream.hpp>
@@ -66,16 +67,31 @@ template <typename Index>
 void check_slice()
 {
   cudf::test::strings_column_wrapper keys{" \ta\n ", "ABéa", "\raB ", " ab\t", "unused"};
-  // Fill a complete 64-byte validity mask so libcudf need not copy unused mask padding.
-  std::array<Index, 515> ids{4, 4, 4, 2, std::numeric_limits<Index>::max(), 1, 0, 3};
+  // Fill a complete 64-byte validity mask so libcudf need not copy unused mask padding, and place
+  // poisoned null indices across warp and block boundaries.
+  std::array<Index, 515> ids{};
+  for (std::size_t idx = 0; idx < ids.size(); ++idx) {
+    ids[idx] = static_cast<Index>((idx + 1) % 5);
+  }
+  ids[0]   = 4;
+  ids[1]   = 4;
+  ids[2]   = 4;
+  ids[3]   = 2;
+  ids[4]   = std::numeric_limits<Index>::max();
+  ids[5]   = 1;
+  ids[6]   = 0;
+  ids[7]   = 3;
+  ids[34]  = std::numeric_limits<Index>::max();
+  ids[258] = std::numeric_limits<Index>::max();
+  ids[513] = std::numeric_limits<Index>::max();
   fixed_width_column_wrapper<Index> indices(
-    ids.begin() + 1, ids.end(), cudf::test::iterators::null_at(3));
+    ids.begin() + 1, ids.end(), cudf::test::iterators::nulls_at({3, 33, 257, 512}));
   auto dict  = cudf::make_dictionary_column(keys, indices);
   auto slice = cudf::slice(dict->view(), {2, 514})[0];
   auto flat  = cudf::dictionary::decode(slice);
   fixed_width_column_wrapper<Index> padded(ids.begin(), ids.end());
   auto child = cudf::slice(padded, {1, 515})[0];
-  cudf::column_view input{slice.type(), 512, nullptr, slice.null_mask(), 1, 2, {child, keys}};
+  cudf::column_view input{slice.type(), 512, nullptr, slice.null_mask(), 4, 2, {child, keys}};
   cudf::string_scalar target{"a"};
   cudf::get_default_stream().sync();
   cudf::test::get_default_stream().sync();
@@ -108,15 +124,53 @@ void check_slice()
   unary(dictionary_to_upper, to_upper(flat->view()));
   unary(dictionary_to_lower, to_lower(flat->view()));
   unary(dictionary_trim, strip(flat->view(), side_type::BOTH, cudf::string_scalar{" "}));
-  auto predicate = [&input, &target, &stream, &output_mr](auto fn, auto expected) {
-    auto result = fn(input, target, stream, output_mr);
-    stream.sync();
-    EXPECT_EQ(output_mr.get_bytes_counter().value, result->alloc_size());
-    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*expected, *result);
+  auto predicate = [&slice, &input, &keys, &target, &stream, &resource, &output_mr](
+                     auto fn, auto key_op, auto expected) {
+    std::size_t lookup_allocs = 0;
+    std::size_t lookup_bytes  = 0;
+    {
+      rmm::mr::statistics_resource_adaptor lookup_mr{resource};
+      cudf::test::scoped_current_device_resource const scoped_lookup{lookup_mr};
+      auto const key_lookup = key_op(
+        cudf::strings_column_view{keys}, target, stream, cudf::get_current_device_resource_ref());
+      stream.sync();
+      lookup_allocs = lookup_mr.get_allocations_counter().total;
+      lookup_bytes  = lookup_mr.get_bytes_counter().total;
+    }
+    for (cudf::column_view dict_view : {slice, input}) {
+      std::unique_ptr<cudf::column> result;
+      {
+        rmm::mr::statistics_resource_adaptor temp_mr{resource};
+        cudf::test::scoped_current_device_resource const scoped_temp{temp_mr};
+        result = fn(dict_view, target, stream, output_mr);
+        stream.sync();
+        // Zero-child folded indices view adds zero device allocations beyond the key lookup.
+        EXPECT_EQ(temp_mr.get_allocations_counter().total, lookup_allocs);
+        EXPECT_EQ(temp_mr.get_bytes_counter().total, lookup_bytes);
+        EXPECT_EQ(temp_mr.get_bytes_counter().value, 0);
+      }
+      EXPECT_EQ(output_mr.get_bytes_counter().value, result->alloc_size());
+      CUDF_TEST_EXPECT_COLUMNS_EQUAL(*expected, *result);
+    }
   };
-  predicate(dictionary_starts_with, starts_with(flat->view(), target));
-  predicate(dictionary_ends_with, ends_with(flat->view(), target));
-  predicate(dictionary_contains, contains(flat->view(), target));
+  predicate(
+    dictionary_starts_with,
+    [](auto const& str_col, auto const& pat, cuda::stream_ref op_stream, auto op_mr) {
+      return starts_with(str_col, pat, op_stream, op_mr);
+    },
+    starts_with(flat->view(), target));
+  predicate(
+    dictionary_ends_with,
+    [](auto const& str_col, auto const& pat, cuda::stream_ref op_stream, auto op_mr) {
+      return ends_with(str_col, pat, op_stream, op_mr);
+    },
+    ends_with(flat->view(), target));
+  predicate(
+    dictionary_contains,
+    [](auto const& str_col, auto const& pat, cuda::stream_ref op_stream, auto op_mr) {
+      return contains(str_col, pat, op_stream, op_mr);
+    },
+    contains(flat->view(), target));
   EXPECT_EQ(output_mr.get_bytes_counter().value, 0);
 }
 
@@ -125,6 +179,7 @@ TEST_F(DictionaryStrings, SlicedNullable)
   check_slice<int8_t>();
   check_slice<int16_t>();
   check_slice<int32_t>();
+  check_slice<int64_t>();
 }
 
 TEST_F(DictionaryStrings, EmptyAndAllNull)
@@ -397,5 +452,15 @@ TEST_F(DictionaryStrings, RejectNumericKeys)
     EXPECT_THROW(dictionary_contains(dict_col->view(), cudf::string_scalar{"x"}),
                  cudf::logic_error);
   }
+  cudf::test::strings_column_wrapper str_keys{"a"};
+  fixed_width_column_wrapper<uint32_t> unsigned_indices{0};
+  cudf::column_view unsigned_dict{cudf::data_type{type_id::DICTIONARY32},
+                                  1,
+                                  nullptr,
+                                  nullptr,
+                                  0,
+                                  0,
+                                  {unsigned_indices, str_keys}};
+  EXPECT_THROW(dictionary_starts_with(unsigned_dict, cudf::string_scalar{"a"}), cudf::logic_error);
 }
 }  // namespace
