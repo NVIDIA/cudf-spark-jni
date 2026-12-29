@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "cuda_memcpy.hpp"
 #include "definitions.hpp"
 #include "nvtx_ranges.hpp"
 #include "utilities.hpp"
@@ -71,7 +72,7 @@ bool has_keys(dict const& input)
   return input.keys_size() != 0;
 }
 
-void const* folded_indices_data(column_view indices_view)
+int8_t const* folded_indices_data(column_view indices_view)
 {
   return indices_view.head<int8_t>() +
          static_cast<std::ptrdiff_t>(indices_view.offset()) * cudf::size_of(indices_view.type());
@@ -156,6 +157,21 @@ using predicate = result(cudf::strings_column_view const&,
                          stream_ref,
                          cudf::memory_resources);
 
+auto gather_mask(column_view input, stream_ref stream, resource mr)
+{
+  if (!input.nullable() || input.offset() != 0) { return cudf::copy_bitmask(input, stream, mr); }
+  // copy_bitmask at offset zero also reads padding that bitmask_and need not initialize.
+  auto mask = cudf::create_null_mask(input.size(), cudf::mask_state::UNINITIALIZED, stream, mr);
+  auto const words = static_cast<std::size_t>(cudf::num_bitmask_words(input.size()));
+  JNI_CUDA_TRY(
+    memcpy_async(mask.data(), input.null_mask(), words * sizeof(cudf::bitmask_type), stream));
+  if (words < mask.size()) {
+    JNI_CUDA_TRY(cudaMemsetAsync(
+      mask.data() + words, 0, (mask.size() - words) * sizeof(cudf::bitmask_type), stream.get()));
+  }
+  return mask;
+}
+
 result gather(dict const& input, pattern target, stream_ref stream, resource mr, predicate op)
 {
   validate_key_type(input);
@@ -174,7 +190,7 @@ result gather(dict const& input, pattern target, stream_ref stream, resource mr,
   }
   auto const lookup =
     keyed ? op(input.keys(), target, stream, cudf::get_current_device_resource_ref()) : nullptr;
-  auto mask = cudf::copy_bitmask(input.parent(), stream, mr);
+  auto mask = gather_mask(input.parent(), stream, mr);
   auto out  = cudf::make_numeric_column(
     cudf::data_type{type_id::BOOL8}, input.size(), std::move(mask), input.null_count(), stream, mr);
   if (!lookup || input.null_count() == input.size()) { return out; }

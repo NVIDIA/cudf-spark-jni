@@ -29,11 +29,13 @@
 #include <cudf/dictionary/dictionary_column_view.hpp>
 #include <cudf/dictionary/dictionary_factories.hpp>
 #include <cudf/dictionary/encode.hpp>
+#include <cudf/null_mask.hpp>
 #include <cudf/scalar/scalar.hpp>
 #include <cudf/strings/case.hpp>
 #include <cudf/strings/find.hpp>
 #include <cudf/strings/strings_column_view.hpp>
 #include <cudf/strings/strip.hpp>
+#include <cudf/table/table_view.hpp>
 #include <cudf/types.hpp>
 #include <cudf/utilities/default_stream.hpp>
 #include <cudf/utilities/error.hpp>
@@ -289,6 +291,20 @@ TEST_F(DictionaryStrings, EmptyAndAllNull)
   }
 }
 
+TEST_F(DictionaryStrings, SupplementaryCaseMapping)
+{
+  // Deseret letters have case pairs in Spark, but are outside cuDF's BMP tables.
+  cudf::test::strings_column_wrapper keys{"a\U00010428", "B\U00010400"};
+  fixed_width_column_wrapper<int32_t> indices{0, 1, 0};
+  auto dict = cudf::make_dictionary_column(keys, indices);
+  cudf::test::strings_column_wrapper upper{"A\U00010428", "B\U00010400", "A\U00010428"};
+  cudf::test::strings_column_wrapper lower{"a\U00010428", "b\U00010400", "a\U00010428"};
+  auto retained = dictionary_to_upper(dict->view(), 2);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(upper, *cudf::dictionary::decode(retained.output));
+  auto flat = dictionary_to_lower(dict->view(), 1);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(lower, flat.output);
+}
+
 TEST_F(DictionaryStrings, TrimPreservesControlWhitespace)
 {
   cudf::test::strings_column_wrapper keys{" \t hello \n ", "  \r\n  ", "\tworld\r ", "   "};
@@ -455,6 +471,25 @@ TEST_F(DictionaryStrings, SmallSliceOfLargeDictionary)
   }
   stream.sync();
   EXPECT_EQ(output_mr.get_bytes_counter().value, 0);
+}
+
+TEST_F(DictionaryStrings, UnpaddedPredicateMask)
+{
+  cudf::test::strings_column_wrapper keys{"alpha", "beta"};
+  std::array<int32_t, 63> ids{};
+  ids[32] = 1;
+  fixed_width_column_wrapper<int32_t> indices(ids.begin(), ids.end());
+  fixed_width_column_wrapper<int32_t> left(
+    ids.begin(), ids.end(), cudf::test::iterators::nulls_at({31}));
+  fixed_width_column_wrapper<int32_t> right(
+    ids.begin(), ids.end(), cudf::test::iterators::nulls_at({62}));
+  auto [mask, count] = cudf::bitmask_and(cudf::table_view{{left, right}});
+  cudf::column_view input{
+    cudf::data_type{type_id::DICTIONARY32}, 63, nullptr, mask.data(), count, 0, {indices, keys}};
+  auto result = dictionary_starts_with(input, cudf::string_scalar{"b"});
+  fixed_width_column_wrapper<bool> expected(
+    ids.begin(), ids.end(), cudf::test::iterators::nulls_at({31, 62}));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *result);
 }
 
 TEST_F(DictionaryStrings, AllValidKeyedPredicates)

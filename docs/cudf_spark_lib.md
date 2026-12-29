@@ -107,7 +107,9 @@ column, gathering key predicate results when `keys_size() <= size()` and decodin
 `dictionary_trim` strips only ASCII space (`0x20`), and `dictionary_to_upper` /
 `dictionary_to_lower` use cuDF's context-free BMP (`<= U+FFFF`) per-code-point case mapping
 (without conditional casing such as Greek final sigma; code points above `U+FFFF` pass through
-unchanged).
+unchanged). For example, uppercase leaves the Deseret letter `U+10428` unchanged rather
+than mapping it to `U+10400` as Spark does. Callers requiring Spark casing must fall back
+when these mappings are needed; decoding the dictionary alone does not change cuDF casing.
 
 ### 1. Integral and Floating-Point `Multiply`
 
