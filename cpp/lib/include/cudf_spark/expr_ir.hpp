@@ -32,13 +32,13 @@
 
 namespace cudf_spark {
 /// @brief Wire magic (`"EXIR"`), format version, child sentinel, capacity bounds, and node flags.
-inline constexpr uint32_t expr_ir_magic = 0x52495845U, expr_ir_version = 1U,
-                          max_expr_ir_bytes = 1U << 20, max_expr_ir_literal_bytes = 65536U,
-                          max_expr_ir_types = 256U, max_expr_ir_nodes = 512U,
-                          max_expr_ir_outputs   = 128U;
+inline constexpr uint32_t expr_ir_magic = 0x52495845U, expr_ir_version = 1U;
+inline constexpr uint32_t max_expr_ir_bytes = 1U << 20, max_expr_ir_literal_bytes = 65536U;
+inline constexpr uint32_t max_expr_ir_types = 256U, max_expr_ir_nodes = 512U;
+inline constexpr uint32_t max_expr_ir_outputs   = 128U;
 inline constexpr uint16_t no_expr_node          = 0xFFFFU;
-inline constexpr uint8_t expr_flag_null_literal = 1U, expr_flag_interim_decimal_round = 2U,
-                         expr_flag_disallow_quoted_qmark = 4U, expr_flag_half_even = 8U;
+inline constexpr uint8_t expr_flag_null_literal = 1U, expr_flag_interim_decimal_round = 2U;
+inline constexpr uint8_t expr_flag_disallow_quoted_qmark = 4U, expr_flag_half_even = 8U;
 /// @brief Engine-neutral per-node runtime error handling policy.
 enum class error_policy : uint8_t { unchecked = 0, null_on_error = 1, fail_with_row_index = 2 };
 /// @brief Zero-allocation validation status returned by `validate_expr_ir`.
@@ -75,11 +75,11 @@ struct alignas(16) expr_ir_word {
 };
 static_assert(sizeof(expr_ir_header) == 48 && sizeof(expr_type_desc) == 8 && sizeof(bool) == 1 &&
               sizeof(expr_node) == 16 && sizeof(expr_ir_word) == 16 && alignof(expr_node) == 16);
-/// @brief Owning 16-byte aligned serialized expression IR buffer convertible to a byte span.
+/// @brief Owning 16-byte aligned serialized expression IR buffer.
 struct expr_ir_blob {
-  using byte_span = std::span<std::byte const>;
   std::vector<expr_ir_word> words{};
-  explicit operator byte_span() const noexcept { return std::as_bytes(std::span{words}); }
+  /// @brief Returns a read-only byte span viewing the 16-byte aligned serialized IR buffer.
+  [[nodiscard]] auto bytes() const noexcept { return std::as_bytes(std::span{words}); }
 };
 /// @brief Host builder deduplicating types, pooled literals, commutative operands, and CSE nodes.
 struct expr_ir_builder {
@@ -97,47 +97,46 @@ struct expr_ir_builder {
     auto const len = static_cast<uint32_t>(utf8.size());
     std::vector<std::byte> buf(4U + len);
     std::memcpy(buf.data(), &len, 4U);
-    if (len > 0U) std::memcpy(buf.data() + 4U, utf8.data(), len);
-    return pool_bytes(buf);
+    if (len > 0U) { std::memcpy(buf.data() + 4U, utf8.data(), len); }
+    return pool(buf);
   }
   /// @brief Appends or CSE-deduplicates an `expr_node` (canonicalizing commutative child order).
   /// @param op Node opcode
-  /// @param children Topological child indices (`0..3` elements, each `< nodes.size()`)
-  /// @param type_desc Output logical type descriptor
+  /// @param ch Topological child indices (`0..3` elements, each `< nodes.size()`)
+  /// @param td Output logical type descriptor
   /// @param on_error Per-node runtime error handling policy
   /// @param flags Opcode-specific bitmask flags
   /// @param imm Immediate column index, literal offset, or bit-cast rounding scale
   /// @return Deduplicated `uint16_t` node index
   /// @throws std::invalid_argument If arity/child bounds are invalid or table capacity is exceeded
   uint16_t add_node(expr_opcode op,
-                    index_list children,
-                    expr_type_desc type_desc,
+                    index_list ch,
+                    expr_type_desc td,
                     error_policy on_error = error_policy::unchecked,
                     uint8_t flags         = 0,
                     uint32_t imm          = 0)
   {
-    req(children.size() <= 3U && (!children.size() || std::ranges::max(children) < nodes.size()),
-        "Child");
-    uint16_t const tidx = intern(types, type_desc, max_expr_ir_types);
-    expr_node node{op, on_error, uint8_t(children.size()), flags, tidx};
-    node.imm = imm;
-    std::copy_n(children.begin(), children.size(), node.children.begin());
-    bool const comm = node.arity == 2U && (op == expr_opcode::add || op == expr_opcode::mul);
-    if (comm && node.children[0] > node.children[1]) std::swap(node.children[0], node.children[1]);
-    return intern(nodes, node, max_expr_ir_nodes);
+    req(ch.size() <= 3U && (!ch.size() || std::ranges::max(ch) < nodes.size()), "Child");
+    expr_node nd{
+      op, on_error, static_cast<uint8_t>(ch.size()), flags, intern(types, td, max_expr_ir_types)};
+    nd.imm = imm;
+    std::copy_n(ch.begin(), ch.size(), nd.children.begin());
+    bool const comm = nd.arity == 2U && (op == expr_opcode::add || op == expr_opcode::mul);
+    if (comm && nd.children[0] > nd.children[1]) { std::swap(nd.children[0], nd.children[1]); }
+    return intern(nodes, nd, max_expr_ir_nodes);
   }
   /// @brief Pools a trivially copyable fixed-width scalar and adds a deduplicated `literal` node.
   /// @tparam T Trivially copyable scalar type of size `1`, `2`, `4`, `8`, or `16` bytes
-  /// @param value Scalar value to pool
-  /// @param type_desc Logical type descriptor of the literal
+  /// @param v Scalar value to pool
+  /// @param td Logical type descriptor whose fixed byte width must match `sizeof(T)`
   /// @return Deduplicated `uint16_t` node index
-  /// @throws std::invalid_argument If literal, type, or node capacity is exceeded
+  /// @throws std::invalid_argument If `sizeof(T)` mismatches `td.id` or capacity is exceeded
   template <typename T>
-  uint16_t add_literal(T const& value, expr_type_desc type_desc)
+  uint16_t add_literal(T const& v, expr_type_desc td)
   {
-    static_assert(std::is_trivially_copyable_v<T> && 16 % sizeof(T) == 0);
-    uint32_t const literal_offset = pool_bytes(std::as_bytes(std::span{&value, 1}));
-    return add_node(expr_opcode::literal, {}, type_desc, {}, 0, literal_offset);
+    static_assert(std::is_trivially_copyable_v<T> && sizeof(T) <= 16);
+    req(sizeof(T) == fixed_width(td.id), "Literal width");
+    return add_node(expr_opcode::literal, {}, td, {}, 0, pool(std::as_bytes(std::span{&v, 1})));
   }
   /// @brief Serializes the accumulated DAG and outputs into a 16-byte aligned `expr_ir_blob`.
   /// @param outputs Non-empty list of output node indices (`[1, max_expr_ir_outputs]`)
@@ -145,45 +144,40 @@ struct expr_ir_builder {
   /// @throws std::invalid_argument If `outputs` is empty, oversized, or references invalid nodes
   [[nodiscard]] expr_ir_blob build(index_list outputs) const
   {
-    req(outputs.size() && outputs.size() <= max_expr_ir_outputs &&
-          std::ranges::max(outputs) < nodes.size(),
-        "Outputs");
     uint32_t const nt = types.size(), nn = nodes.size(), no = outputs.size(), lb = literals.size();
-    uint32_t const nf = al16(48 + nt * 8), of = nf + nn * 16, lf = al16(of + no * 2),
-                   tt = al16(lf + lb);
-    expr_ir_blob blob{std::vector<expr_ir_word>(tt / 16U)};
-    auto* const dst = reinterpret_cast<std::byte*>(blob.words.data());
-    expr_ir_header const hdr{expr_ir_magic, 1U, tt, nt, nn, no, 48U, nf, of, lf, lb, 0U};
+    req(no > 0U && no <= max_expr_ir_outputs && std::ranges::max(outputs) < nn, "Outputs");
+    uint32_t const nf = a16(48 + nt * 8), o = nf + nn * 16, l = a16(o + no * 2), t = a16(l + lb);
+    expr_ir_blob blob{std::vector<expr_ir_word>(t / 16U)};
+    auto* const dst = std::as_writable_bytes(std::span{blob.words}).data();
+    expr_ir_header const hdr{expr_ir_magic, 1U, t, nt, nn, no, 48U, nf, o, l, lb, 0U};
     std::memcpy(dst, &hdr, 48U);
     std::memcpy(dst + 48U, types.data(), nt * 8U);
     std::memcpy(dst + nf, nodes.data(), nn * 16U);
-    std::memcpy(dst + of, std::data(outputs), no * 2U);
-    if (lb > 0U) std::memcpy(dst + lf, literals.data(), lb);
+    std::memcpy(dst + o, std::data(outputs), no * 2U);
+    if (lb > 0U) { std::memcpy(dst + l, literals.data(), lb); }
     return blob;
   }
 
  private:
-  static constexpr uint32_t al16(uint64_t off) noexcept { return uint32_t((off + 15U) & ~15ULL); }
-  static void req(bool cond, char const* msg) { cond ? void() : throw std::invalid_argument{msg}; }
+  static std::size_t fixed_width(cudf::type_id id) noexcept;
+  static constexpr uint32_t a16(uint64_t v) { return static_cast<uint32_t>((v + 15U) & ~15ULL); }
+  static void req(bool ok, char const* m) { ok ? void() : throw std::invalid_argument{m}; }
   template <typename T>
   static uint16_t intern(std::vector<T>& vec, T const& item, uint32_t lim)
   {
-    auto const it   = std::ranges::find(vec, item);
-    auto const slot = static_cast<uint16_t>(it - vec.begin());
-    if (it == vec.end()) {
-      req(vec.size() < lim, "IR full");
-      vec.push_back(item);
-    }
+    auto const slot = static_cast<uint16_t>(std::ranges::find(vec, item) - vec.begin());
+    req(slot < lim, "IR full");
+    if (slot == vec.size()) { vec.push_back(item); }
     return slot;
   }
-  uint32_t pool_bytes(std::span<std::byte const> payload)
+  uint32_t pool(std::span<std::byte const> buf)
   {
-    for (uint32_t k = 0; k + payload.size() <= literals.size(); k += 16U)
-      if (payload.empty() || !std::memcmp(&literals[k], payload.data(), payload.size())) return k;
-    uint32_t const off = al16(literals.size());
-    req(uint64_t{off} + payload.size() <= max_expr_ir_literal_bytes, "Literal overflow");
-    literals.resize(off + payload.size());
-    if (!payload.empty()) std::memcpy(&literals[off], payload.data(), payload.size());
+    for (uint32_t k = 0; k + buf.size() <= literals.size(); k += 16U)
+      if (buf.empty() || !std::memcmp(&literals[k], buf.data(), buf.size())) { return k; }
+    uint32_t const off = a16(literals.size());
+    req(uint64_t{off} + buf.size() <= max_expr_ir_literal_bytes, "Literal overflow");
+    literals.resize(off + buf.size());
+    if (!buf.empty()) { std::memcpy(&literals[off], buf.data(), buf.size()); }
     return off;
   }
 };

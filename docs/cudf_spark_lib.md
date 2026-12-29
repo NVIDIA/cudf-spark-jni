@@ -83,7 +83,7 @@ cmake --build build -j
 | Header | Functions / Types |
 |---|---|
 | `<cudf_spark/case_when.hpp>` | `cudf_spark_jni::select_first_true_index` (first true `CASE WHEN` predicate per row) |
-| `<cudf_spark/expr_ir.hpp>` | `cudf_spark::expr_ir_builder`, `cudf_spark::validate_expr_ir`, `cudf_spark::expr_ir_header`, `cudf_spark::expr_type_desc`, `cudf_spark::expr_node`, `cudf_spark::error_policy` (16-byte aligned expression IR wire specification, CSE builder, and zero-allocation validator) |
+| `<cudf_spark/expr_ir.hpp>` | `cudf_spark::expr_ir_builder`, `cudf_spark::validate_expr_ir`, `cudf_spark::expr_ir_blob`, `cudf_spark::expr_ir_header`, `cudf_spark::expr_type_desc`, `cudf_spark::expr_node`, `cudf_spark::error_policy` (16-byte aligned expression IR wire specification, CSE builder, and zero-allocation validator) |
 | `<cudf_spark/multiply.hpp>` | `cudf_spark_jni::multiply` (Column-Column, Column-Scalar, Scalar-Column for `INT8`, `INT16`, `INT32`, `INT64`, `FLOAT32`, `FLOAT64`) |
 | `<cudf_spark/decimal_utils.hpp>` | `cudf::jni::multiply_decimal128` (plus `divide_decimal128`, `integer_divide_decimal128`, `remainder_decimal128`, `add_decimal128`, `sub_decimal128`, `floating_point_to_decimal`) |
 | `<cudf_spark/round_float.hpp>` | `cudf_spark_jni::round` (`HALF_UP` for Spark `round`, `HALF_EVEN` for Spark `bround`, supporting integral, floating-point, and fixed-point columns with optional ANSI overflow checking) |
@@ -181,6 +181,12 @@ none is true, the index equals the number of predicates; put the `ELSE` value
 auto indices = cudf_spark_jni::select_first_true_index(
   cudf::table_view{{first_predicate, second_predicate}}, stream, mr);
 ```
+
+### 5. Compact Expression IR v1 Wire Format (`<cudf_spark/expr_ir.hpp>`)
+
+- **Layout & alignment**: Little-endian buffer (`<= 1 MiB`) with 16B-aligned base/`total_bytes` and zero-filled padding across 5 sections: `expr_ir_header` (`48B` at `0`, magic `"EXIR"` `0x52495845`, `version = 1`, `reserved = 0`), `expr_type_desc[num_types]` (`8B` at `48`, `nullable` in `{0, 1}`), 16B-aligned `expr_node[num_nodes]` (`16B`, strict topological `child < node_idx`, unused slots `0xFFFF`), `uint16_t[num_outputs]` (`< num_nodes`), and 16B-aligned literal pool (`<= 64 KiB`).
+- **Literal encoding**: Fixed-width scalars (`1/2/4/8/16B`, `BOOL8` in `{0, 1}`) are naturally aligned at `imm`; `STRING` literals and `json` paths store `[uint32_t byte_len][valid UTF-8]` at 4B-aligned `imm`; null literals set `expr_flag_null_literal` with `imm = 0` and `nullable = true`.
+- **Opcode rules**: `column_ref` (`arity=0`, `unchecked`, `imm=col_idx`); `literal` (`arity=0`, `unchecked`, flag `null_literal`); `add`/`sub`/`mul` (`arity=2`, matching numeric/decimal `type_id`, any `error_policy`, `mul` flag `interim_decimal_round`, `|scale_diff| <= 38`); `if_else` (`arity=3`, `BOOL8` cond + matching branches, `unchecked`); `round` (`arity=1`, numeric/decimal, any `error_policy`, flag `half_even`, `imm=uint32_t(decimal_places) != 0x80000000`, decimal `out.scale == -decimal_places`); `json` (`arity=1`, `STRING`/`DICTIONARY32 -> nullable STRING`, `unchecked`, flag `disallow_quoted_qmark`, `imm=path_offset`); `null_on_error` always requires `out.nullable`.
 
 ## Extending to Other Expression Modules
 
