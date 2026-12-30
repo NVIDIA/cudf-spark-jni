@@ -41,6 +41,7 @@
 #include <cuda/memory_resource>
 #include <cuda/std/concepts>
 #include <cuda/stream>
+#include <cuda_runtime_api.h>
 #include <thrust/tabulate.h>
 
 #include <cudf_spark/dictionary_strings.hpp>
@@ -66,10 +67,10 @@ void validate_key_type(dict const& input)
               "Expected STRING dictionary keys");
 }
 
-bool has_keys(dict const& input)
+void check_keys_present(dict const& input)
 {
-  JNI_EXPECTS(input.keys_size() || input.size() == input.null_count(), "Missing dictionary keys");
-  return input.keys_size() != 0;
+  JNI_EXPECTS(input.keys_size() != 0 || input.size() == input.null_count(),
+              "Missing dictionary keys");
 }
 
 int8_t const* folded_indices_data(column_view indices_view)
@@ -91,6 +92,12 @@ column_view with_keys(dict const& input, column_view keys)
           input.null_count(),
           input.offset(),
           {child, keys}};
+}
+
+result decode_keys(dict const& input, stream_ref stream)
+{
+  return cudf::dictionary::decode(
+    with_keys(input, input.keys()), stream, cudf::get_current_device_resource_ref());
 }
 
 column_view folded_indices(dict const& input)
@@ -133,18 +140,22 @@ projection transform(
   dict const& input, size_type max_retained_keys, stream_ref stream, resource mr, auto op)
 {
   validate_key_type(input);
-  result storage;
   if (input.is_empty()) {
-    storage = cudf::make_empty_column(type_id::STRING);
-  } else if (!has_keys(input)) {
+    auto storage = cudf::make_empty_column(type_id::STRING);
+    return {storage->view(), std::move(storage)};
+  }
+  check_keys_present(input);
+  if (input.keys_size() > 0 && input.keys_size() <= input.size() &&
+      input.keys_size() <= max_retained_keys) {
+    auto storage = op(input.keys(), stream, mr);
+    return {with_keys(input, storage->view()), std::move(storage)};
+  }
+  result storage;
+  if (input.null_count() == input.size()) {
     storage = make_all_null_strings_column(input.size(), stream, mr);
   } else if (input.keys_size() > input.size()) {
-    auto const decoded = cudf::dictionary::decode(
-      with_keys(input, input.keys()), stream, cudf::get_current_device_resource_ref());
-    storage = op(decoded->view(), stream, mr);
-  } else if (input.keys_size() <= max_retained_keys) {
-    storage = op(input.keys(), stream, mr);
-    return {with_keys(input, storage->view()), std::move(storage)};
+    auto const decoded = decode_keys(input, stream);
+    storage            = op(decoded->view(), stream, mr);
   } else {
     auto const keys_out = op(input.keys(), stream, cudf::get_current_device_resource_ref());
     storage             = cudf::dictionary::decode(with_keys(input, keys_out->view()), stream, mr);
@@ -179,21 +190,21 @@ result gather(dict const& input, pattern target, stream_ref stream, resource mr,
                                                      cudf::is_index_type(input.indices().type())),
               "Dictionary indices must be a signed integral type");
   if (input.is_empty()) { return cudf::make_empty_column(type_id::BOOL8); }
-
-  auto const keyed = has_keys(input);
-  // Validate the target ourselves when we skip the cuDF lookup.
-  if (!keyed) { JNI_EXPECTS(target.is_valid(stream), "Parameter target must be valid."); }
-  if (keyed && input.keys_size() > input.size()) {
-    auto const decoded = cudf::dictionary::decode(
-      with_keys(input, input.keys()), stream, cudf::get_current_device_resource_ref());
+  check_keys_present(input);
+  if (input.null_count() == input.size()) {
+    // Synchronizes stream to match cuDF's synchronous logic_error validation on target.
+    JNI_EXPECTS(target.is_valid(stream), "Parameter target must be valid.");
+    return cudf::make_numeric_column(
+      cudf::data_type{type_id::BOOL8}, input.size(), cudf::mask_state::ALL_NULL, stream, mr);
+  }
+  if (input.keys_size() > int64_t{2} * input.size()) {
+    auto const decoded = decode_keys(input, stream);
     return op(decoded->view(), target, stream, mr);
   }
-  auto const lookup =
-    keyed ? op(input.keys(), target, stream, cudf::get_current_device_resource_ref()) : nullptr;
-  auto mask = gather_mask(input.parent(), stream, mr);
-  auto out  = cudf::make_numeric_column(
+  auto const lookup = op(input.keys(), target, stream, cudf::get_current_device_resource_ref());
+  auto mask         = gather_mask(input.parent(), stream, mr);
+  auto out          = cudf::make_numeric_column(
     cudf::data_type{type_id::BOOL8}, input.size(), std::move(mask), input.null_count(), stream, mr);
-  if (!lookup || input.null_count() == input.size()) { return out; }
   auto const indices        = folded_indices(input);
   auto const device_indices = cudf::column_device_view::create(indices, stream);
   cudf::type_dispatcher(indices.type(),

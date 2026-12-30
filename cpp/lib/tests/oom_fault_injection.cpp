@@ -28,6 +28,7 @@
 #include <cudf/strings/strings_column_view.hpp>
 #include <cudf/table/table.hpp>
 #include <cudf/table/table_view.hpp>
+#include <cudf/utilities/error.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 
 #include <rmm/cuda_device.hpp>
@@ -37,6 +38,7 @@
 #include <cuda/devices>
 #include <cuda/memory_resource>
 #include <cuda/stream>
+#include <cuda_runtime_api.h>
 
 #include <cudf_spark/case_when.hpp>
 #include <cudf_spark/decimal_utils.hpp>
@@ -165,6 +167,12 @@ struct OomFaultInjection : cudf::test::BaseFixture {
       return false;
     } catch (std::bad_alloc const&) {
       return true;
+    } catch (cudf::cuda_error const& error) {
+      // CUB C-style entry points (e.g. DeviceMemcpy::Batched) translate bad_alloc into
+      // cudaErrorMemoryAllocation, which libcudf rethrows as cudf::cuda_error.
+      if (error.error_code() == cudaErrorMemoryAllocation) { return true; }
+      stream.sync();
+      throw;
     } catch (...) {
       stream.sync();
       throw;
@@ -192,7 +200,7 @@ struct OomFaultInjection : cudf::test::BaseFixture {
   template <typename Operation>
   void sweep_resource(Operation const& run, bool explicit_mr)
   {
-    constexpr int limit = 20;
+    constexpr int limit = 32;
     auto const baseline = run_once(run, explicit_mr, 0);
     ASSERT_FALSE(baseline.injected);
     ASSERT_FALSE(baseline.caught);
@@ -296,35 +304,82 @@ TEST_F(OomFaultInjection, SelectFirstTrueIndex)
   });
 }
 
-TEST_F(OomFaultInjection, DictionaryStringsKeylessAllNull)
+TEST_F(OomFaultInjection, DictionaryStringsAllNull)
 {
-  cudf::test::strings_column_wrapper keys{};
+  cudf::test::strings_column_wrapper empty_keys{};
+  cudf::test::strings_column_wrapper one_key{"unused"};
   cudf::test::fixed_width_column_wrapper<int32_t> indices({-1, -1}, {false, false});
-  auto dict = cudf::make_dictionary_column(keys, indices);
+  auto keyless = cudf::make_dictionary_column(empty_keys, indices);
+  auto keyed   = cudf::make_dictionary_column(one_key, indices);
+  cudf::string_scalar target{"u", true, stream};
+  stream.sync();
+  for (cudf::column_view const& dict_view : {keyless->view(), keyed->view()}) {
+    for (auto transform : {cudf_spark_jni::dictionary_to_upper,
+                           cudf_spark_jni::dictionary_to_lower,
+                           cudf_spark_jni::dictionary_trim}) {
+      sweep([this, &dict_view, transform](cuda::mr::device_resource_ref output_mr =
+                                            cudf::get_current_device_resource_ref()) {
+        return transform(dict_view, 0, stream, output_mr).storage;
+      });
+    }
+    for (auto predicate : {cudf_spark_jni::dictionary_starts_with,
+                           cudf_spark_jni::dictionary_ends_with,
+                           cudf_spark_jni::dictionary_contains}) {
+      sweep([this, &dict_view, &target, predicate](cuda::mr::device_resource_ref output_mr =
+                                                     cudf::get_current_device_resource_ref()) {
+        return predicate(dict_view, target, stream, output_mr);
+      });
+    }
+  }
+}
+
+TEST_F(OomFaultInjection, DictionaryStringsTransform)
+{
+  cudf::test::strings_column_wrapper two_keys{" alpha ", "BETA"};
+  cudf::test::fixed_width_column_wrapper<int32_t> three_rows({0, -1, 1}, {true, false, true});
+  auto small_keys = cudf::make_dictionary_column(two_keys, three_rows);
+
+  cudf::test::strings_column_wrapper five_keys{" a ", "b", "c", "d", " e "};
+  cudf::test::fixed_width_column_wrapper<int32_t> two_rows({0, -1}, {true, false});
+  auto many_keys = cudf::make_dictionary_column(five_keys, two_rows);
+
   for (auto transform : {cudf_spark_jni::dictionary_to_upper,
                          cudf_spark_jni::dictionary_to_lower,
                          cudf_spark_jni::dictionary_trim}) {
-    sweep([this, &dict, transform](cuda::mr::device_resource_ref output_mr =
-                                     cudf::get_current_device_resource_ref()) {
-      return transform(dict->view(), 0, stream, output_mr).storage;
+    for (cudf::size_type const limit : {1, 2}) {
+      sweep([this, &small_keys, transform, limit](cuda::mr::device_resource_ref output_mr =
+                                                    cudf::get_current_device_resource_ref()) {
+        return transform(small_keys->view(), limit, stream, output_mr).storage;
+      });
+    }
+    sweep([this, &many_keys, transform](cuda::mr::device_resource_ref output_mr =
+                                          cudf::get_current_device_resource_ref()) {
+      return transform(many_keys->view(), 5, stream, output_mr).storage;
     });
   }
 }
 
 TEST_F(OomFaultInjection, DictionaryStringsPredicate)
 {
-  cudf::test::strings_column_wrapper keys{"alpha", "beta"};
-  cudf::test::fixed_width_column_wrapper<int32_t> indices({0, -1, 1}, {true, false, true});
-  auto dict = cudf::make_dictionary_column(keys, indices);
+  cudf::test::strings_column_wrapper two_keys{"alpha", "beta"};
+  cudf::test::fixed_width_column_wrapper<int32_t> three_rows({0, -1, 1}, {true, false, true});
+  auto gather_dict = cudf::make_dictionary_column(two_keys, three_rows);
+
+  cudf::test::strings_column_wrapper five_keys{"alpha", "beta", "gamma", "delta", "era"};
+  cudf::test::fixed_width_column_wrapper<int32_t> two_rows({0, -1}, {true, false});
+  auto decode_dict = cudf::make_dictionary_column(five_keys, two_rows);
+
   cudf::string_scalar target{"a", true, stream};
   stream.sync();
-  for (auto predicate : {cudf_spark_jni::dictionary_starts_with,
-                         cudf_spark_jni::dictionary_ends_with,
-                         cudf_spark_jni::dictionary_contains}) {
-    sweep([this, &dict, &target, predicate](cuda::mr::device_resource_ref output_mr =
-                                              cudf::get_current_device_resource_ref()) {
-      return predicate(dict->view(), target, stream, output_mr);
-    });
+  for (cudf::column_view const& dict_view : {gather_dict->view(), decode_dict->view()}) {
+    for (auto predicate : {cudf_spark_jni::dictionary_starts_with,
+                           cudf_spark_jni::dictionary_ends_with,
+                           cudf_spark_jni::dictionary_contains}) {
+      sweep([this, &dict_view, &target, predicate](cuda::mr::device_resource_ref output_mr =
+                                                     cudf::get_current_device_resource_ref()) {
+        return predicate(dict_view, target, stream, output_mr);
+      });
+    }
   }
 }
 

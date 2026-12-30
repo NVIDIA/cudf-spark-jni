@@ -57,8 +57,8 @@ struct dictionary_string_result {
  *         `keys_size() <= max_retained_keys`, or owned flat STRING otherwise (above the limit, when
  *         `keys_size() > size()`, or for empty or keyless input). See `dictionary_string_result`.
  * @throws cudf::logic_error For non-string keys or missing keys for valid rows
- * @throws std::overflow_error When the row count reaches the `cudf::size_type` limit on the
- *         keyless all-null path
+ * @throws std::overflow_error When the row count reaches the `cudf::size_type` limit on the flat
+ *         all-null path
  */
 dictionary_string_result dictionary_to_upper(
   cudf::dictionary_column_view const& input,
@@ -79,8 +79,8 @@ dictionary_string_result dictionary_to_upper(
  *         `keys_size() <= max_retained_keys`, or owned flat STRING otherwise (above the limit, when
  *         `keys_size() > size()`, or for empty or keyless input). See `dictionary_string_result`.
  * @throws cudf::logic_error For non-string keys or missing keys for valid rows
- * @throws std::overflow_error When the row count reaches the `cudf::size_type` limit on the
- *         keyless all-null path
+ * @throws std::overflow_error When the row count reaches the `cudf::size_type` limit on the flat
+ *         all-null path
  */
 dictionary_string_result dictionary_to_lower(
   cudf::dictionary_column_view const& input,
@@ -94,14 +94,15 @@ dictionary_string_result dictionary_to_lower(
  * @param input Dictionary with STRING keys
  * @param max_retained_keys Inclusive key count limit for retaining DICTIONARY32 when
  *        `keys_size() <= size()`
- * @param stream CUDA stream for this operation
+ * @param stream CUDA stream for this operation (synchronized when invoking `cudf::strings::strip`;
+ *        empty and flat all-null inputs do not synchronize)
  * @param mr Device resource for the returned storage
  * @return DICTIONARY32 borrowing input indices and validity when `0 < keys_size() <= size()` and
  *         `keys_size() <= max_retained_keys`, or owned flat STRING otherwise (above the limit, when
  *         `keys_size() > size()`, or for empty or keyless input). See `dictionary_string_result`.
  * @throws cudf::logic_error For non-string keys or missing keys for valid rows
- * @throws std::overflow_error When the row count reaches the `cudf::size_type` limit on the
- *         keyless all-null path
+ * @throws std::overflow_error When the row count reaches the `cudf::size_type` limit on the flat
+ *         all-null path
  */
 dictionary_string_result dictionary_trim(
   cudf::dictionary_column_view const& input,
@@ -113,7 +114,8 @@ dictionary_string_result dictionary_trim(
  * @brief Check whether each string starts with the target.
  * @param input Dictionary with STRING keys
  * @param target String to search for, required to be valid for nonempty input
- * @param stream CUDA stream for this operation
+ * @param stream CUDA stream for this operation (synchronized on nonempty input to validate
+ *        `target`)
  * @param mr Device resource for the returned storage
  * @return Owning BOOL8 column with the input nulls
  * @throws cudf::logic_error For non-string keys, missing keys for valid rows,
@@ -129,7 +131,8 @@ std::unique_ptr<cudf::column> dictionary_starts_with(
  * @brief Check whether each string ends with the target.
  * @param input Dictionary with STRING keys
  * @param target String to search for, required to be valid for nonempty input
- * @param stream CUDA stream for this operation
+ * @param stream CUDA stream for this operation (synchronized on nonempty input to validate
+ *        `target`)
  * @param mr Device resource for the returned storage
  * @return Owning BOOL8 column with the input nulls
  * @throws cudf::logic_error For non-string keys, missing keys for valid rows,
@@ -145,7 +148,8 @@ std::unique_ptr<cudf::column> dictionary_ends_with(
  * @brief Check whether each string contains the target.
  * @param input Dictionary with STRING keys
  * @param target String to search for, required to be valid for nonempty input
- * @param stream CUDA stream for this operation
+ * @param stream CUDA stream for this operation (synchronized on nonempty input to validate
+ *        `target`)
  * @param mr Device resource for the returned storage
  * @return Owning BOOL8 column with the input nulls
  * @throws cudf::logic_error For non-string keys, missing keys for valid rows,

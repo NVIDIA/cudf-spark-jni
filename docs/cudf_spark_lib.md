@@ -99,11 +99,15 @@ cmake --build build -j
 `.output` is a `DICTIONARY32` view borrowing the input's indices and null mask (keys may collide
 or change order). Otherwise—above `max_retained_keys`, when `keys_size() > size()`, or for empty
 or zero-key all-null inputs—`.storage` owns a flat `STRING` column and `.output` views `.storage`,
-decoding the slice first when `keys_size() > size()`. Callers must keep **both** the input
+short-circuiting all-null inputs before key transforms or decode and decoding the slice first when
+`keys_size() > size()`. Callers must keep **both** the input
 dictionary column and the returned `dictionary_string_result` alive through the last use of
 `.output` (do not keep only `.output` from a temporary `dictionary_string_result`). Predicates
 (`dictionary_starts_with`, `dictionary_ends_with`, `dictionary_contains`) return an owning `BOOL8`
-column, gathering key predicate results when `keys_size() <= size()` and decoding first otherwise.
+column, returning all-null directly after validating `target` when all rows are null, gathering key
+predicate results when `keys_size() <= 2 * size()`, and decoding first when
+`keys_size() > 2 * size()`. Validating `target` synchronizes `stream` on nonempty predicate inputs,
+and `dictionary_trim` synchronizes `stream` when delegating to `cudf::strings::strip`.
 `dictionary_trim` strips only ASCII space (`0x20`), and `dictionary_to_upper` /
 `dictionary_to_lower` use cuDF's context-free BMP (`<= U+FFFF`) per-code-point case mapping
 (without conditional casing such as Greek final sigma; code points above `U+FFFF` pass through
