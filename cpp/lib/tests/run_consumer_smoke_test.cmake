@@ -81,8 +81,11 @@ int main()
   }
 
   auto empty_f64 = cudf::make_empty_column(cudf::type_id::FLOAT64);
-  auto norm_f64  = cudf_spark_jni::round(
-    *empty_f64, 0, cudf::rounding_method::HALF_UP, /*is_ansi_mode=*/true, /*normalize_negative_zero=*/true);
+  auto norm_f64  = cudf_spark_jni::round(*empty_f64,
+                                         0,
+                                         cudf::rounding_method::HALF_UP,
+                                         /*is_ansi_mode=*/true,
+                                         cudf_spark_jni::negative_zero_policy::NORMALIZE);
   if (norm_f64->size() != 0 || norm_f64->type().id() != cudf::type_id::FLOAT64) { return 8; }
 
   auto empty_i64 = cudf::make_empty_column(cudf::type_id::INT64);

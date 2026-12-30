@@ -55,13 +55,13 @@ inline double __device__ generic_round_half_even(double d) { return rint(d); }
 template <typename T>
 struct half_up_zero {
   double n;  // unused in the decimal_places = 0 case
-  __device__ T operator()(T e) { return generic_round(e); }
+  __device__ T operator()(T e) const { return generic_round(e); }
 };
 
 template <typename T>
 struct half_even_zero {
   double n;  // unused in the decimal_places = 0 case
-  __device__ T operator()(T e) { return generic_round_half_even(e); }
+  __device__ T operator()(T e) const { return generic_round_half_even(e); }
 };
 
 template <typename T, cudf::rounding_method Method, bool Positive>
@@ -167,7 +167,7 @@ std::unique_ptr<cudf::column> round_with(cudf::column_view const& input,
                     input.begin<T>(),
                     input.end<T>(),
                     out_view.begin<T>(),
-                    [round_value = Functor{factor}, normalize] __device__(T value) mutable -> T {
+                    [round_value = Functor{factor}, normalize] __device__(T value) -> T {
                       auto const rounded = round_value(value);
                       return normalize && rounded == T{0} ? T{0} : rounded;
                     });
@@ -212,6 +212,15 @@ struct round_type_dispatcher {
 };
 
 namespace {
+
+bool should_normalize(negative_zero_policy zero_policy)
+{
+  switch (zero_policy) {
+    case negative_zero_policy::RETAIN: return false;
+    case negative_zero_policy::NORMALIZE: return true;
+    default: JNI_FAIL("Undefined negative_zero_policy");
+  }
+}
 
 std::unique_ptr<cudf::column> round_impl(cudf::column_view const& input,
                                          int32_t decimal_places,
@@ -383,18 +392,20 @@ std::unique_ptr<cudf::column> round(cudf::column_view const& input,
                                     cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
-  return cudf_spark_jni::round(input, decimal_places, method, is_ansi_mode, false, stream, mr);
+  return cudf_spark_jni::round(
+    input, decimal_places, method, is_ansi_mode, negative_zero_policy::RETAIN, stream, mr);
 }
 
 std::unique_ptr<cudf::column> round(cudf::column_view const& input,
                                     int32_t decimal_places,
                                     cudf::rounding_method method,
                                     bool is_ansi_mode,
-                                    bool normalize_negative_zero,
+                                    negative_zero_policy zero_policy,
                                     cuda::stream_ref stream,
                                     cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
+  bool const normalize_negative_zero = should_normalize(zero_policy);
 
   // Check if this is an integral type that needs overflow handling
   bool const is_integral =

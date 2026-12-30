@@ -233,8 +233,13 @@ TEST_F(OomFaultInjection, Round)
     return cudf_spark_jni::round(input, 2, cudf::rounding_method::HALF_UP, stream, output_mr...);
   });
   sweep([this, &input](auto... output_mr) {
-    return cudf_spark_jni::round(
-      input, 2, cudf::rounding_method::HALF_UP, true, true, cuda::stream_ref{stream}, output_mr...);
+    return cudf_spark_jni::round(input,
+                                 2,
+                                 cudf::rounding_method::HALF_UP,
+                                 true,
+                                 cudf_spark_jni::negative_zero_policy::NORMALIZE,
+                                 stream,
+                                 output_mr...);
   });
 }
 

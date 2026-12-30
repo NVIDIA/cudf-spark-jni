@@ -954,6 +954,17 @@ struct dec128_remainder {
   int const rem_scale;
 };
 
+void clear_mask_tail(cuda::device_buffer<cudf::bitmask_type>& mask,
+                     cudf::size_type num_rows,
+                     cuda::stream_ref stream)
+{
+  auto const words = static_cast<std::size_t>(cudf::num_bitmask_words(num_rows));
+  if (mask.size() > words) {
+    JNI_CUDA_TRY(cudaMemsetAsync(
+      mask.data() + words, 0, (mask.size() - words) * sizeof(cudf::bitmask_type), stream.get()));
+  }
+}
+
 // At offset zero copy_bitmask reads the entire padded allocation. Producers such as
 // bitmask_and only initialize the logical words.
 auto copy_logical_mask(cudf::bitmask_type const* source,
@@ -967,10 +978,7 @@ auto copy_logical_mask(cudf::bitmask_type const* source,
     auto const words = static_cast<std::size_t>(cudf::num_bitmask_words(num_rows));
     JNI_CUDA_TRY(cudf_spark_jni::memcpy_async(
       mask.data(), source, words * sizeof(cudf::bitmask_type), stream));
-    if (mask.size() > words) {
-      JNI_CUDA_TRY(cudaMemsetAsync(
-        mask.data() + words, 0, (mask.size() - words) * sizeof(cudf::bitmask_type), stream.get()));
-    }
+    clear_mask_tail(mask, num_rows, stream);
   }
   return mask;
 }
@@ -1000,6 +1008,34 @@ JNI_KERNEL void widen_decimal128_kernel(int64_t const* input,
   }
 }
 
+__device__ uint32_t compute_warp_status(cudf::thread_index_type row,
+                                        uint32_t nulls,
+                                        uint32_t errors,
+                                        bool null_on_overflow)
+{
+  // Only nonempty error masks have a first row. Row zero is a valid error index.
+  if (null_on_overflow) { return cuda::std::popcount(nulls); }
+  return errors ? static_cast<uint32_t>(row + cuda::std::countr_zero(errors)) : UINT32_MAX;
+}
+
+template <std::size_t num_warps>
+__device__ void publish_block_status(uint32_t const (&warp_status)[num_warps],
+                                     bool null_on_overflow,
+                                     uint32_t* status)
+{
+  uint32_t block_status = null_on_overflow ? 0 : UINT32_MAX;
+  for (auto const entry : warp_status) {
+    block_status = null_on_overflow ? block_status + entry : cuda::std::min(block_status, entry);
+  }
+  cuda::atomic_ref<uint32_t, cuda::thread_scope_device> global_status{*status};
+  if (null_on_overflow) {
+    if (block_status != 0) { global_status.fetch_add(block_status, cuda::memory_order_relaxed); }
+  } else if (block_status != UINT32_MAX &&
+             block_status < global_status.load(cuda::memory_order_relaxed)) {
+    global_status.fetch_min(block_status, cuda::memory_order_relaxed);
+  }
+}
+
 template <int block_size, typename Rep>
 JNI_KERNEL void make_decimal_kernel(int64_t const* input,
                                     cudf::bitmask_type const* mask,
@@ -1023,32 +1059,23 @@ JNI_KERNEL void make_decimal_kernel(int64_t const* input,
   constexpr int warp_size = cuda::std::numeric_limits<cudf::bitmask_type>::digits;
   static_assert(block_size % warp_size == 0);
   __shared__ uint32_t warp_status[block_size / warp_size];
-  auto const nulls  = __ballot_sync(0xffffffff, row < size && (!valid || overflow));
-  auto const errors = null_on_overflow ? 0u : __ballot_sync(0xffffffff, overflow);
+  auto const nulls  = __ballot_sync(0xffff'ffff, row < size && (!valid || overflow));
+  auto const errors = null_on_overflow ? 0u : __ballot_sync(0xffff'ffff, overflow);
   if (tid % warp_size == 0) {
     if (validity && row < size) { validity[row / warp_size] = ~nulls; }
-    // Only nonempty error masks have a first row. Row zero is a valid error index.
-    warp_status[tid / warp_size] = null_on_overflow ? cuda::std::popcount(nulls)
-                                   : errors
-                                     ? static_cast<uint32_t>(row + cuda::std::countr_zero(errors))
-                                     : UINT32_MAX;
+    warp_status[tid / warp_size] = compute_warp_status(row, nulls, errors, null_on_overflow);
   }
   __syncthreads();
 
   // Combine the warp counts or first errors before touching the shared global status.
-  if (tid == 0) {
-    uint32_t block_status = null_on_overflow ? 0 : UINT32_MAX;
-    for (auto const entry : warp_status) {
-      block_status = null_on_overflow ? block_status + entry : cuda::std::min(block_status, entry);
-    }
-    cuda::atomic_ref<uint32_t, cuda::thread_scope_device> global_status{*status};
-    if (null_on_overflow) {
-      if (block_status != 0) { global_status.fetch_add(block_status, cuda::memory_order_relaxed); }
-    } else if (block_status != UINT32_MAX &&
-               block_status < global_status.load(cuda::memory_order_relaxed)) {
-      global_status.fetch_min(block_status, cuda::memory_order_relaxed);
-    }
-  }
+  if (tid == 0) { publish_block_status(warp_status, null_on_overflow, status); }
+}
+
+cudf::type_id decimal_type_id(int32_t precision)
+{
+  if (precision <= 9) { return cudf::type_id::DECIMAL32; }
+  if (precision <= 18) { return cudf::type_id::DECIMAL64; }
+  return cudf::type_id::DECIMAL128;
 }
 
 }  // anonymous namespace
@@ -1070,9 +1097,7 @@ std::unique_ptr<cudf::column> make_decimal(cudf::column_view const& input,
               "Invalid Spark scale",
               std::invalid_argument);
 
-  auto const id = precision <= 9    ? cudf::type_id::DECIMAL32
-                  : precision <= 18 ? cudf::type_id::DECIMAL64
-                                    : cudf::type_id::DECIMAL128;
+  auto const id = decimal_type_id(precision);
   cudf::data_type const type{id, numeric::scale_type{-scale}};
   if (input.is_empty()) { return cudf::make_empty_column(type); }
 
@@ -1080,6 +1105,7 @@ std::unique_ptr<cudf::column> make_decimal(cudf::column_view const& input,
     // Every INT64 fits in 19+ digits, so neither ANSI errors nor extra nulls can occur.
     auto mask = input.offset() == 0 ? copy_logical_mask(input.null_mask(), input.size(), stream, mr)
                                     : cudf::copy_bitmask(input, stream, mr);
+    if (input.offset() > 0) { clear_mask_tail(mask, input.size(), stream); }
     auto result = cudf::make_fixed_point_column(
       type, input.size(), std::move(mask), input.null_count(), stream, mr);
     constexpr int threads = 256;
@@ -1095,8 +1121,10 @@ std::unique_ptr<cudf::column> make_decimal(cudf::column_view const& input,
 
   auto const state = input.has_nulls() || null_on_overflow ? cudf::mask_state::UNINITIALIZED
                                                            : cudf::mask_state::UNALLOCATED;
-  auto result      = cudf::make_fixed_point_column(type, input.size(), state, stream, mr);
-  auto out         = result->mutable_view();
+  auto mask        = cudf::create_null_mask(input.size(), state, stream, mr);
+  clear_mask_tail(mask, input.size(), stream);
+  auto result = cudf::make_fixed_point_column(type, input.size(), std::move(mask), 0, stream, mr);
+  auto out    = result->mutable_view();
   // The same word holds the null count (initially zero) or the first ANSI error (UINT32_MAX).
   rmm::device_scalar<uint32_t> d_status(stream, cudf::get_current_device_resource_ref());
   JNI_CUDA_TRY(
