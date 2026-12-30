@@ -293,6 +293,16 @@ TEST_F(OomFaultInjection, SelectFirstTrueIndex)
   });
 }
 
+TEST_F(OomFaultInjection, MurmurHash3FastPath)
+{
+  cudf::test::fixed_width_column_wrapper<int32_t> k0({1, 2, 3}, {true, false, true});
+  cudf::test::fixed_width_column_wrapper<int64_t> k1({10, 20, 30}, {true, true, false});
+  cudf::table_view const keys{{k0, k1}};
+  sweep([this, &keys](auto... output_mr) {
+    return cudf_spark_jni::murmur_hash3_32_pmod(keys, 64, 42, stream, output_mr...);
+  });
+}
+
 TEST_F(OomFaultInjection, MurmurHash3)
 {
   cudf::test::strings_column_wrapper keys({"a", "bc", "def"}, {true, false, true});

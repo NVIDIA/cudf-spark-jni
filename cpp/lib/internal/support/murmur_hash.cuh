@@ -70,11 +70,27 @@ struct MurmurHash3_32 {
     return compute(key);
   }
 
+  static __device__ inline uint32_t mix_word(uint32_t h, uint32_t word)
+  {
+    word = rotate_bits_left(word * c1, rot_c1) * c2;
+    return rotate_bits_left(h ^ word, rot_c2) * 5 + c3;
+  }
+
   template <typename T>
   result_type __device__ inline compute(T const& key) const
   {
-    auto const bytes = cuda::std::bit_cast<cuda::std::array<cuda::std::byte, sizeof(T)>>(key);
-    return compute_bytes(bytes.data(), bytes.size());
+    // CUDA stores the low word first. Feed complete words directly into the
+    // same mixer as compute_bytes without materializing a local byte array.
+    if constexpr (sizeof(T) == sizeof(uint32_t)) {
+      return fmix32(mix_word(m_seed, cuda::std::bit_cast<uint32_t>(key)) ^ 4u);
+    } else if constexpr (sizeof(T) == sizeof(uint64_t)) {
+      auto const bits = cuda::std::bit_cast<uint64_t>(key);
+      auto const h    = mix_word(m_seed, static_cast<uint32_t>(bits));
+      return fmix32(mix_word(h, static_cast<uint32_t>(bits >> 32)) ^ 8u);
+    } else {
+      auto const bytes = cuda::std::bit_cast<cuda::std::array<cuda::std::byte, sizeof(T)>>(key);
+      return compute_bytes(bytes.data(), bytes.size());
+    }
   }
 
   result_type __device__ inline compute_remaining_bytes(cuda::std::byte const* data,
@@ -89,13 +105,7 @@ struct MurmurHash3_32 {
       // we must cast to a signed int8_t. Then, the sign bit is preserved when
       // casting to uint32_t under 2's complement. Java preserves the sign when
       // casting byte-to-int, but C++ does not.
-      uint32_t k1 = static_cast<uint32_t>(cuda::std::to_integer<int8_t>(data[i]));
-      k1 *= c1;
-      k1 = cudf_spark_jni::rotate_bits_left(k1, rot_c1);
-      k1 *= c2;
-      h ^= k1;
-      h = cudf_spark_jni::rotate_bits_left(h, rot_c2);
-      h = h * 5 + c3;
+      h = mix_word(h, static_cast<uint32_t>(cuda::std::to_integer<int8_t>(data[i])));
     }
     return h;
   }
@@ -109,13 +119,7 @@ struct MurmurHash3_32 {
 
     // Process all four-byte chunks.
     for (cudf::size_type i = 0; i < nblocks; i++) {
-      uint32_t k1 = getblock32(data, i * BLOCK_SIZE);
-      k1 *= c1;
-      k1 = cudf_spark_jni::rotate_bits_left(k1, rot_c1);
-      k1 *= c2;
-      h ^= k1;
-      h = cudf_spark_jni::rotate_bits_left(h, rot_c2);
-      h = h * 5 + c3;
+      h = mix_word(h, getblock32(data, i * BLOCK_SIZE));
     }
 
     h = compute_remaining_bytes(data, len, tail_offset, h);

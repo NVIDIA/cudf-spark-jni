@@ -316,6 +316,9 @@ TEST_F(MurmurHashLibTest, CallerStreamAndOutputResource)
     rmm::mr::callback_memory_resource output{
       [&](cuda::stream_ref s, auto bytes, auto alignment, auto arg) {
         auto ptr = allocate(s, bytes, alignment, arg);
+      // In debug builds JNI_CHECK_CUDA synchronizes the launch stream before
+      // returning. Only block that stream when launches are asynchronous.
+#ifdef NDEBUG
         EXPECT_EQ(cudaLaunchHostFunc(
                     s.get(),
                     [](auto state) {
@@ -324,6 +327,7 @@ TEST_F(MurmurHashLibTest, CallerStreamAndOutputResource)
                     },
                     &gate),
                   cudaSuccess);
+#endif
         EXPECT_EQ(cudaMemsetAsync(ptr, 0xff, bytes, s.get()), cudaSuccess);
         return ptr;
       },
@@ -386,6 +390,53 @@ TEST_F(MurmurHashLibTest, RejectEmptyTypeBeforeLaunch)
   cudf::table_view const input{{empty}};
   EXPECT_THROW(cudf_spark_jni::murmur_hash3_32(input, 42), cudf::logic_error);
   EXPECT_THROW(cudf_spark_jni::murmur_hash3_32_pmod(input, 64, 42), cudf::logic_error);
+}
+
+TEST_F(MurmurHashLibTest, CommonShuffleKeysMatchGeneralPath)
+{
+  cudf::test::fixed_width_column_wrapper<int64_t> const longs(
+    {10L, -20L, 0L, 999999999999L, -888888888888L}, {1, 0, 1, 1, 0});
+  cudf::test::fixed_point_column_wrapper<int32_t> const decimals(
+    {0, 100, -100, -999999999, 999999999}, {1, 1, 0, 1, 1}, numeric::scale_type{-3});
+  cudf::test::strings_column_wrapper const strings({"", "a", "xyz", "abcd", "é中"},
+                                                   {1, 1, 0, 1, 1});
+  // An all-null INT8 column forces the generic dispatcher without changing the hash.
+  cudf::test::fixed_width_column_wrapper<int8_t> const nulls({0, 0, 0, 0, 0}, {0, 0, 0, 0, 0});
+  auto const check = [&](std::vector<cudf::column_view> columns) {
+    auto const input = cudf::table_view{columns};
+    columns.push_back(nulls);
+    auto const general = cudf::table_view{columns};
+    for (uint32_t seed : {42u, 0xffff'ffffu}) {
+      auto const expected = cudf_spark_jni::murmur_hash3_32(general, seed);
+      auto const actual   = cudf_spark_jni::murmur_hash3_32(input, seed);
+      CUDF_TEST_EXPECT_COLUMNS_EQUAL(*expected, *actual);
+      expect_hash_and_pmod_parity(input, seed);
+    }
+  };
+  check({longs});
+  check({longs, decimals});
+  check({decimals, longs, decimals});
+  check({strings, longs});
+  check({strings, strings});
+}
+
+TEST_F(MurmurHashLibTest, SlicedNullableStringFastPathParity)
+{
+  cudf::test::strings_column_wrapper const raw(
+    {"prefix_ignored", "", "alpha", "null_ignored", "0123456789abcdef", "tail"},
+    {1, 1, 1, 0, 1, 1});
+  auto const sliced = cudf::slice(raw, {1, 5}).front();
+  cudf::test::strings_column_wrapper const materialized(
+    {"", "alpha", "null_ignored", "0123456789abcdef"}, {1, 1, 0, 1});
+
+  auto const sliced_hash = cudf_spark_jni::murmur_hash3_32(cudf::table_view{{sliced}}, 42);
+  auto const mat_hash    = cudf_spark_jni::murmur_hash3_32(cudf::table_view{{materialized}}, 42);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*mat_hash, *sliced_hash);
+
+  auto const sliced_pmod = cudf_spark_jni::murmur_hash3_32_pmod(cudf::table_view{{sliced}}, 64, 42);
+  auto const mat_pmod =
+    cudf_spark_jni::murmur_hash3_32_pmod(cudf::table_view{{materialized}}, 64, 42);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*mat_pmod, *sliced_pmod);
 }
 
 }  // namespace
