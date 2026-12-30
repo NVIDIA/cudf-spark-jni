@@ -345,6 +345,10 @@ TEST_F(OomFaultInjection, SparkBinaryOperationScalar)
     return cudf_spark_jni::spark_binary_operation(
       sliced_nullable, null_scalar, op::EQUAL_NULL_SAFE, stream, output_mr...);
   });
+  sweep([this, &sliced_nullable, &null_scalar](auto... output_mr) {
+    return cudf_spark_jni::spark_binary_operation(
+      sliced_nullable, spark_scalar{null_scalar, false}, op::EQUAL_NULL_SAFE, stream, output_mr...);
+  });
 }
 
 TEST_F(OomFaultInjection, SparkBinaryOperationCoalesce)
@@ -353,10 +357,15 @@ TEST_F(OomFaultInjection, SparkBinaryOperationCoalesce)
   using cudf_spark_jni::spark_scalar;
   cudf::test::fixed_width_column_wrapper<int32_t> lhs({1, 2, 3}, {true, false, false});
   cudf::test::fixed_width_column_wrapper<int32_t> rhs({4, 5, 6}, {true, true, false});
+  cudf::test::fixed_width_column_wrapper<int32_t> non_null_rhs{4, 5, 6};
   cudf::numeric_scalar<int32_t> fallback{7, true};
   cudf::numeric_scalar<int32_t> null_fallback{0, false};
   sweep([this, &lhs, &rhs](auto... output_mr) {
     return cudf_spark_jni::spark_binary_operation(lhs, rhs, op::COALESCE, stream, output_mr...);
+  });
+  sweep([this, &lhs, &non_null_rhs](auto... output_mr) {
+    return cudf_spark_jni::spark_binary_operation(
+      lhs, non_null_rhs, op::COALESCE, stream, output_mr...);
   });
   sweep([this, &lhs, &fallback](auto... output_mr) {
     return cudf_spark_jni::spark_binary_operation(

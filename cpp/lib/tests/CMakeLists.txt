@@ -67,7 +67,7 @@ ConfigureNativeTest(DECIMAL_UTILS PUBLIC_HEADERS_ONLY decimal_utils.cpp)
 find_program(
   CUDF_SPARK_COMPUTE_SANITIZER
   NAMES compute-sanitizer
-  PATHS "${CUDAToolkit_BIN_DIR}" "${CUDAToolkit_BIN_DIR}/../compute-sanitizer"
+  HINTS "${CUDAToolkit_BIN_DIR}" "${CUDAToolkit_BIN_DIR}/../compute-sanitizer"
 )
 if(CUDF_SPARK_COMPUTE_SANITIZER)
   foreach(_initcheck_target IN ITEMS DECIMAL_UTILS PREDICATES)

@@ -47,11 +47,6 @@ enum class spark_binary_operator {
 struct spark_scalar {
   cudf::scalar const& value;
   bool is_valid;
-
-  spark_scalar(cudf::scalar const& scalar_value, bool scalar_is_valid) noexcept
-    : value{scalar_value}, is_valid{scalar_is_valid}
-  {
-  }
 };
 
 /**
@@ -62,6 +57,9 @@ struct spark_scalar {
  * low five or six bits of an INT32 distance. COALESCE selects the first non-null operand
  * of matching INT8/16/32/64 or FLOAT32/64 types. Other operations propagate nulls except
  * EQUAL_NULL_SAFE, which returns a non-nullable result and considers two nulls equal.
+ *
+ * When both `lhs` and `rhs` have nulls, null-propagating operations synchronize `stream`
+ * to compute the output `null_count`, so that path cannot run under CUDA graph capture.
  *
  * @param lhs Left column
  * @param rhs Right column of the same length
