@@ -38,7 +38,7 @@ std::vector<std::unique_ptr<cudf::column>> convert_to_rows_fixed_width_optimized
  * Convert a table to JCUDF row format. Accepts fixed-width and STRING columns, plus
  * DICTIONARY32 columns with STRING keys, which are encoded by value exactly like the decoded
  * STRING column (other dictionary key types are rejected). The row format carries no dictionary
- * information.
+ * information. A table with no rows is still validated, and returns no columns.
  */
 std::vector<std::unique_ptr<cudf::column>> convert_to_rows(
   cudf::table_view const& tbl,

@@ -2169,10 +2169,11 @@ table_view decode_string_dictionaries(table_view const& tbl,
 /**
  * @brief convert a cudf table to JCUDF row format
  *
- * @param tbl incoming table to convert
+ * @param input incoming table to convert
  * @param stream stream to use for operations
  * @param mr memory resource used for returned data
- * @return vector of list columns containing byte columns of the JCUDF row data
+ * @return vector of list columns containing byte columns of the JCUDF row data; empty for a table
+ *         with no rows
  */
 std::vector<std::unique_ptr<column>> convert_to_rows(table_view const& input,
                                                      cuda::stream_ref stream,
@@ -2182,6 +2183,9 @@ std::vector<std::unique_ptr<column>> convert_to_rows(table_view const& input,
   std::vector<std::unique_ptr<column>> decoded_dictionaries;
   auto const tbl              = decode_string_dictionaries(input, decoded_dictionaries, stream);
   auto const fixed_width_only = check_supported_columns(tbl, /*fixed_width_only=*/false);
+
+  // Validation above still applies to an empty table; there are no rows to convert.
+  if (tbl.num_rows() == 0) { return {}; }
 
   auto const num_columns = tbl.num_columns();
   auto const num_rows    = tbl.num_rows();

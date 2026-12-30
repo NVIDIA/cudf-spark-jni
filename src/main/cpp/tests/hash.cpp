@@ -21,10 +21,12 @@
 #include <cudf_test/type_lists.hpp>
 
 #include <cudf/column/column.hpp>
+#include <cudf/column/column_factories.hpp>
 #include <cudf/copying.hpp>
 #include <cudf/detail/iterator.cuh>
 #include <cudf/detail/utilities/buffer_factories.hpp>
 #include <cudf/dictionary/dictionary_factories.hpp>
+#include <cudf/dictionary/encode.hpp>
 #include <cudf/fixed_point/fixed_point.hpp>
 #include <cudf/hashing.hpp>
 
@@ -1071,6 +1073,20 @@ TEST_F(SparkHashDictionaryTest, StringKeysHashLikeDecodedStrings)
   expect_same_hashes(cudf::table_view({dict_struct}), cudf::table_view({strings_struct}));
 }
 
+TEST_F(SparkHashDictionaryTest, EmptyStringKeyedDictionaries)
+{
+  cudf::test::strings_column_wrapper const strings{};
+  auto const string_dict    = cudf::dictionary::encode(strings);
+  auto const childless_dict = cudf::make_empty_column(cudf::type_id::DICTIONARY32);
+
+  for (auto const& input :
+       {cudf::table_view({*string_dict}), cudf::table_view({*childless_dict})}) {
+    EXPECT_EQ(cudf_spark_jni::murmur_hash3_32(input, 42)->size(), 0);
+    EXPECT_EQ(cudf_spark_jni::xxhash64(input)->size(), 0);
+    EXPECT_EQ(cudf_spark_jni::hive_hash(input)->size(), 0);
+  }
+}
+
 TEST_F(SparkHashDictionaryTest, NonStringKeysThrow)
 {
   cudf::test::fixed_width_column_wrapper<int32_t> const keys({5, 10});
@@ -1081,7 +1097,14 @@ TEST_F(SparkHashDictionaryTest, NonStringKeysThrow)
   children.push_back(std::make_unique<cudf::column>(*dict));
   cudf::test::structs_column_wrapper const dict_struct(std::move(children));
 
-  for (auto const& input : {cudf::table_view({*dict}), cudf::table_view({dict_struct})}) {
+  // An empty dictionary keeps its key type, and is rejected too
+  cudf::test::fixed_width_column_wrapper<int32_t> const no_ints{};
+  auto const empty_dict = cudf::dictionary::encode(no_ints);
+  ASSERT_EQ(empty_dict->num_children(), 2);
+
+  for (auto const& input : {cudf::table_view({*dict}),
+                            cudf::table_view({dict_struct}),
+                            cudf::table_view({*empty_dict})}) {
     EXPECT_THROW(cudf_spark_jni::murmur_hash3_32(input, 42), cudf::logic_error);
     EXPECT_THROW(cudf_spark_jni::xxhash64(input), cudf::logic_error);
     EXPECT_THROW(cudf_spark_jni::hive_hash(input), cudf::logic_error);

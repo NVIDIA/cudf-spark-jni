@@ -585,11 +585,13 @@ std::unique_ptr<cudf::column> xxhash64(cudf::table_view const& input,
                                           stream,
                                           mr);
 
+  // Non-STRING dictionary keys are rejected even when there is nothing to hash
+  check_dictionaries_hashable(input);
+
   // Return early if there's nothing to hash
   if (input.num_columns() == 0 || input.num_rows() == 0) { return output; }
 
   check_nested_depth(input);
-  check_dictionaries_hashable(input);
 
   bool const nullable = has_nested_nulls(input);
   auto const input_view =

@@ -50,10 +50,11 @@ struct java_big_decimal_bytes {
  * @brief Checks that a column, and every column nested in it, is hashable as a dictionary.
  *
  * A DICTIONARY32 column is hashed as its decoded key string, so only STRING keys are supported.
- * A childless (empty) dictionary has no keys and is accepted.
+ * Hashers run this check before returning early for empty input, so it applies to 0-row tables.
  *
  * @param col The column to check
- * @throw cudf::logic_error if a DICTIONARY32 column has non-STRING keys
+ * @throws cudf::logic_error if a DICTIONARY32 column has non-STRING keys. A childless dictionary,
+ *         which libcudf uses for some empty dictionaries, has no keys and is accepted.
  */
 inline void check_dictionaries_hashable(cudf::column_view const& col)
 {
@@ -73,7 +74,7 @@ inline void check_dictionaries_hashable(cudf::column_view const& col)
  * @brief Checks every column of a table with `check_dictionaries_hashable`.
  *
  * @param input The table to check
- * @throw cudf::logic_error if a DICTIONARY32 column has non-STRING keys
+ * @throws cudf::logic_error if a DICTIONARY32 column has non-STRING keys
  */
 inline void check_dictionaries_hashable(cudf::table_view const& input)
 {

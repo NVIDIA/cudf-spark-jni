@@ -38,6 +38,8 @@ public class RowConversion {
    * record dictionary encoding, so {@link #convertFromRows(ColumnView, DType...)} must be given
    * {@link DType#STRING} for such columns and returns STRING; callers that need a dictionary
    * can re-encode the result with {@link ColumnView#dictionaryEncode()}.
+   * <p/>
+   * A table with no rows is still checked for unsupported columns, and returns an empty array.
    */
   public static ColumnVector[] convertToRows(Table table) {
     long[] ptrs = convertToRows(table.getNativeView());

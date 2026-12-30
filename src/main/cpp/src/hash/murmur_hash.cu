@@ -193,8 +193,6 @@ void check_hash_compatibility(cudf::table_view const& input)
   for (cudf::column_view const& c : input) {
     check_column(c);
   }
-
-  check_dictionaries_hashable(input);
 }
 
 template <typename OutputTransform>
@@ -211,10 +209,13 @@ std::unique_ptr<cudf::column> murmur_hash3_32_impl(cudf::table_view const& input
                               stream,
                               mr);
 
+  // Non-STRING dictionary keys are rejected even when there is nothing to hash
+  check_dictionaries_hashable(input);
+
   // Return early if there's nothing to hash
   if (input.num_columns() == 0 || input.num_rows() == 0) { return output; }
 
-  // Lists of structs and non-STRING dictionary keys are not supported
+  // Lists of structs are not supported
   check_hash_compatibility(input);
 
   bool const nullable = has_nested_nulls(input);

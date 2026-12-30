@@ -723,6 +723,29 @@ TEST_F(ColumnToRowTests, RejectNonStringKeyedDictionary)
   }
 }
 
+TEST_F(ColumnToRowTests, EmptyTables)
+{
+  cudf::test::fixed_width_column_wrapper<int32_t> ints{};
+  cudf::test::strings_column_wrapper strings{};
+  auto const string_dict    = cudf::dictionary::encode(strings);
+  auto const childless_dict = cudf::make_empty_column(cudf::type_id::DICTIONARY32);
+
+  EXPECT_TRUE(cudf_spark_jni::convert_to_rows(cudf::table_view({ints})).empty());
+  EXPECT_TRUE(cudf_spark_jni::convert_to_rows(cudf::table_view({ints, strings})).empty());
+  EXPECT_TRUE(cudf_spark_jni::convert_to_rows(
+                cudf::table_view({ints, string_dict->view(), childless_dict->view()}))
+                .empty());
+}
+
+TEST_F(ColumnToRowTests, RejectEmptyNonStringKeyedDictionary)
+{
+  cudf::test::fixed_width_column_wrapper<int32_t> ints{};
+  auto const dict = cudf::dictionary::encode(ints);
+  ASSERT_EQ(dict->num_children(), 2);
+  EXPECT_THROW(cudf_spark_jni::convert_to_rows(cudf::table_view({dict->view()})),
+               cudf::logic_error);
+}
+
 TEST_F(ColumnToRowTests, RejectStringDictionaryInFixedWidthOptimized)
 {
   cudf::test::strings_column_wrapper strings({"a", "bb", "a"});
