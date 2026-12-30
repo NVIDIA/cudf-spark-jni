@@ -94,10 +94,8 @@ int main()
   auto predicate = cudf::make_empty_column(cudf::type_id::BOOL8);
   auto indices = cudf_spark_jni::select_first_true_index(cudf::table_view{{predicate->view()}});
   if (indices->size() != 0 || indices->type().id() != cudf::type_id::INT32) { return 6; }
-  cudf_spark::expr_type_desc const i32_t{cudf::type_id::INT32};
-  cudf_spark::expr_ir_builder ir;
-  auto const blob = ir.build({ir.add_node(cudf_spark::expr_opcode::column_ref, {}, i32_t)});
-  if (cudf_spark::validate_expr_ir(blob.bytes(), {&i32_t, 1}) != cudf_spark::expr_ir_status::ok) { return 8; }
+  cudf_spark_jni::expr_ir_builder ir;
+  if (cudf_spark_jni::validate_expr_ir(ir.build({ir.add_node(cudf_spark_jni::expr_opcode::column_ref, {}, {cudf::type_id::INT32})}).bytes(), std::array{cudf_spark_jni::expr_type_desc{cudf::type_id::INT32}}) != cudf_spark_jni::expr_ir_status::ok) { return 8; }
   return 0;
 }
 ]=])

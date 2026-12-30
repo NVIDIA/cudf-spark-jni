@@ -234,10 +234,8 @@ int main()
   if (indices->size() != 1 || indices->type().id() != cudf::type_id::INT32) { return 17; }
   auto index = cudf::get_element(*indices, 0, stream);
   if (static_cast<cudf::numeric_scalar<int32_t> const&>(*index).value(stream) != 1) { return 18; }
-  cudf_spark::expr_type_desc const ir_i32{cudf::type_id::INT32};
-  cudf_spark::expr_ir_builder ir;
-  auto const blob = ir.build({ir.add_node(cudf_spark::expr_opcode::column_ref, {}, ir_i32)});
-  if (cudf_spark::validate_expr_ir(blob.bytes(), {&ir_i32, 1}) != cudf_spark::expr_ir_status::ok) { return 20; }
+  cudf_spark_jni::expr_ir_builder ir;
+  if (cudf_spark_jni::validate_expr_ir(ir.build({ir.add_node(cudf_spark_jni::expr_opcode::column_ref, {}, {cudf::type_id::INT32})}).bytes(), std::array{cudf_spark_jni::expr_type_desc{cudf::type_id::INT32}}) != cudf_spark_jni::expr_ir_status::ok) { return 20; }
 
   return 0;
 }

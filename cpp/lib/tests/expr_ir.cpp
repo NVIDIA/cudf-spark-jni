@@ -16,75 +16,111 @@
 
 #include <cudf_test/cudf_gtest.hpp>
 
+#include <cudf/types.hpp>
+
 #include <cudf_spark/expr_ir.hpp>
-#include <malloc.h>
 
 #include <array>
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <new>
 #include <random>
 #include <span>
 #include <stdexcept>
+#include <string>
+#include <tuple>
 
 namespace {
-using namespace cudf_spark;
-using enum expr_opcode;
+std::atomic<std::size_t> g_allocs{0};
+auto* chk_p(auto* p0, std::size_t) { return p0 ? p0 : throw std::bad_alloc{}; }
+using namespace cudf_spark_jni;
+using enum cudf::type_id;
 using enum error_policy;
-std::size_t heap_used() noexcept
+using enum expr_ir_status;
+using enum expr_opcode;
+constexpr expr_type_desc ti{INT32}, tki{INT32, 0, 0, false}, tb8{BOOL8}, ts0{STRING};
+constexpr expr_type_desc td2{DECIMAL128, -2, 18}, td1{DECIMAL128, -1, 18}, td0{DECIMAL128, 0, 18};
+constexpr expr_type_desc td8{DECIMAL128, -38, 38}, td7{DECIMAL128, -37, 38}, tdt{DICTIONARY32};
+constexpr expr_type_desc td6{DECIMAL64, -2, 10}, tdn{DECIMAL32, 2, 4}, tdi{DECIMAL128, 0, 38};
+constexpr std::array k_sc{ti, td2, tb8, tdt, td8, td6, tdn};
+constexpr std::array bsc{expr_type_desc{td8.id, -38, 1}, td2, tb8, tdt, td8, td6, tdn};
+void one_bad(auto fn) { EXPECT_THROW((void)fn(), std::invalid_argument); }
+void bad(auto... fns) { (one_bad(fns), ...); }
+using wm = std::tuple<uint32_t, uint8_t, expr_ir_status>;
+expr_ir_status cv(expr_byte_span s0) { return validate_expr_ir(s0, k_sc); }
+TEST(ExprIrTest, BuilderDedupLimitsUtf8MemoizationAndValidation)
 {
-#if defined(__GLIBC__) && __GLIBC_PREREQ(2, 33)
-  return mallinfo2().uordblks;
-#else
-  return 0U;
-#endif
-}
-TEST(ExprIrTest, BuilderDedupAndZeroAllocValidation)
-{
-  using enum expr_ir_status;
-  using enum cudf::type_id;
-  constexpr expr_type_desc i32{INT32}, ki{INT32, 0, 0, false}, d2{DECIMAL128, -2, 18};
-  constexpr expr_type_desc d1{DECIMAL128, -1, 18}, b8{BOOL8}, str{STRING}, dt{DICTIONARY32};
-  constexpr std::array sc{i32, d2, b8, dt}, bad_sc{i32, expr_type_desc{DECIMAL128, -4, 18}, b8, dt};
-  auto const cv = [sc](std::span<std::byte const> s) { return validate_expr_ir(s, sc); };
-  expr_ir_builder b;
-  auto const c0 = b.add_node(column_ref, {}, i32), c1 = b.add_node(column_ref, {}, d2, {}, 0, 1);
-  auto const c2 = b.add_node(column_ref, {}, b8, {}, 0, 2);
-  auto const c3 = b.add_node(column_ref, {}, dt, {}, 0, 3);
-  auto const k2 = b.add_literal(2, ki), m1 = b.add_node(mul, {c0, k2}, i32, null_on_error);
-  EXPECT_EQ(b.add_node(mul, {b.add_literal(2, ki), c0}, i32, null_on_error), m1);
-  auto const m3 = b.add_node(mul, {c0, k2}, i32, fail_with_row_index);
-  auto const sl = b.add_node(if_else, {c2, m1, m3}, i32), d0 = b.add_node(sub, {c1, c1}, d2);
-  auto const rn = b.add_node(round, {d0}, d1, {}, expr_flag_half_even, 1U);
-  auto const js = b.add_node(json, {c3}, str, {}, 0, b.pool_string("$.x_\xF0\x9F\x9A\x80"));
-  auto const st = b.add_node(literal, {}, str, {}, 0, b.pool_string("ok_\xE2\xA0\x80"));
-  auto const r0 = b.add_node(round, {k2}, i32, null_on_error, 0, ~0U);
-  auto v        = b.build({sl, rn, js, st, b.add_node(literal, {}, i32, {}, 1U), r0});
-  auto const r  = b.build({b.add_node(round, {k2}, ki, null_on_error)});
-  EXPECT_TRUE(m1 != m3 && b.add_literal<int64_t>(1, {TIMESTAMP_NANOSECONDS}) > r0);
-  EXPECT_THROW((void)b.build({}), std::invalid_argument);
-  EXPECT_THROW((void)b.add_node(add, {c0, 999U}, i32), std::invalid_argument);
-  EXPECT_THROW((void)b.add_literal(-1, {INT64}), std::invalid_argument);
-  EXPECT_THROW((void)b.add_literal(1, str), std::invalid_argument);
-  auto bytes        = std::as_writable_bytes(std::span{v.words});
-  auto const sp     = v.bytes();
-  auto const* hdr   = reinterpret_cast<expr_ir_header const*>(sp.data());
-  auto const h0     = heap_used();
-  uint32_t const tb = hdr->total_bytes - 1U, oo = hdr->outputs_offset;
-  uint32_t const nf = hdr->nodes_offset, lf = hdr->literals_offset;
-  std::array const of{0U, tb, oo, 55U, 54U, nf, nf + 1U, nf + 6U, nf + 86U, lf + 32U, lf + 39U};
-  std::array<uint8_t, 11> const vl{0, 1, 99, 2, 99, 0, 2, 0, 5, 7, 0xED};
-  std::array const ex{header, bounds, bounds, type, type, op, policy, dag, dag, lit, lit};
-  EXPECT_EQ(reinterpret_cast<std::uintptr_t>(sp.data()) & 15U, 0U);
-  EXPECT_TRUE(cv(sp) == ok && validate_expr_ir(sp, bad_sc) == col && cv({}) == bounds);
-  EXPECT_TRUE(cv(sp.subspan(1, 48)) == align && cv(sp.first(50)) == align && cv(r.bytes()) == type);
-  std::mt19937_64 rng{0x57812026ULL};
-  for (std::size_t i = 0; i < 523U; ++i) {
-    std::size_t const pos = i < 11U ? of[i] : rng() % bytes.size();
-    std::byte const prev  = bytes[pos];
-    bytes[pos] = i < 11U ? std::byte{vl[i]} : (prev ^ static_cast<std::byte>(1U + rng() % 255U));
-    auto const res = cv(sp);
-    bytes[pos]     = prev;
-    EXPECT_TRUE(i >= 11U || res == ex[i]);
-  }
-  EXPECT_EQ(heap_used(), h0);
+  expr_ir_builder ir, c0;
+  for (uint32_t i = 0; i < k_sc.size(); ++i)
+    (void)ir.add_node(column_ref, {}, k_sc[i], {}, 0, i);
+  auto k2 = ir.add_literal(2, tki), m1 = ir.add_node(mul, {0, k2}, ti, null_on_error);
+  auto sl = ir.add_node(if_else, {2, m1, ir.add_node(mul, {0, k2}, ti, fail_with_row_index)}, ti);
+  auto ds = ir.add_node(sub, {1, 1}, td2), r1 = ir.add_node(round, {ds}, td1, {}, 8, 1);
+  uint32_t sf = ir.pool_string("ok_\xE2\xA0\x80"), nl = ir.add_node(literal, {}, {INT64}, {}, 1);
+  auto r4 = ir.add_node(round, {ds}, td2, {}, 0, 4), rn = ir.add_node(round, {ds}, td0, {}, 8, ~0U);
+  auto dm = ir.add_node(mul, {4, 4}, td7, {}, 2), r0 = ir.add_node(round, {k2}, ti, null_on_error);
+  auto js = ir.add_node(json, {3}, ts0, {}, 0, ir.pool_string("$.x\xF0\x9F\x9A\x80"));
+  auto st = ir.add_node(literal, {}, ts0, {}, 0, sf), da = ir.add_node(add, {4, 4}, tdi);
+  auto ts = ir.add_literal<int64_t>(4, {TIMESTAMP_NANOSECONDS}), b1 = ir.add_literal(true, tb8);
+  auto vb               = ir.build({k2, sl, r1, r4, rn, dm, js, st, r0, ts, da, uint16_t(nl), b1});
+  std::string const s64 = std::string(65'528U, 'a') + "\xF0\x9F\x9A\x80";
+  uint16_t cur = c0.add_node(column_ref, {}, ts0), oob = uint16_t(b1 + 1U + c0.pool_string(s64));
+  for (int i = 1; i < 512; ++i)
+    i < 256 ? void(c0.add_node(literal, {}, {td8.id, int16_t(-i / 31), uint8_t(8 + i % 31)}, {}, 1))
+            : void(cur = c0.add_node(json, {cur}, ts0));
+  bad([&ir] { return ir.build(std::array<uint16_t, 129>{}); }, [&ir] { return ir.build({}); });
+  bad([&ir] { ir.add_node(add, {0, 0, 0, 0}, ti); }, [&ir] { ir.add_literal(1, ts0); });
+  bad([&ir, &s64] { ir.pool_string(s64); }, [&ir, &s64] { ir.pool_string(s64 + 'a'); });
+  bad([&ir, oob] { return ir.build({oob}); }, [&c0] { c0.add_literal(1, ti); });
+  bad([&ir, oob] { ir.add_node(round, {oob}, ti); }, [&ir] { ir.add_literal(-1, {INT64}); });
+  EXPECT_THROW((void)c0.add_node(json, {cur}, ts0), std::invalid_argument);
+  auto const cb = c0.build({cur});
+  EXPECT_TRUE(ir.add_literal(2, tki) == k2 && ir.add_node(mul, {k2, 0}, ti, null_on_error) == m1);
+  alignas(16) static std::array<std::byte, max_expr_ir_bytes + 16U> const hg{};
+  auto mb       = std::as_writable_bytes(std::span{vb.words});
+  auto const hr = *reinterpret_cast<expr_ir_header const*>(mb.data());
+  auto nf = hr.nodes_offset, lf = hr.literals_offset, oo = hr.outputs_offset, ls = lf + sf;
+  auto te = 48 + hr.num_types * 8, oe = oo + hr.num_outputs * 2, zl = nf + sl * 16;
+  auto z0 = nf + nl * 16, zj = nf + js * 16, zr = nf + r0 * 16, zm = nf + m1 * 16;
+  auto zs = nf + st * 16, z4 = nf + r4 * 16, zn = nf + rn * 16, z2 = nf + k2 * 16;
+  constexpr auto hd = header, bd = bounds, tp = type, pl = policy, dg = dag, cl = col, lt = lit;
+  auto cw = [mb, rn = std::mt19937_64{0x5781'2026ULL}]<std::size_t N>(wm const(&ms)[N],
+                                                                      int fz = 0) mutable {
+    for (std::size_t i = 0; i < N + std::size_t(fz); ++i) {
+      auto [mp, mv, me] = i < N ? ms[i] : wm{rn() % mb.size(), 1 + rn() % 9, ok};
+      auto const prev   = mb[mp];
+      mb[mp]            = i < N ? std::byte{mv} : (prev ^ std::byte{mv});
+      auto const res    = validate_expr_ir(mb, k_sc);
+      mb[mp]            = prev;
+      EXPECT_TRUE(i < N ? res == me : uint8_t(res) <= uint8_t(lit));
+    }
+  };
+  auto const a0 = g_allocs.load();
+  EXPECT_TRUE(!c0.pool_string(s64) && a0 && cv(vb.bytes()) == ok && cv({}) == bd && cv(hg) == bd);
+  EXPECT_TRUE(cv(mb.first(32)) == bd && cv(mb.first(50)) == align && cv(mb.subspan(1)) == align);
+  EXPECT_TRUE(validate_expr_ir(cb.bytes(), {&ts0, 1}) == ok && validate_expr_ir(mb, bsc) == cl);
+  cw({{zm + 3, 2, tp}, {zm + 8, 1, tp}, {z4 + 4, 8, tp}, {zn + 4, 8, tp}, {20, 129, hd}});
+  cw({{nf + 2, 1, dg}, {nf + 3, 1, dg}, {nf + 6, 0, dg}, {nf + 4, 7, cl}, {nf + 4, 1, cl}});
+  cw({{z0 + 4, 3, tp}, {z0 + 4, 7, lt}, {zj + 6, 0, tp}, {zr + 4, 7, tp}, {zr + 3, 1, dg}});
+  cw({{zr + 8, 0, dg}, {zl + 6, 0, tp}, {zl + 8, 1, tp}, {zl + 4, 7, tp}, {zm + 4, 7, tp}});
+  cw({{102, 10, tp}, {120, 24, tp}, {oo, 99, bd}, {48, 99, tp}, {60, 39, tp}, {151, 0, tp}});
+  cw({{z2 + 12, 2, lt}, {zs + 12, 1, lt}, {140, 0xDC, tp}, {nf + 1, 3, pl}, {nf + 1, 1, pl}});
+  cw({{20, 0, hd}, {42, 2, hd}, {44, 1, hd}, {28, 0, bd}, {32, 0, bd}, {36, 0, bd}, {te, 1, bd}});
+  cw({{oe, 1, bd}, {55, 2, tp}, {52, 1, tp}, {54, 1, tp}, {62, 1, tp}, {62, 0, tp}, {nf, 0, op}});
+  cw({{z0 + 12, 16, lt}, {zj + 12, 99, lt}, {lf + 64, 2, lt}, {zl + 12, 1, dg}, {zl + 8, sl, dg}});
+  cw({{uint32_t(mb.size() - 1), 1, bd}, {zr + 15, 0x80, tp}, {ls + 8, 0x20, lt}, {nf + 4, 99, tp}});
+  cw({{ls + 9, 0xC2, lt}, {ls + 7, 0xC0, lt}, {ls + 7, 0xED, lt}, {nf + 12, 99, cl}, {24, 64, bd}});
+  cw({{156, 1, tp}, {ls, 99, lt}, {8, 16, hd}, {12, 0, hd}, {13, 1, hd}, {16, 0, hd}, {17, 2, hd}});
+  cw({{nf, 9, op}, {0, 0, hd}, {4, 2, hd}}, 1'000);
+  EXPECT_EQ(g_allocs.load(), a0);
 }
 }  // namespace
+#if defined(__SANITIZE_ADDRESS__)
+extern "C" void __sanitizer_malloc_hook(void const volatile*, std::size_t) noexcept { ++g_allocs; }
+#else
+void* operator new(std::size_t sz) { return chk_p(std::malloc(sz ? sz : 1U), ++g_allocs); }
+void operator delete(void* p0) noexcept { std::free(p0); }
+void operator delete(void* p0, std::size_t) noexcept { std::free(p0); }
+#endif

@@ -14,173 +14,171 @@
  * limitations under the License.
  */
 
+#include <cudf/types.hpp>
+
 #include <cudf_spark/expr_ir.hpp>
 
+#include <algorithm>
+#include <array>
 #include <bit>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
+#include <span>
 
-namespace cudf_spark {
+namespace cudf_spark_jni {
 namespace {
+using enum cudf::type_id;
 using enum error_policy;
 using enum expr_ir_status;
 using enum expr_opcode;
-using bptr      = std::byte const*;
-using byte_span = std::span<std::byte const>;
-using tdesc     = expr_type_desc;
-enum : uint8_t { k_num = 1, k_dec = 2, k_bool = 3, k_chr = 4, k_str = 5, k_dict = 6 };
-constexpr std::array<uint8_t, 28> k_ti{0,    0x21, 0x22, 0x24, 0x28, 0x21, 0x22, 0x24, 0x28, 0x24,
-                                       0x28, 0x61, 0x84, 0x88, 0x88, 0x88, 0x88, 0x84, 0x88, 0x88,
-                                       0x88, 0x88, 0xC0, 0xA0, 0,    0x44, 0x48, 0x50};
-constexpr std::array<uint8_t, 9> k_op_meta{0, 128, 132, 66, 66, 74, 3, 225, 145};
-constexpr uint8_t u8b(std::byte b) noexcept { return std::to_integer<uint8_t>(b); }
-constexpr uint32_t al16(uint64_t o) noexcept { return static_cast<uint32_t>((o + 15U) & ~15ULL); }
-constexpr uint32_t tid_u32(cudf::type_id id) noexcept { return std::bit_cast<uint32_t>(id); }
-constexpr uint8_t tmeta(cudf::type_id id) { return tid_u32(id) < 28U ? k_ti[tid_u32(id)] : 0U; }
-static_assert(tmeta(cudf::type_id::INT8) == 0x21 && tmeta(cudf::type_id::BOOL8) == 0x61 &&
-              tmeta(cudf::type_id::TIMESTAMP_NANOSECONDS) == 0x88 &&
-              tmeta(cudf::type_id::DURATION_DAYS) == 0x84 &&
-              tmeta(cudf::type_id::DICTIONARY32) == 0xC0 &&
-              tmeta(cudf::type_id::DECIMAL128) == 0x50 && offsetof(expr_type_desc, nullable) == 7);
-constexpr tdesc base_tp(tdesc desc) noexcept { return {desc.id, desc.scale, desc.precision}; }
-bool zpad(bptr p, int a, int b) { return std::count(p + a, p + b, std::byte{}) == b - a; }
-constexpr bool cont1(std::byte b) noexcept { return (u8b(b) & 0xC0U) == 0x80U; }
+using bptr  = std::byte const*;
+using tdesc = expr_type_desc;
+enum : uint8_t { inv = 0, num, dec, bol, chr, str, dct };
+constexpr uint8_t w_m = 31, k_sh = 5, a_m = 3, f_m = 15, f_p = 64, f_i = 128, f_b = 192;
+constexpr uint8_t tm(uint8_t knd, uint8_t wid) { return (knd << k_sh) | wid; }
+constexpr uint8_t om(uint8_t ar, uint8_t fl, uint8_t ex) { return ar | (fl << 2U) | ex; }
+constexpr std::array<uint8_t, 29> k_ti{
+  0U,         tm(num, 1), tm(num, 2), tm(num, 4),  tm(num, 8), tm(num, 1), tm(num, 2), tm(num, 4),
+  tm(num, 8), tm(num, 4), tm(num, 8), tm(bol, 1),  tm(chr, 4), tm(chr, 8), tm(chr, 8), tm(chr, 8),
+  tm(chr, 8), tm(chr, 4), tm(chr, 8), tm(chr, 8),  tm(chr, 8), tm(chr, 8), tm(dct, 0), tm(str, 0),
+  0U,         tm(dec, 4), tm(dec, 8), tm(dec, 16), 0U};
+constexpr uint8_t oc = om(0, 0, f_i), ol = om(0, 1, f_i), oa = om(2, 0, f_p), m2 = om(2, 2, f_p);
+constexpr std::array<uint8_t, 9> k_ops{0, oc, ol, oa, oa, m2, 3, om(1, 8, f_b), om(1, 4, f_i)};
+constexpr uint8_t to_u8(std::byte val) noexcept { return std::to_integer<uint8_t>(val); }
+constexpr uint32_t tid_ix(auto id) noexcept { return std::bit_cast<uint32_t>(id); }
+constexpr uint8_t tmeta(auto id) { return tid_ix(id) < k_ti.size() ? k_ti[tid_ix(id)] : 0U; }
+static_assert(k_ti.size() == tid_ix(NUM_TYPE_IDS) && offsetof(tdesc, nullable) == 7 &&
+              offsetof(expr_node, on_error) == 1 && tmeta(TIMESTAMP_NANOSECONDS) == tm(chr, 8));
+constexpr tdesc btp(tdesc td) noexcept { return {td.id, td.scale, td.precision}; }
+bool zpad(bptr p0, int lo, int hi) { return std::count(p0 + lo, p0 + hi, std::byte{}) == hi - lo; }
+constexpr bool is_cont(std::byte val) noexcept { return (to_u8(val) & 0xC0U) == 0x80U; }
 constexpr bool valid_type(tdesc const& td) noexcept
 {
-  uint8_t const meta = tmeta(td.id), kind = meta >> 5U, w = meta & 31U;
-  if (kind != k_dec) { return kind != 0U && td.precision == 0U && td.scale == 0; }
-  int const max_p = w == 16U ? 38 : static_cast<int>(w) * 9 / 4;
-  return td.precision >= 1U && td.precision <= max_p && std::abs(int{td.scale}) <= max_p;
+  uint8_t const m0 = tmeta(td.id), kd = m0 >> k_sh, wd = m0 & w_m;
+  if (kd != dec) { return kd != inv && !td.precision && !td.scale; }
+  int const mp = wd == 16U ? 38 : int{wd} * 9 / 4, pr = td.precision;
+  return pr >= 1 && pr <= mp && td.scale >= -pr && td.scale <= mp;
 }
 constexpr uint32_t utf8_lead_len(uint8_t b0, uint8_t b1) noexcept
 {
+  uint32_t const pr = (uint32_t{b0} << 8U) | b1;
   if (b0 < 0x80U || (b0 >= 0xC2U && b0 <= 0xDFU)) { return b0 < 0x80U ? 1U : 2U; }
-  bool const bad3 = (b0 == 0xE0U && b1 < 0xA0U) || (b0 == 0xEDU && b1 > 0x9FU);
-  if (b0 >= 0xE0U && b0 <= 0xEFU) { return bad3 ? 0U : 3U; }
-  bool const bad4 = (b0 == 0xF0U && b1 < 0x90U) || (b0 == 0xF4U && b1 > 0x8FU);
-  return (b0 >= 0xF0U && b0 <= 0xF4U && !bad4) ? 4U : 0U;
-}
-bool valid_utf8(byte_span lits, uint32_t off) noexcept
-{
-  uint32_t len = 0;
-  if ((off & 3U) != 0U || uint64_t{off} + 4ULL > lits.size()) { return false; }
-  std::memcpy(&len, lits.data() + off, 4U);
-  if (uint64_t{off} + 4ULL + len > lits.size()) { return false; }
-  for (uint32_t i = 0, sq = 0; i < len; i += sq) {
-    sq = utf8_lead_len(u8b(lits[off + 4U + i]), i + 1U < len ? u8b(lits[off + 5U + i]) : 0U);
-    bool const ok =
-      sq && i + sq <= len && std::ranges::all_of(lits.subspan(off + 5U + i, sq - 1U), cont1);
-    if (!ok) { return false; }
-  }
-  return true;
+  if ((b0 >> 4U) == 0xEU) { return (pr >= 0xE0A0U && (pr <= 0xED9FU || b0 >= 0xEEU)) ? 3U : 0U; }
+  return (pr >= 0xF090U && pr <= 0xF48FU) ? 4U : 0U;
 }
 struct node_checker {
   tdesc const* tp;
   expr_node const* nd;
   std::span<tdesc const> sc;
-  byte_span lits;
-  tdesc const& ct(expr_node const& n, int i = 0) const { return tp[nd[n.children[i]].type_idx]; }
-  expr_ir_status check_leaf(expr_node const& n, tdesc const& o) const noexcept
+  expr_byte_span lits;
+  std::array<uint64_t, max_expr_ir_literal_bytes / 256U> utf8_seen{};
+  tdesc const& ct(expr_node const& en, int ix) const { return tp[nd[en.children[ix]].type_idx]; }
+  expr_ir_status utf8(uint32_t off) noexcept
   {
-    if (n.op == column_ref) {
-      bool const ok_c = n.imm < sc.size() && valid_type(sc[n.imm]) &&
-                        base_tp(o) == base_tp(sc[n.imm]) && (o.nullable || !sc[n.imm].nullable);
-      return ok_c ? ok : col;
+    uint32_t len = 0;
+    if ((off & 3U) || uint64_t{off} + 4U > lits.size()) { return lit; }
+    if (utf8_seen[off >> 8U] & (1ULL << ((off >> 2U) & 63U))) { return ok; }
+    if (std::memcpy(&len, &lits[off], 4U); uint64_t{off} + 4U + len > lits.size()) { return lit; }
+    for (uint32_t i = 0, sq = 0; i < len; i += sq) {
+      sq = utf8_lead_len(to_u8(lits[off + 4U + i]), i + 1U < len ? to_u8(lits[off + 5U + i]) : 0U);
+      if (!sq || i + sq > len || !std::ranges::all_of(lits.subspan(off + 5U + i, sq - 1U), is_cont))
+        return lit;
     }
-    uint8_t const meta = tmeta(o.id), kind = meta >> 5U, ow = meta & 31U;
-    if (kind == k_dict) { return type; }
-    if ((n.flags & expr_flag_null_literal) != 0U) { return (o.nullable && !n.imm) ? ok : lit; }
-    if (kind == k_str) { return valid_utf8(lits, n.imm) ? ok : lit; }
-    bool const ok_f = !(n.imm & (ow - 1U)) && uint64_t{n.imm} + ow <= lits.size() &&
-                      (kind != k_bool || u8b(lits[n.imm]) <= 1U);
-    return ok_f ? ok : lit;
+    utf8_seen[off >> 8U] |= 1ULL << ((off >> 2U) & 63U);
+    return ok;
   }
-  expr_ir_status check_unary(expr_node const& n, tdesc const& o) const noexcept
+  expr_ir_status check_leaf(expr_node const& en, tdesc const& out) noexcept
   {
-    uint8_t const k = tmeta(ct(n).id) >> 5U;
-    if (n.op == json) {
-      if (k < k_str || (tmeta(o.id) >> 5U) != k_str || !o.nullable) { return type; }
-      return valid_utf8(lits, n.imm) ? ok : lit;
+    if (en.op == column_ref) {
+      bool okc = en.imm < sc.size() && valid_type(sc[en.imm]) && btp(out) == btp(sc[en.imm]);
+      return (okc && (out.nullable || !sc[en.imm].nullable)) ? ok : col;
     }
-    bool const ok_r = n.imm != 0x80000000U && (k == k_num || k == k_dec) && o.id == ct(n).id &&
-                      (o.nullable || (!ct(n).nullable && n.on_error != null_on_error)) &&
-                      (k != k_dec || o.scale == -std::bit_cast<int32_t>(n.imm));
-    return ok_r ? ok : type;
+    uint8_t const m0 = tmeta(out.id), kd = m0 >> k_sh, wd = m0 & w_m;
+    if (kd == dct) { return type; }
+    if ((en.flags & expr_flag_null_literal) != 0U) { return (out.nullable && !en.imm) ? ok : lit; }
+    if (kd == str) { return utf8(en.imm); }
+    bool okf = !(en.imm & (wd - 1U)) && uint64_t{en.imm} + wd <= lits.size();
+    return (okf && (kd != bol || to_u8(lits[en.imm]) <= 1U)) ? ok : lit;
   }
-  expr_ir_status check_nary(expr_node const& n, tdesc const& o) const noexcept
+  expr_ir_status check_unary(expr_node const& en, tdesc const& out) noexcept
   {
-    auto const &a = ct(n), &b = ct(n, 1);
-    if (n.op == if_else) {
-      auto const& c   = ct(n, 2);
-      bool const ok_i = a.id == cudf::type_id::BOOL8 && base_tp(b) == base_tp(o) &&
-                        base_tp(c) == base_tp(o) && (o.nullable || !(b.nullable || c.nullable));
-      return ok_i ? ok : type;
+    auto const& in_t = ct(en, 0);
+    uint8_t const kd = tmeta(in_t.id) >> k_sh;
+    if (en.op == json) return (kd >= str && out.id == STRING && out.nullable) ? utf8(en.imm) : type;
+    if (en.imm == 0x8000'0000U || (kd != num && kd != dec) || out.id != in_t.id) { return type; }
+    if (!out.nullable && (in_t.nullable || en.on_error == null_on_error)) { return type; }
+    int pl = std::bit_cast<int32_t>(en.imm), es = pl < 0 ? 0 : -std::min(-int{in_t.scale}, pl);
+    return (kd != dec || out.scale == es) ? ok : type;
+  }
+  expr_ir_status check_nary(expr_node const& en, tdesc const& out) const noexcept
+  {
+    auto const &lhs = ct(en, 0), &rhs = ct(en, 1);
+    if (en.op == if_else) {
+      bool oki = lhs.id == BOOL8 && btp(rhs) == btp(out) && btp(ct(en, 2)) == btp(out);
+      return (oki && (out.nullable || !(rhs.nullable || ct(en, 2).nullable))) ? ok : type;
     }
-    uint8_t const k = tmeta(a.id) >> 5U;
-    int const s     = n.op == mul ? int{a.scale} + b.scale : std::min(a.scale, b.scale);
-    bool const nok  = o.nullable || !(a.nullable || b.nullable || n.on_error == null_on_error);
-    bool const kok =
-      (k == k_num && !n.flags) || (k == k_dec && std::abs(o.scale - s) <= 38 &&
-                                   (n.op == mul || std::abs(a.scale - b.scale) <= 38));
-    return (nok && a.id == b.id && o.id == a.id && kok) ? ok : type;
+    uint8_t const kd = tmeta(lhs.id) >> k_sh;
+    int const rsc    = en.op == mul ? int{lhs.scale} + rhs.scale : std::min(lhs.scale, rhs.scale);
+    bool okn = out.nullable || !(lhs.nullable || rhs.nullable || en.on_error == null_on_error);
+    bool okd = std::abs(out.scale - rsc) <= (en.op == mul ? 39 : 38) &&
+               (en.op == mul || std::abs(lhs.scale - rhs.scale) <= 38);
+    bool okk = (kd == num && !en.flags) || (kd == dec && okd);
+    return (okn && lhs.id == rhs.id && out.id == lhs.id && okk) ? ok : type;
   }
-  expr_ir_status operator()(expr_node const& n) const noexcept
+  expr_ir_status operator()(expr_node const& en) noexcept
   {
-    auto const& o = tp[n.type_idx];
-    if (n.arity == 0U) { return check_leaf(n, o); }
-    return n.arity == 1U ? check_unary(n, o) : check_nary(n, o);
+    if (en.arity == 0U) { return check_leaf(en, tp[en.type_idx]); }
+    return en.arity == 1U ? check_unary(en, tp[en.type_idx]) : check_nary(en, tp[en.type_idx]);
   }
 };
-expr_ir_status check_layout(byte_span blob) noexcept
+expr_ir_status check_layout(expr_byte_span b0) noexcept
 {
-  auto const* raw = blob.data();
-  if (!raw || blob.size() < 48U || blob.size() > max_expr_ir_bytes) { return bounds; }
-  if (((reinterpret_cast<std::uintptr_t>(raw) | blob.size()) & 15U) != 0U) { return align; }
-  auto const* h = reinterpret_cast<expr_ir_header const*>(raw);
-  auto const s  = static_cast<uint32_t>(blob.size());
-  if (h->magic != expr_ir_magic || h->version != expr_ir_version || h->reserved ||
-      h->total_bytes != s || !h->num_types || h->num_types > max_expr_ir_types || !h->num_nodes ||
-      h->num_nodes > max_expr_ir_nodes || !h->num_outputs || h->num_outputs > max_expr_ir_outputs ||
-      h->literals_bytes > max_expr_ir_literal_bytes) {
+  auto const* raw = b0.data();
+  if (!raw || b0.size() < sizeof(expr_ir_header) || b0.size() > max_expr_ir_bytes) return bounds;
+  if (((reinterpret_cast<std::uintptr_t>(raw) | b0.size()) % expr_ir_align) != 0U) { return align; }
+  auto const& h0 = *reinterpret_cast<expr_ir_header const*>(raw);
+  if (h0.magic != expr_ir_magic || h0.version != expr_ir_version || h0.reserved != 0U ||
+      h0.total_bytes != b0.size() || !h0.num_types || h0.num_types > max_expr_ir_types ||
+      !h0.num_nodes || h0.num_nodes > max_expr_ir_nodes || !h0.num_outputs ||
+      h0.num_outputs > max_expr_ir_outputs || h0.literals_bytes > max_expr_ir_literal_bytes)
     return header;
-  }
-  uint32_t const te = 48U + h->num_types * 8U, nf = al16(te), of = nf + h->num_nodes * 16U;
-  uint32_t const oe = of + h->num_outputs * 2U, lf = al16(oe);
-  bool const ok_s = h->types_offset == 48U && h->nodes_offset == nf && h->outputs_offset == of &&
-                    h->literals_offset == lf && al16(lf + h->literals_bytes) == s &&
-                    zpad(raw, te, nf) && zpad(raw, oe, lf) && zpad(raw, lf + h->literals_bytes, s);
-  return ok_s ? ok : bounds;
+  if (h0 != make_expr_ir_header(h0.num_types, h0.num_nodes, h0.num_outputs, h0.literals_bytes))
+    return bounds;
+  bool zp = zpad(raw, h0.types_offset + h0.num_types * sizeof(tdesc), h0.nodes_offset);
+  bool zo = zpad(raw, h0.outputs_offset + h0.num_outputs * sizeof(uint16_t), h0.literals_offset);
+  return (zp && zo && zpad(raw, h0.literals_offset + h0.literals_bytes, b0.size())) ? ok : bounds;
 }
-expr_ir_status check_env(bptr rn, expr_node const& n, uint32_t idx, uint32_t nt) noexcept
+expr_ir_status check_env(bptr rn, expr_node const& en, uint32_t idx, uint32_t nt) noexcept
 {
-  uint8_t const op_ix = u8b(rn[0]), pol = u8b(rn[1]);
-  if (op_ix == 0U || op_ix >= k_op_meta.size()) { return op; }
-  uint8_t const m = k_op_meta[op_ix];
-  if (pol > 2U || ((m & 64U) == 0U && pol != 0U)) { return policy; }
-  if (n.type_idx >= nt) { return type; }
-  if (n.arity != (m & 3U) || (n.flags & ~(m >> 2 & 15U)) || (!(m & 128U) && n.imm)) { return dag; }
+  uint8_t const op_ix = to_u8(rn[0]), pol = to_u8(rn[1]);
+  if (op_ix == 0U || op_ix >= k_ops.size()) { return op; }
+  uint8_t const meta = k_ops[op_ix], fl_m = (meta >> 2U) & f_m;
+  if (pol > 2U || (!(meta & f_p) && pol != 0U)) { return policy; }
+  if (en.type_idx >= nt) { return type; }
+  if (en.arity != (meta & a_m) || (en.flags & ~fl_m) || (!(meta & f_i) && en.imm)) { return dag; }
   for (uint8_t k = 0; k < 3U; ++k)
-    if (k < n.arity ? n.children[k] >= idx : n.children[k] != no_expr_node) { return dag; }
+    if (k < en.arity ? en.children[k] >= idx : en.children[k] != no_expr_node) { return dag; }
   return ok;
 }
 }  // namespace
-std::size_t expr_ir_builder::fixed_width(cudf::type_id id) noexcept { return tmeta(id) & 31U; }
-expr_ir_status validate_expr_ir(std::span<std::byte const> blob,
-                                std::span<expr_type_desc const> input_schema) noexcept
+int expr_ir_builder::fw(cudf::type_id id) noexcept { return tmeta(id) & w_m; }
+expr_ir_status validate_expr_ir(expr_byte_span b0, std::span<tdesc const> s0) noexcept
 {
-  if (auto const st = check_layout(blob); st != ok) { return st; }
-  auto const* raw = blob.data();
-  auto const* h   = reinterpret_cast<expr_ir_header const*>(raw);
-  auto const* tp  = reinterpret_cast<tdesc const*>(raw + 48U);
-  auto const* nd  = reinterpret_cast<expr_node const*>(raw + h->nodes_offset);
-  auto const* ou  = reinterpret_cast<uint16_t const*>(raw + h->outputs_offset);
-  for (uint32_t i = 0; i < h->num_types; ++i)
-    if (u8b(raw[48U + i * 8U + 7U]) > 1U || !valid_type(tp[i])) { return type; }
-  node_checker const chk{tp, nd, input_schema, {raw + h->literals_offset, h->literals_bytes}};
-  for (uint32_t i = 0; i < h->num_nodes; ++i) {
-    auto const s = check_env(raw + h->nodes_offset + i * 16U, nd[i], i, h->num_types);
-    if (auto const r = s != ok ? s : chk(nd[i]); r != ok) { return r; }
+  if (auto const st = check_layout(b0); st != ok) { return st; }
+  auto const* raw   = b0.data();
+  auto const& hd    = *reinterpret_cast<expr_ir_header const*>(raw);
+  auto const* tp    = reinterpret_cast<tdesc const*>(raw + hd.types_offset);
+  auto const* nodes = reinterpret_cast<expr_node const*>(raw + hd.nodes_offset);
+  for (uint32_t i = 0; i < hd.num_types; ++i)
+    if (to_u8(*reinterpret_cast<bptr>(&tp[i].nullable)) > 1U || !valid_type(tp[i])) { return type; }
+  node_checker chk{tp, nodes, s0, {raw + hd.literals_offset, hd.literals_bytes}};
+  for (uint32_t i = 0; i < hd.num_nodes; ++i) {
+    auto env = check_env(raw + hd.nodes_offset + i * sizeof(expr_node), nodes[i], i, hd.num_types);
+    if (auto const res = env != ok ? env : chk(nodes[i]); res != ok) { return res; }
   }
-  bool const ok_o = std::all_of(ou, ou + h->num_outputs, [h](auto x) { return x < h->num_nodes; });
-  return ok_o ? ok : bounds;
+  auto const* os = reinterpret_cast<uint16_t const*>(raw + hd.outputs_offset);
+  return std::ranges::max(std::span{os, hd.num_outputs}) < hd.num_nodes ? ok : bounds;
 }
-}  // namespace cudf_spark
+}  // namespace cudf_spark_jni
