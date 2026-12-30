@@ -213,7 +213,10 @@ public class ParquetFooter implements AutoCloseable {
   /**
    * Read a parquet footer from a buffer and filter it like the java code would. The buffer
    * should only include the footer itself. This includes filtering out row groups that do
-   * not fall within the partition and pruning columns that are not needed.
+   * not fall within the partition and pruning columns that are not needed. If multiple file
+   * fields match the same case-insensitive request, row groups are still filtered by range,
+   * but column pruning is skipped. The full file schema and all chunks in the retained row
+   * groups let the caller resolve the original schema and report the ambiguity.
    * @param buffer the buffer to parse the footer out from.
    * @param partOffset for a split the start of the split
    * @param partLength the length of the split
