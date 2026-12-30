@@ -297,6 +297,10 @@ struct AsyncOperationChecker {
               bool expect_counting,
               bool expect_async)
   {
+    if (expect_async) {
+      (void)spark_binary_operation(lhs, rhs, kind, stream);
+      stream.synchronize();
+    }
     auto temporary_checked = make_checked_resource();
     auto output_checked    = make_checked_resource();
     auto temporary_mr      = rmm::mr::statistics_resource_adaptor{temporary_checked};
@@ -342,13 +346,6 @@ TEST_F(Predicates, SingleOperandMaskSkipsCounting)
   col<bool> all_null_expected({false, false, false, false}, {0, 0, 0, 0});
   col<float> coalesce_valid_expected{1, 2, 3, 2};
 
-  // Warm up kernel instantiations before holding the stream with a host callback.
-  (void)spark_binary_operation(nullable, non_null, op::LESS, stream);
-  (void)spark_binary_operation(nullable, scalar, op::EQUAL_NULL_SAFE, stream);
-  (void)spark_binary_operation(nullable, spark_scalar{scalar, true}, op::LESS, stream);
-  (void)spark_binary_operation(
-    nullable, spark_scalar{null_scalar, false}, op::EQUAL_NULL_SAFE, stream);
-  (void)spark_binary_operation(nullable, spark_scalar{scalar, true}, op::COALESCE, stream);
   cudf::test::get_default_stream().sync();
   stream.synchronize();
 
