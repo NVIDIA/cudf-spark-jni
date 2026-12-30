@@ -73,10 +73,8 @@ constexpr uint32_t align_expr_ir(uint64_t x0) { return (x0 + 15U) & ~uint64_t{ex
 constexpr expr_ir_header make_expr_ir_header(uint32_t nt, uint32_t nn, uint32_t no, uint32_t lb)
 {
   uint32_t const nodes_off = align_expr_ir(sizeof(expr_ir_header) + nt * sizeof(expr_type_desc));
-  uint32_t const of0       = nodes_off + nn * sizeof(expr_node);
-  uint32_t const lf0       = align_expr_ir(of0 + no * sizeof(uint16_t));
-  return {.version         = expr_ir_version,
-          .total_bytes     = align_expr_ir(lf0 + lb),
+  uint32_t const of0 = nodes_off + nn * sizeof(expr_node), lf0 = align_expr_ir(of0 + no * 2U);
+  return {.total_bytes     = align_expr_ir(lf0 + lb),
           .num_types       = nt,
           .num_nodes       = nn,
           .num_outputs     = no,
@@ -94,13 +92,13 @@ class expr_ir_builder {
   using enum expr_opcode;
   using ids  = std::initializer_list<uint16_t>;
   using td_t = expr_type_desc;
-  using ep_t = error_policy;
   uint32_t pool_string(std::string_view sv)
   {
     auto const len = static_cast<uint32_t>(sv.size());
     return pool(std::as_bytes(std::span{&len, 1}), std::as_bytes(std::span{sv}));
   }
-  uint16_t add_node(expr_opcode op, ids ch, td_t td, ep_t pl = {}, uint8_t fl = 0, uint32_t im = 0)
+  uint16_t add_node(
+    expr_opcode op, ids ch, td_t td, error_policy pl = {}, uint8_t fl = 0, uint32_t im = 0)
   {
     require(ch.size() <= 3U && (ch.size() == 0U || std::ranges::max(ch) < nodes_.size()), "Child");
     expr_node nd{.op = op, .on_error = pl, .arity = uint8_t(ch.size()), .flags = fl, .imm = im};
@@ -148,13 +146,13 @@ class expr_ir_builder {
     std::size_t const sz = h0.size() + t0.size();
     require((req_w < 0 || int(h0.size()) == req_w) && sz <= max_expr_ir_literal_bytes, "Literal");
     for (uint32_t k = 0; k + sz <= lits_.size(); k += expr_ir_align)
-      if (std::equal(h0.begin(), h0.end(), &lits_[k]) &&
-          std::equal(t0.begin(), t0.end(), &lits_[k + h0.size()]))
+      if (std::equal(h0.begin(), h0.end(), lits_.data() + k) &&
+          std::equal(t0.begin(), t0.end(), lits_.data() + k + h0.size()))
         return k;
     uint32_t const off = align_expr_ir(lits_.size());
     require(uint64_t{off} + sz <= max_expr_ir_literal_bytes, "Literal overflow");
     lits_.resize(off + sz);
-    std::copy_n(t0.data(), t0.size(), std::copy_n(h0.data(), h0.size(), &lits_[off]));
+    std::copy_n(t0.data(), t0.size(), std::copy_n(h0.data(), h0.size(), lits_.data() + off));
     return off;
   }
   std::vector<td_t> types_{};

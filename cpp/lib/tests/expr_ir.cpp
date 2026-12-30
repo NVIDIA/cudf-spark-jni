@@ -38,7 +38,7 @@ auto bump(int dn = 0) noexcept
   static std::atomic<int> cn{0};
   return cn.fetch_add(dn);
 }
-auto* chk_p(auto* p0, std::size_t) { return p0 ? p0 : throw std::bad_alloc{}; }
+auto* chk_p(auto* p0, int) { return p0 ? p0 : throw std::bad_alloc{}; }
 using namespace cudf_spark_jni;
 using enum cudf::type_id;
 using enum error_policy;
@@ -56,7 +56,8 @@ using wm = std::tuple<uint32_t, uint8_t, expr_ir_status>;
 expr_ir_status cv(expr_byte_span s0) { return validate_expr_ir(s0, k_sc); }
 TEST(ExprIrTest, BuilderDedupLimitsUtf8MemoizationAndValidation)
 {
-  expr_ir_builder ir, c0;
+  expr_ir_builder ir, c0, d0, d1;
+  auto d7 = d0.add_literal(7, ti) | d0.add_literal(7, ti) | d1.pool_string("") | d1.pool_string("");
   for (uint32_t i = 0; i < k_sc.size(); ++i)
     (void)ir.add_node(column_ref, {}, k_sc[i], {}, 0, i);
   auto k2 = ir.add_literal(2, tki), m1 = ir.add_node(mul, {0, k2}, ti, null_on_error);
@@ -90,8 +91,7 @@ TEST(ExprIrTest, BuilderDedupLimitsUtf8MemoizationAndValidation)
   auto z0 = nf + nl * 16, zj = nf + js * 16, zr = nf + r0 * 16, zm = nf + m1 * 16;
   auto zs = nf + st * 16, z4 = nf + r4 * 16, zn = nf + rn * 16, z2 = nf + k2 * 16;
   constexpr auto hd = header, bd = bounds, tp = type, pl = policy, dg = dag, cl = col, lt = lit;
-  auto cw = [mb, rn = std::mt19937_64{0x5781'2026ULL}]<std::size_t N>(wm const(&ms)[N],
-                                                                      int fz = 0) mutable {
+  auto cw = [mb, rn = std::mt19937_64{1U}]<std::size_t N>(wm const(&ms)[N], int fz = 0) mutable {
     for (std::size_t i = 0; i < N + std::size_t(fz); ++i) {
       auto [mp, mv, me] = i < N ? ms[i] : wm{rn() % mb.size(), 1 + rn() % 9, ok};
       auto const prev   = mb[mp];
@@ -116,27 +116,15 @@ TEST(ExprIrTest, BuilderDedupLimitsUtf8MemoizationAndValidation)
   cw({{z0 + 12, 16, lt}, {zj + 12, 99, lt}, {lf + 64, 2, lt}, {zl + 12, 1, dg}, {zl + 8, sl, dg}});
   cw({{uint32_t(mb.size() - 1), 1, bd}, {zr + 15, 0x80, tp}, {ls + 8, 0x20, lt}, {nf + 4, 99, tp}});
   cw({{ls + 9, 0xC2, lt}, {ls + 7, 0xC0, lt}, {ls + 7, 0xED, lt}, {nf + 12, 99, cl}, {24, 64, bd}});
-  cw({{156, 1, tp},
-      {ls, 99, lt},
-      {8, 16, hd},
-      {12, 0, hd},
-      {13, 1, hd},
-      {16, 0, hd},
-      {17, 2, hd},
-      {nf, 9, op},
-      {0, 0, hd},
-      {4, 2, hd}},
-     1'000);
-  EXPECT_EQ(bump(), a0);
+  cw({{156, 1, tp}, {ls, 99, lt}, {8, 16, hd}, {12, 0, hd}, {13, 1, hd}, {16, 0, hd}, {17, 2, hd}});
+  cw({{nf, 9, op}, {0, 0, hd}, {4, 2, hd}}, 1'000);
+  EXPECT_TRUE(bump() == a0 && !d7);
 }
 }  // namespace
 #if defined(__SANITIZE_ADDRESS__)
 extern "C" void __sanitizer_malloc_hook(void const volatile*, std::size_t) noexcept { bump(1); }
 #else
-void* operator new(std::size_t sz)
-{
-  return chk_p(std::malloc(sz ? sz : 1U), std::size_t(bump(1)));
-}
+void* operator new(std::size_t sz) { return chk_p(std::malloc(sz ? sz : 1U), bump(1)); }
 void operator delete(void* p0) noexcept { std::free(p0); }
 void operator delete(void* p0, std::size_t) noexcept { std::free(p0); }
 #endif
