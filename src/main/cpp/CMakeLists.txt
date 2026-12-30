@@ -429,6 +429,8 @@ set_target_properties(
              CUDA_RUNTIME_LIBRARY Static
 )
 
+list(APPEND CUDF_CXX_FLAGS -Wshadow -Wnon-virtual-dtor -Woverloaded-virtual)
+
 target_compile_options(
   cudf_spark_jni PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CUDF_CXX_FLAGS}>"
                            "$<$<COMPILE_LANGUAGE:CUDA>:${CUDF_CUDA_FLAGS}>"
