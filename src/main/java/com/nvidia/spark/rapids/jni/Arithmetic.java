@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -107,6 +107,9 @@ public class Arithmetic {
 
   /**
    * Rounds all the values in a column to the specified number of decimal places.
+   *
+   * For FLOAT32 with nonzero decimalPlaces, zero results are always positive.
+   * FLOAT32 at zero decimal places and FLOAT64 do not normalize negative zero.
    *
    * @param input         Column of values to be rounded
    * @param decimalPlaces Number of decimal places to round to. If negative, this

@@ -20,6 +20,7 @@
 #include <cudf_test/memory_resource_utilities.hpp>
 
 #include <cudf/column/column_factories.hpp>
+#include <cudf/column/column_view.hpp>
 #include <cudf/copying.hpp>
 #include <cudf/fixed_point/fixed_point.hpp>
 #include <cudf/scalar/scalar_factories.hpp>
@@ -39,6 +40,7 @@
 #include <cudf_spark/multiply.hpp>
 #include <cudf_spark/round_float.hpp>
 
+#include <bit>
 #include <chrono>
 #include <cstdint>
 #include <limits>
@@ -353,7 +355,39 @@ TEST_F(NativeRoundTests, IntegralHalfUpHalfEvenAndAnsiOverflow)
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*bround_ok, expected);
 }
 
-TEST_F(NativeRoundTests, FloatDoubleAndFixedPointRounding)
+TEST_F(NativeRoundTests, FloatScaleMidpoints)
+{
+  using floats = cudf::test::fixed_width_column_wrapper<float>;
+  // Adjacent floats straddle 2.5e38. Scaling in FLOAT makes the lower one look like a tie.
+  auto const below = std::bit_cast<float>(0x7f3c143fu);
+  auto const above = std::bit_cast<float>(0x7f3c1440u);
+  floats large({below, above, -below, -above});
+  floats expected({2e38f, 3e38f, -2e38f, -3e38f});
+
+  // Rounding to 7.038531e-26 must return the original float. A one-ULP error in the
+  // scale factor can push the result across the midpoint to the next float.
+  auto const small = std::bit_cast<float>(0x15ae43fdu);
+  floats tiny({small, -small});
+  for (auto mode : {cudf::rounding_method::HALF_UP, cudf::rounding_method::HALF_EVEN}) {
+    auto rounded_large = cudf_spark_jni::round(large, -38, mode);
+    auto rounded_tiny  = cudf_spark_jni::round(tiny, 32, mode);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*rounded_large, expected);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*rounded_tiny, tiny);
+  }
+}
+
+TEST_F(NativeRoundTests, FloatHalfEvenTiesAndSignedZero)
+{
+  cudf::test::fixed_width_column_wrapper<float> input({0.5e6f, -0.5e6f, 1.5e6f, 2.5e6f});
+  cudf::test::fixed_width_column_wrapper<float> const expected({0.0f, 0.0f, 2e6f, 2e6f});
+  auto result = cudf_spark_jni::round(input, -6, cudf::rounding_method::HALF_EVEN);
+  // Both signs of the tie at half a step must round to positive zero.
+  auto const bits = cudf::data_type{cudf::type_id::UINT32};
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(cudf::bit_cast(result->view(), bits),
+                                 cudf::bit_cast(expected, bits));
+}
+
+TEST_F(NativeRoundTests, DoubleAndFixedPointRounding)
 {
   cudf::test::fixed_width_column_wrapper<double> doubles({1.5, 2.5, 1.35, -1.5}, {1, 1, 0, 1});
 

@@ -140,15 +140,24 @@ public class ArithmeticTest {
   }
 
   private static void assertFloatRound(int scale, RoundMode mode, float... values) {
+    float[] expected = new float[values.length];
+    for (int i = 0; i < values.length; ++i) {
+      // Match Spark's RoundBase, including the sign of zero.
+      expected[i] = Float.isFinite(values[i]) ? BigDecimal.valueOf(values[i])
+          .setScale(scale, RoundingMode.valueOf(mode.name())).floatValue() : values[i];
+    }
+    assertFloatRoundBits(scale, mode, values, expected);
+  }
+
+  private static void assertFloatRoundBits(int scale, RoundMode mode, float[] values,
+      float[] expected) {
     try (ColumnVector input = ColumnVector.fromFloats(values);
          ColumnVector result = Arithmetic.round(input, scale, mode);
          HostColumnVector host = result.copyToHost()) {
       for (int i = 0; i < values.length; ++i) {
-        // Match Spark's RoundBase, including the sign of zero.
-        float expected = Float.isFinite(values[i]) ? BigDecimal.valueOf(values[i])
-            .setScale(scale, RoundingMode.valueOf(mode.name())).floatValue() : values[i];
-        Assertions.assertEquals(Float.floatToIntBits(expected),
-            Float.floatToIntBits(host.getFloat(i)), "input=" + values[i] + ", scale=" + scale);
+        Assertions.assertEquals(Float.floatToIntBits(expected[i]),
+            Float.floatToIntBits(host.getFloat(i)),
+            "input=" + values[i] + ", scale=" + scale + ", mode=" + mode);
       }
     }
   }
@@ -163,6 +172,7 @@ public class ArithmeticTest {
         below, above, -below, -above, 5e37f, -5e37f, Math.nextUp(5e37f),
         Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY);
     assertFloatRound(-1, RoundMode.HALF_UP, 35000004f, -35000004f, 25f, -25f);
+    assertFloatRound(-6, RoundMode.HALF_UP, 1500000f, -1500000f);
   }
 
   @Test
@@ -173,7 +183,8 @@ public class ArithmeticTest {
     assertFloatRound(-14, RoundMode.HALF_EVEN, below, above, -below, -above);
     // The nearest double reciprocals of 1e5 and 1e6 err in opposite directions.
     assertFloatRound(-5, RoundMode.HALF_EVEN, 650000f, -650000f, 750000f, -750000f);
-    assertFloatRound(-6, RoundMode.HALF_EVEN, 1500000f, -1500000f, 2500000f, -2500000f);
+    assertFloatRound(-6, RoundMode.HALF_EVEN,
+        500000f, -500000f, 1500000f, -1500000f, 2500000f, -2500000f);
   }
 
   @Test
@@ -184,6 +195,11 @@ public class ArithmeticTest {
     assertFloatRound(10, RoundMode.HALF_UP, below, -below, Math.nextUp(below), -1e-12f);
     assertFloatRound(10, RoundMode.HALF_EVEN, above, -above, Math.nextDown(above), -1e-12f);
     assertFloatRound(1, RoundMode.HALF_EVEN, 1.25f, 1.75f, -1.25f, -1.75f);
+    // The rounded decimal lies just below the midpoint between two adjacent floats.
+    float small = Float.intBitsToFloat(0x15ae43fd);
+    for (RoundMode mode : RoundMode.values()) {
+      assertFloatRound(32, mode, small, -small, Math.nextUp(small));
+    }
     // The scale factor itself overflows float, even when the rounded result is finite.
     assertFloatRound(39, RoundMode.HALF_UP, Float.MIN_VALUE, Float.MIN_NORMAL, Float.MAX_VALUE);
   }
@@ -193,9 +209,31 @@ public class ArithmeticTest {
     float[] values = {Float.intBitsToFloat(3), -Float.intBitsToFloat(4), Float.MIN_VALUE,
         -Float.MIN_NORMAL, -0.0f, Float.MAX_VALUE, Float.NaN, Float.NEGATIVE_INFINITY};
     for (RoundMode mode : RoundMode.values()) {
+      // The rounded magnitude 3.403e38 overflows FLOAT for both signs.
+      assertFloatRound(-35, mode, Float.MAX_VALUE, -Float.MAX_VALUE);
       assertFloatRound(44, mode, values);
       assertFloatRound(309, mode, values);
       assertFloatRound(-309, mode, values);
+    }
+  }
+
+  @Test
+  void roundFloatExtremeScales() {
+    // Avoid asking BigDecimal to materialize a power of ten with billions of digits.
+    float[] values = {Float.MAX_VALUE, -Float.MAX_VALUE, Float.MIN_VALUE, -Float.MIN_VALUE};
+    for (RoundMode mode : RoundMode.values()) {
+      assertFloatRoundBits(Integer.MIN_VALUE, mode, values, new float[values.length]);
+      assertFloatRoundBits(Integer.MAX_VALUE, mode, values, values);
+    }
+  }
+
+  @Test
+  void roundFloatSignedZero() {
+    float[] values = {-0.0f, -0.01f};
+    for (RoundMode mode : RoundMode.values()) {
+      assertFloatRoundBits(0, mode, values, new float[] {-0.0f, -0.0f});
+      assertFloatRound(-1, mode, values);
+      assertFloatRound(1, mode, values);
     }
   }
 
