@@ -29,6 +29,7 @@
 #include <cudf/strings/detail/utilities.cuh>
 #include <cudf/strings/string_view.cuh>
 #include <cudf/transform.hpp>
+#include <cudf/utilities/bit.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 
 #include <rmm/exec_policy.hpp>
@@ -134,7 +135,7 @@ __device__ cuda::std::pair<bool, string_view::const_iterator> skip_and_validate_
 
       // Validate it isn't a whitespace or control unicode character.
       if ((c >= 0xc280 && c <= 0xc2a0) || c == 0xe19a80 || (c >= 0xe28080 && c <= 0xe2808a) ||
-          c == 0xe280af || c == 0xe280a8 || c == 0xe2819f || c == 0xe38080) {
+          c == 0xe280af || c == 0xe280a8 || c == 0xe280a9 || c == 0xe2819f || c == 0xe38080) {
         return {false, iter};
       }
     } else {
@@ -278,12 +279,8 @@ bool __device__ validate_domain_name(string_view name)
     auto const c = *iter;
     if (!is_alphanum(c) && c != '-' && c != '.') { return false; }
 
-    // the final section can't start with a digit
-    if (last_was_period && c >= '0' && c <= '9') {
-      numeric_start = true;
-    } else {
-      numeric_start = false;
-    }
+    // Only labels after the first are restricted, and a trailing dot keeps the last label.
+    if (last_was_period) { numeric_start = is_numeric(c); }
 
     if (c == '-') {
       if (last_was_period || iter == name.begin() || iter == --name.end()) { return false; }
@@ -901,7 +898,9 @@ std::unique_ptr<column> parse_uri(strings_column_view const& input,
                              std::move(null_mask));
 }
 
-void validate_input_uris(strings_column_view const& input, cuda::stream_ref stream)
+void validate_input_uris(strings_column_view const& input,
+                         cuda::stream_ref stream,
+                         strings_column_view const& query_match = {})
 {
   if (input.size() == 0) { return; }
 
@@ -912,13 +911,17 @@ void validate_input_uris(strings_column_view const& input, cuda::stream_ref stre
   auto validity_flags = cuda::device_buffer<bool>(
     stream, cudf::get_current_device_resource_ref(), input.size(), cuda::no_init);
 
+  auto const key_mask   = query_match.null_mask();
+  auto const key_offset = query_match.offset();
   thrust::tabulate(
     rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
     validity_flags.begin(),
     validity_flags.end(),
-    cuda::proclaim_return_type<bool>([input = *d_strings] __device__(cudf::size_type row_idx) {
+    cuda::proclaim_return_type<bool>([=, input = *d_strings] __device__(cudf::size_type row_idx) {
       // Input nulls remain null
       if (input.is_null(row_idx)) { return false; }
+      // Spark returns null without validating the URI when the query key is null.
+      if (key_mask && !bit_is_set(key_mask, row_idx + key_offset)) { return true; }
 
       auto const in_string = input.element<string_view>(row_idx);
       auto const uri =
@@ -933,7 +936,7 @@ void validate_input_uris(strings_column_view const& input, cuda::stream_ref stre
   // Create validation column for throw_row_error_if_any
   auto validation_column = std::make_unique<column>(
     std::move(validity_flags),
-    null_count > 0 ? std::move(*validation_mask.release())
+    null_count > 0 ? std::move(*validation_mask)
                    : cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED, stream),
     null_count);
   throw_row_error_if_any(input.parent(), validation_column->view(), stream);
@@ -998,7 +1001,7 @@ std::unique_ptr<cudf::column> parse_uri_to_query(cudf::strings_column_view const
   SRJ_FUNC_RANGE();
   JNI_EXPECTS(input.size() == query_match.size(), "Query column must be the same size as input!");
 
-  if (ansi_mode) { detail::validate_input_uris(input, stream); }
+  if (ansi_mode) { detail::validate_input_uris(input, stream, query_match); }
   return detail::parse_uri(input, detail::URI_chunks::QUERY, query_match, stream, mr);
 }
 

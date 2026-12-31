@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023-2026, NVIDIA CORPORATION.
+ * Copyright (c) 2023-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -296,6 +296,28 @@ public class ParseURITest {
   }
 
   @Test
+  void parseURIQueryWithNullKeyAnsiTest() {
+    try (ColumnVector urls = ColumnVector.fromStrings("http://", "http://h/?a=1", null);
+         ColumnVector keys = ColumnVector.fromStrings(null, "a", "a");
+         ColumnVector result = ParseURI.parseURIQueryWithColumn(urls, keys, true);
+         ColumnVector expected = ColumnVector.fromStrings(null, "1", null)) {
+      AssertUtils.assertColumnsAreEqual(expected, result);
+    }
+
+    try (ColumnVector urls = ColumnVector.fromStrings("http://", "http://[::G]/p");
+         ColumnVector keys = ColumnVector.fromStrings(null, "a")) {
+      ExceptionWithRowIndex error = assertThrows(ExceptionWithRowIndex.class,
+          () -> ParseURI.parseURIQueryWithColumn(urls, keys, true).close());
+      assertEquals(1, error.getRowIndex());
+    }
+  }
+
+  @Test
+  void parseURIQueryWithEmbeddedNulKeyTest() {
+    testQuery(new String[]{"http://example.com/?a=1"}, "a\0b");
+  }
+
+  @Test
   void parseURIEdgeCasesTest() {
     String[] testData = {
       "http://user@[::1]:8080/p?q=1", "http://@host/p", "http://@[::1]:80/p",
@@ -303,6 +325,8 @@ public class ParseURITest {
       "http://host:abc/p", "http://user@host:x/p?y=1", "http://host:/p",
       "http://host:65536/p", "http://host:2147483647/p", "http://host:2147483648/p",
       "http://host:0000000000000001/p", "http://host:%31/p", "http://host:１２/p",
+      "http://a.1b./p", "http://a.1./p", "http://1.2.3.4./p",
+      "http://1/p", "http://1./p", "http://a.1b.c./p", "http://1.2.3.4/p",
       "http://[::1]:x/p", "http://[::1]:2147483648/p", "http://[::1]:/p",
       "http://[::G]/p", "http://[::F]/p", "http://host:[/p",
       "http://h/p?q=\"1\"", "http://h/p?q=%221%22", "p?a=b:c", "?a=b:c",
@@ -320,7 +344,7 @@ public class ParseURITest {
   @Test
   void parseURIEdgeCasesAnsiTest() {
     for (String invalid : new String[]{"http://[::1]:x/p", "http://[::G]/p",
-        "http://h/p?q=\"1\"", "http://", "http://user@[1%eth0]/p"}) {
+        "http://h/p?q=\"1\"", "http://", "http://user@[1%eth0]/p", "http://host/p?q=a\u2029b"}) {
       try (ColumnVector urls = ColumnVector.fromStrings("http://user@[::1]:8080/p",
           "p?a=b:c", "http://host:abc/p", "http://host:2147483648/p", invalid)) {
         ExceptionWithRowIndex error = assertThrows(ExceptionWithRowIndex.class,
@@ -463,6 +487,9 @@ public class ParseURITest {
   @Test
   void parseURIUTF8Test() {
     String[] testData = {
+      "http://host/p?q=a\u2029b",
+      "http://host/a\u2029b",
+      "http://host/a%E2%80%A9b",
       "https:// /path/to/file",
       "https://nvidia.com/%4EV%49%44%49%41",
       "http://%77%77%77.%4EV%49%44%49%41.com",
