@@ -378,7 +378,6 @@ add_library(
   src/hex.cu
   src/hash/HashJni.cpp
   src/hash/hive_hash.cu
-  src/hash/murmur_hash.cu
   src/hash/sha.cpp
   src/hash/xxhash64.cu
   src/histogram.cu

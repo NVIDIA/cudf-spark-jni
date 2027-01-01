@@ -38,6 +38,7 @@
 #include <cudf_spark/decimal_utils.hpp>
 #include <cudf_spark/get_json_object.hpp>
 #include <cudf_spark/multiply.hpp>
+#include <cudf_spark/murmur_hash.hpp>
 #include <cudf_spark/round_float.hpp>
 #include <gtest/gtest.h>
 
@@ -289,6 +290,25 @@ TEST_F(OomFaultInjection, SelectFirstTrueIndex)
   cudf::table_view const predicates{{input}};
   sweep([this, &predicates](auto... output_mr) {
     return cudf_spark_jni::select_first_true_index(predicates, stream, output_mr...);
+  });
+}
+
+TEST_F(OomFaultInjection, MurmurHash3FastPath)
+{
+  cudf::test::fixed_width_column_wrapper<int32_t> k0({1, 2, 3}, {true, false, true});
+  cudf::test::fixed_width_column_wrapper<int64_t> k1({10, 20, 30}, {true, true, false});
+  cudf::table_view const keys{{k0, k1}};
+  sweep([this, &keys](auto... output_mr) {
+    return cudf_spark_jni::murmur_hash3_32_pmod(keys, 64, 42, stream, output_mr...);
+  });
+}
+
+TEST_F(OomFaultInjection, MurmurHash3)
+{
+  cudf::test::strings_column_wrapper keys({"a", "bc", "def"}, {true, false, true});
+  cudf::table_view const table{{keys, keys, keys}};
+  sweep([this, &table](auto... output_mr) {
+    return cudf_spark_jni::murmur_hash3_32_pmod(table, 200, 42, stream, output_mr...);
   });
 }
 
