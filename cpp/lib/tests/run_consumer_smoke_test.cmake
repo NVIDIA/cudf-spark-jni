@@ -22,7 +22,7 @@ endif()
 # exported CMake config/targets contain no hardcoded install-staging paths.
 file(RENAME "${_stage_dir}" "${_reloc_dir}")
 
-# Verify the exact 8-header public allowlist and confirm private headers were not installed.
+# Verify the exact 9-header public allowlist and confirm private headers were not installed.
 set(_expected_headers
   case_when.hpp
   decimal_utils.hpp
@@ -31,6 +31,7 @@ set(_expected_headers
   get_json_object.hpp
   json_path.hpp
   multiply.hpp
+  murmur_hash.hpp
   round_float.hpp
 )
 file(GLOB _installed_paths RELATIVE "${_reloc_dir}/include/cudf_spark"
@@ -59,6 +60,7 @@ file(WRITE "${_src_dir}/main.cpp" [=[
 #include <cudf_spark/get_json_object.hpp>
 #include <cudf_spark/json_path.hpp>
 #include <cudf_spark/multiply.hpp>
+#include <cudf_spark/murmur_hash.hpp>
 #include <cudf_spark/round_float.hpp>
 
 #include <cudf/column/column_factories.hpp>
@@ -92,6 +94,9 @@ int main()
   auto predicate = cudf::make_empty_column(cudf::type_id::BOOL8);
   auto indices = cudf_spark_jni::select_first_true_index(cudf::table_view{{predicate->view()}});
   if (indices->size() != 0 || indices->type().id() != cudf::type_id::INT32) { return 6; }
+
+  auto hash_pmod = cudf_spark_jni::murmur_hash3_32_pmod(cudf::table_view{{empty_i32->view()}}, 64, 42);
+  if (hash_pmod->size() != 0 || hash_pmod->type().id() != cudf::type_id::INT32) { return 8; }
   return 0;
 }
 ]=])

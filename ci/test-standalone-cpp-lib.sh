@@ -113,6 +113,7 @@ public_headers=(
   get_json_object.hpp
   json_path.hpp
   multiply.hpp
+  murmur_hash.hpp
   round_float.hpp
 )
 
@@ -148,6 +149,7 @@ EOF
 #include <cudf_spark/get_json_object.hpp>
 #include <cudf_spark/json_path.hpp>
 #include <cudf_spark/multiply.hpp>
+#include <cudf_spark/murmur_hash.hpp>
 #include <cudf_spark/round_float.hpp>
 
 #include <cudf/column/column_factories.hpp>
@@ -233,6 +235,34 @@ int main()
   auto index = cudf::get_element(*indices, 0, stream);
   if (static_cast<cudf::numeric_scalar<int32_t> const&>(*index).value(stream) != 1) { return 18; }
 
+  // 4. MurmurHash3 + fused pmod on non-empty GPU keys
+  auto hashes =
+    cudf_spark_jni::murmur_hash3_32(cudf::table_view{{lhs->view(), rhs->view()}}, 42, stream);
+  auto pmod64 = cudf_spark_jni::murmur_hash3_32_pmod(
+    cudf::table_view{{lhs->view(), rhs->view()}}, 64, 42, stream);
+  if (hashes->size() != 2 || pmod64->size() != 2) { return 20; }
+  std::vector<int32_t> hashes_host(2, 0);
+  std::vector<int32_t> pmod_host(2, 0);
+  if (cudaMemcpyAsync(hashes_host.data(),
+                      hashes->view().data<int32_t>(),
+                      hashes_host.size() * sizeof(int32_t),
+                      cudaMemcpyDefault,
+                      stream.get()) != cudaSuccess) {
+    return 21;
+  }
+  if (cudaMemcpyAsync(pmod_host.data(),
+                      pmod64->view().data<int32_t>(),
+                      pmod_host.size() * sizeof(int32_t),
+                      cudaMemcpyDefault,
+                      stream.get()) != cudaSuccess) {
+    return 22;
+  }
+  stream.sync();
+  for (std::size_t i = 0; i < hashes_host.size(); ++i) {
+    int32_t const expected_pmod = ((hashes_host[i] % 64) + 64) % 64;
+    if (pmod_host[i] != expected_pmod) { return 23; }
+  }
+
   return 0;
 }
 EOF
@@ -249,7 +279,7 @@ verify_installed_manifest() {
     echo "  Actual:   $actual" >&2
     exit 1
   fi
-  for forbidden in utilities.hpp definitions.hpp nvtx_ranges.hpp; do
+  for forbidden in utilities.hpp definitions.hpp nvtx_ranges.hpp hash_common.cuh murmur_hash.cuh; do
     if [[ -n "$(find "$prefix/include" -name "$forbidden" -print -quit)" ]]; then
       echo "ERROR: Private header $forbidden leaked into install prefix $prefix" >&2
       exit 1
