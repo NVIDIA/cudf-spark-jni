@@ -16,12 +16,15 @@
 
 #include <cudf_test/base_fixture.hpp>
 #include <cudf_test/column_wrapper.hpp>
+#include <cudf_test/cudf_gtest.hpp>
 #include <cudf_test/default_stream.hpp>
 #include <cudf_test/memory_resource_utilities.hpp>
 
 #include <cudf/column/column.hpp>
+#include <cudf/copying.hpp>
 #include <cudf/fixed_point/fixed_point.hpp>
 #include <cudf/round.hpp>
+#include <cudf/scalar/scalar.hpp>
 #include <cudf/strings/strings_column_view.hpp>
 #include <cudf/table/table.hpp>
 #include <cudf/table/table_view.hpp>
@@ -38,8 +41,8 @@
 #include <cudf_spark/decimal_utils.hpp>
 #include <cudf_spark/get_json_object.hpp>
 #include <cudf_spark/multiply.hpp>
+#include <cudf_spark/predicates.hpp>
 #include <cudf_spark/round_float.hpp>
-#include <gtest/gtest.h>
 
 #include <array>
 #include <bit>
@@ -289,6 +292,88 @@ TEST_F(OomFaultInjection, SelectFirstTrueIndex)
   cudf::table_view const predicates{{input}};
   sweep([this, &predicates](auto... output_mr) {
     return cudf_spark_jni::select_first_true_index(predicates, stream, output_mr...);
+  });
+}
+
+TEST_F(OomFaultInjection, SparkBinaryOperationSingleNullable)
+{
+  using op = cudf_spark_jni::spark_binary_operator;
+  cudf::test::fixed_width_column_wrapper<float> raw_nullable({9.0f, 1.0f, 2.0f, 3.0f},
+                                                             {false, true, false, true});
+  auto const sliced_nullable = cudf::slice(raw_nullable, {1, 4}).front();
+  cudf::test::fixed_width_column_wrapper<float> unsliced_nullable({1.0f, 2.0f, 3.0f},
+                                                                  {true, false, true});
+  cudf::test::fixed_width_column_wrapper<float> non_null{2.0f, 2.0f, 2.0f};
+  sweep([this, &unsliced_nullable, &non_null](auto... output_mr) {
+    return cudf_spark_jni::spark_binary_operation(
+      unsliced_nullable, non_null, op::LESS, stream, output_mr...);
+  });
+  sweep([this, &sliced_nullable, &non_null](auto... output_mr) {
+    return cudf_spark_jni::spark_binary_operation(
+      sliced_nullable, non_null, op::LESS, stream, output_mr...);
+  });
+}
+
+TEST_F(OomFaultInjection, SparkBinaryOperationBothNullable)
+{
+  using op = cudf_spark_jni::spark_binary_operator;
+  cudf::test::fixed_width_column_wrapper<float> lhs({1.0f, 2.0f, 3.0f}, {true, false, true});
+  cudf::test::fixed_width_column_wrapper<float> rhs({2.0f, 1.0f, 3.0f}, {true, true, false});
+  sweep([this, &lhs, &rhs](auto... output_mr) {
+    return cudf_spark_jni::spark_binary_operation(lhs, rhs, op::LESS, stream, output_mr...);
+  });
+}
+
+TEST_F(OomFaultInjection, SparkBinaryOperationScalar)
+{
+  using op = cudf_spark_jni::spark_binary_operator;
+  using cudf_spark_jni::spark_scalar;
+  cudf::test::fixed_width_column_wrapper<float> raw_nullable({9.0f, 1.0f, 2.0f, 3.0f},
+                                                             {false, true, false, true});
+  auto const sliced_nullable = cudf::slice(raw_nullable, {1, 4}).front();
+  cudf::numeric_scalar<float> valid_scalar{2.0f, true};
+  cudf::numeric_scalar<float> null_scalar{0.0f, false};
+  sweep([this, &sliced_nullable, &valid_scalar](auto... output_mr) {
+    return cudf_spark_jni::spark_binary_operation(
+      sliced_nullable, spark_scalar{valid_scalar, true}, op::LESS, stream, output_mr...);
+  });
+  sweep([this, &sliced_nullable, &null_scalar](auto... output_mr) {
+    return cudf_spark_jni::spark_binary_operation(
+      sliced_nullable, spark_scalar{null_scalar, false}, op::LESS, stream, output_mr...);
+  });
+  sweep([this, &sliced_nullable, &null_scalar](auto... output_mr) {
+    return cudf_spark_jni::spark_binary_operation(
+      sliced_nullable, null_scalar, op::EQUAL_NULL_SAFE, stream, output_mr...);
+  });
+  sweep([this, &sliced_nullable, &null_scalar](auto... output_mr) {
+    return cudf_spark_jni::spark_binary_operation(
+      sliced_nullable, spark_scalar{null_scalar, false}, op::EQUAL_NULL_SAFE, stream, output_mr...);
+  });
+}
+
+TEST_F(OomFaultInjection, SparkBinaryOperationCoalesce)
+{
+  using op = cudf_spark_jni::spark_binary_operator;
+  using cudf_spark_jni::spark_scalar;
+  cudf::test::fixed_width_column_wrapper<int32_t> lhs({1, 2, 3}, {true, false, false});
+  cudf::test::fixed_width_column_wrapper<int32_t> rhs({4, 5, 6}, {true, true, false});
+  cudf::test::fixed_width_column_wrapper<int32_t> non_null_rhs{4, 5, 6};
+  cudf::numeric_scalar<int32_t> fallback{7, true};
+  cudf::numeric_scalar<int32_t> null_fallback{0, false};
+  sweep([this, &lhs, &rhs](auto... output_mr) {
+    return cudf_spark_jni::spark_binary_operation(lhs, rhs, op::COALESCE, stream, output_mr...);
+  });
+  sweep([this, &lhs, &non_null_rhs](auto... output_mr) {
+    return cudf_spark_jni::spark_binary_operation(
+      lhs, non_null_rhs, op::COALESCE, stream, output_mr...);
+  });
+  sweep([this, &lhs, &fallback](auto... output_mr) {
+    return cudf_spark_jni::spark_binary_operation(
+      lhs, spark_scalar{fallback, true}, op::COALESCE, stream, output_mr...);
+  });
+  sweep([this, &lhs, &null_fallback](auto... output_mr) {
+    return cudf_spark_jni::spark_binary_operation(
+      lhs, spark_scalar{null_fallback, false}, op::COALESCE, stream, output_mr...);
   });
 }
 
