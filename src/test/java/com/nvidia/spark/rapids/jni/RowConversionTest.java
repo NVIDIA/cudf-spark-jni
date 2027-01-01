@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, NVIDIA CORPORATION.
+ * Copyright (c) 2022-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -51,6 +51,31 @@ public class RowConversionTest {
         }
         try (Table backAgain = RowConversion.convertFromRows(cv, types)) {
           AssertUtils.assertTablesAreEqual(origTable, backAgain);
+        }
+      } finally {
+        for (ColumnVector cv : rowMajorTable) {
+          cv.close();
+        }
+      }
+    }
+  }
+
+  @Test
+  void stringDictionaryRowsRoundTrip() {
+    try (ColumnVector ints = ColumnVector.fromBoxedInts(5, null, 1, 2, 7, 3);
+         ColumnVector strings = ColumnVector.fromStrings("a", "", null, "bbb", "a", "");
+         ColumnVector dict = strings.dictionaryEncode();
+         Table dictTable = new Table(ints, dict)) {
+      assert dict.getType().equals(DType.DICTIONARY32);
+      ColumnVector[] rowMajorTable = RowConversion.convertToRows(dictTable);
+      try {
+        assert rowMajorTable.length == 1;
+        // The row format carries no dictionary information; read the column back as STRING.
+        try (Table backAgain =
+                 RowConversion.convertFromRows(rowMajorTable[0], DType.INT32, DType.STRING)) {
+          assert backAgain.getColumn(1).getType().equals(DType.STRING);
+          AssertUtils.assertColumnsAreEqual(ints, backAgain.getColumn(0));
+          AssertUtils.assertColumnsAreEqual(strings, backAgain.getColumn(1));
         }
       } finally {
         for (ColumnVector cv : rowMajorTable) {
