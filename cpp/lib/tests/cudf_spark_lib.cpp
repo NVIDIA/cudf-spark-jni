@@ -17,13 +17,18 @@
 #include <cudf_test/base_fixture.hpp>
 #include <cudf_test/column_utilities.hpp>
 #include <cudf_test/column_wrapper.hpp>
+#include <cudf_test/cudf_gtest.hpp>
+#include <cudf_test/default_stream.hpp>
 #include <cudf_test/memory_resource_utilities.hpp>
+#include <cudf_test/stream_checking_resource_adaptor.hpp>
 
 #include <cudf/column/column_factories.hpp>
 #include <cudf/copying.hpp>
 #include <cudf/fixed_point/fixed_point.hpp>
 #include <cudf/scalar/scalar_factories.hpp>
 #include <cudf/strings/convert/convert_fixed_point.hpp>
+#include <cudf/utilities/bit.hpp>
+#include <cudf/utilities/default_stream.hpp>
 #include <cudf/utilities/error.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 
@@ -40,11 +45,13 @@
 #include <cudf_spark/round_float.hpp>
 
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -334,18 +341,103 @@ TEST_F(NativeMultiplyTests, Decimal128RejectsUnsupportedScales)
   EXPECT_THROW(cudf::jni::sub_decimal128(s_neg20, s0, 20), std::invalid_argument);
 }
 
-struct NativeRoundTests : public cudf::test::BaseFixture {};
+struct NativeRoundTests : public cudf::test::BaseFixture {
+  template <typename T>
+  void check_rounded_zero_slice(cudf::column_view const& slice,
+                                int32_t places,
+                                cudf::rounding_method method,
+                                cudf_spark_jni::negative_zero_policy zero_policy,
+                                cuda::stream& stream)
+  {
+    rmm::mr::statistics_resource_adaptor output_mr{mr()};
+    auto result =
+      cudf_spark_jni::round(slice, places, method, true, zero_policy, stream, output_mr);
+    stream.sync();
+    EXPECT_EQ(output_mr.get_bytes_counter().value, result->alloc_size());
+    EXPECT_EQ(output_mr.get_bytes_counter().total, result->alloc_size());
+    auto [data, mask]    = cudf::test::to_host<T>(*result);
+    bool const normalize = (zero_policy == cudf_spark_jni::negative_zero_policy::NORMALIZE);
+    for (int i : {0, 1}) {
+      EXPECT_EQ(data[i], T{0});
+      EXPECT_EQ(std::signbit(data[i]), !normalize && (places == 0 || std::is_same_v<T, double>));
+    }
+    EXPECT_TRUE(std::isnan(data[2]));
+    EXPECT_EQ(data[3], std::numeric_limits<T>::infinity());
+    EXPECT_EQ(data[4], -std::numeric_limits<T>::infinity());
+    EXPECT_EQ(data[5], T{-20});
+    ASSERT_EQ(result->null_count(), 1);
+    EXPECT_FALSE(cudf::bit_is_set(mask.data(), 6));
+    cudf::test::get_default_stream().sync();
+    result.reset();
+    stream.sync();
+    EXPECT_EQ(output_mr.get_bytes_counter().value, 0);
+  }
+
+  template <typename T>
+  void check_normalize_negative_zero(cuda::stream& stream)
+  {
+    auto const inf = std::numeric_limits<T>::infinity();
+    auto const nan = std::numeric_limits<T>::quiet_NaN();
+    cudf::test::fixed_width_column_wrapper<T> input(
+      {T{1}, -T{0}, T(-0.001), nan, inf, -inf, T{-20}, T{1}}, {1, 1, 1, 1, 1, 1, 1, 0});
+    auto slice = cudf::slice(input, {1, 8}).front();
+    for (auto method : {cudf::rounding_method::HALF_UP, cudf::rounding_method::HALF_EVEN}) {
+      auto base = cudf_spark_jni::round(slice, 0, method);
+      EXPECT_TRUE(std::signbit(cudf::test::to_host<T>(*base).first[0]));
+      auto original = cudf_spark_jni::round(slice, 0, method, false);
+      EXPECT_TRUE(std::signbit(cudf::test::to_host<T>(*original).first[0]));
+      auto normalized = cudf_spark_jni::round(
+        slice, 0, method, false, cudf_spark_jni::negative_zero_policy::NORMALIZE);
+      EXPECT_FALSE(std::signbit(cudf::test::to_host<T>(*normalized).first[0]));
+      cudf::test::get_default_stream().sync();
+
+      {
+        cudf::test::stream_checking_resource_adaptor raw_stream_mr{mr(), true, true};
+        cudaStream_t const raw_stream = stream.get();
+        std::unique_ptr<cudf::column> raw_res;
+        {
+          cudf::test::scoped_current_device_resource const scope{raw_stream_mr};
+          raw_res = cudf_spark_jni::round(slice, 0, method, false, raw_stream);
+          stream.sync();
+        }
+        EXPECT_TRUE(std::signbit(cudf::test::to_host<T>(*raw_res).first[0]));
+        cudf::test::get_default_stream().sync();
+        raw_res.reset();
+        stream.sync();
+      }
+
+      for (auto places : {-1, 0, 2}) {
+        for (auto policy : {cudf_spark_jni::negative_zero_policy::RETAIN,
+                            cudf_spark_jni::negative_zero_policy::NORMALIZE}) {
+          check_rounded_zero_slice<T>(slice, places, method, policy, stream);
+        }
+      }
+    }
+  }
+};
 
 TEST_F(NativeRoundTests, IntegralHalfUpHalfEvenAndAnsiOverflow)
 {
   cudf::test::fixed_width_column_wrapper<int8_t> bytes({10, 125, -50}, {1, 1, 1});
 
-  try {
-    (void)cudf_spark_jni::round(bytes, -1, cudf::rounding_method::HALF_UP, /*is_ansi_mode=*/true);
-    FAIL() << "Expected exception_with_row_index at row 1";
-  } catch (cudf_spark_jni::exception_with_row_index const& e) {
-    EXPECT_EQ(e.get_row_index(), 1);
-  }
+  auto check_overflow = [&bytes](auto... options) {
+    try {
+      (void)cudf_spark_jni::round(
+        bytes, -1, cudf::rounding_method::HALF_UP, /*is_ansi_mode=*/true, options...);
+      FAIL() << "Expected exception_with_row_index at row 1";
+    } catch (cudf_spark_jni::exception_with_row_index const& error) {
+      EXPECT_EQ(error.get_row_index(), 1);
+    }
+  };
+  check_overflow();
+  check_overflow(
+    cudf_spark_jni::negative_zero_policy::NORMALIZE, cudf::test::get_default_stream(), mr());
+  EXPECT_THROW(cudf_spark_jni::round(bytes,
+                                     0,
+                                     cudf::rounding_method::HALF_UP,
+                                     false,
+                                     static_cast<cudf_spark_jni::negative_zero_policy>(99)),
+               cudf::logic_error);
 
   auto bround_ok =
     cudf_spark_jni::round(bytes, -1, cudf::rounding_method::HALF_EVEN, /*is_ansi_mode=*/true);
@@ -370,6 +462,13 @@ TEST_F(NativeRoundTests, FloatDoubleAndFixedPointRounding)
   cudf::test::fixed_point_column_wrapper<int32_t> expected_dec({12, 14}, numeric::scale_type{-1});
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*dec_even, expected_dec);
   EXPECT_EQ(dec_even->type(), (cudf::data_type{cudf::type_id::DECIMAL32, numeric::scale_type{-1}}));
+}
+
+TEST_F(NativeRoundTests, NormalizeNegativeZero)
+{
+  auto stream = cuda::stream{cuda::device_ref{rmm::get_current_cuda_device().value()}};
+  check_normalize_negative_zero<float>(stream);
+  check_normalize_negative_zero<double>(stream);
 }
 
 TEST_F(NativeRoundTests, EmptyInputsPreserveExpectedOutputTypeAndScale)

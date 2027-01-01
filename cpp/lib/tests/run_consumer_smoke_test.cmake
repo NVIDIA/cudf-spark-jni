@@ -80,6 +80,21 @@ int main()
     return 2;
   }
 
+  auto empty_f64 = cudf::make_empty_column(cudf::type_id::FLOAT64);
+  auto norm_f64  = cudf_spark_jni::round(*empty_f64,
+                                         0,
+                                         cudf::rounding_method::HALF_UP,
+                                         /*is_ansi_mode=*/true,
+                                         cudf_spark_jni::negative_zero_policy::NORMALIZE);
+  if (norm_f64->size() != 0 || norm_f64->type().id() != cudf::type_id::FLOAT64) { return 8; }
+
+  auto empty_i64 = cudf::make_empty_column(cudf::type_id::INT64);
+  auto made_dec  = cudf_spark_jni::make_decimal(*empty_i64, 9, -40, /*null_on_overflow=*/false);
+  if (made_dec->size() != 0 ||
+      made_dec->type() != cudf::data_type{cudf::type_id::DECIMAL32, numeric::scale_type{40}}) {
+    return 9;
+  }
+
   auto prod_tbl = cudf::jni::multiply_decimal128(*empty_dec, *empty_dec, -2, true);
   if (prod_tbl->num_columns() != 2 || prod_tbl->num_rows() != 0) { return 3; }
 

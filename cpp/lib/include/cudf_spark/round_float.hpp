@@ -26,6 +26,9 @@
 #include <cuda/memory_resource>
 #include <cuda/stream>
 
+#include <cstdint>
+#include <memory>
+
 namespace cudf_spark_jni {
 
 /**
@@ -78,8 +81,8 @@ std::unique_ptr<cudf::column> round(
  *   with the first row index where overflow would occur. Otherwise, performs rounding normally.
  * - Non-ANSI mode: Performs rounding normally
  *
- * For non-integral types or positive decimal_places, always delegates to the original round()
- * function.
+ * For non-integral types or non-negative decimal_places, the shared round_impl performs
+ * rounding without an overflow check. Scaled FLOAT32 rounding already returns positive zero.
  *
  * Examples:
  *   - round(127, -2) for ByteType = 100 (OK)
@@ -101,6 +104,38 @@ std::unique_ptr<cudf::column> round(
   int32_t decimal_places,
   cudf::rounding_method method,
   bool is_ansi_mode,
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
+
+/**
+ * @brief Policy for floating-point negative-zero results after rounding.
+ */
+enum class negative_zero_policy : uint8_t {
+  RETAIN,     ///< Retain the rounding kernel's zero sign (preserving -0.0 for unscaled FLOAT32 and
+              ///< both unscaled and scaled FLOAT64, while scaled FLOAT32 already returns +0.0)
+  NORMALIZE,  ///< Return +0.0 for any floating-point result equal to zero
+};
+
+/**
+ * @brief Round with optional ANSI overflow checks and floating-point negative-zero handling.
+ *
+ * @param input Column to round
+ * @param decimal_places Number of decimal places, negative to round left of the decimal point
+ * @param method HALF_UP or HALF_EVEN
+ * @param is_ansi_mode Throw on integral overflow
+ * @param zero_policy Whether floating-point zero results retain their sign or normalize to +0.0
+ * @param stream CUDA stream for allocations and computation
+ * @param mr Device memory resource for the returned column
+ * @return Rounded values
+ * @throws cudf::logic_error for unsupported input types, rounding methods, or zero policies
+ * @throws exception_with_row_index on integral overflow in ANSI mode
+ */
+std::unique_ptr<cudf::column> round(
+  cudf::column_view const& input,
+  int32_t decimal_places,
+  cudf::rounding_method method,
+  bool is_ansi_mode,
+  negative_zero_policy zero_policy,
   cuda::stream_ref stream          = cudf::get_default_stream(),
   cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
 
