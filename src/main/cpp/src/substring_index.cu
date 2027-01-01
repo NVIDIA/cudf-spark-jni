@@ -35,6 +35,8 @@
 #include <thrust/iterator/counting_iterator.h>
 #include <thrust/transform.h>
 
+#include <limits>
+
 using namespace cudf;
 
 namespace cudf_spark_jni {
@@ -93,15 +95,18 @@ void compute_substring_indices(column_device_view const& d_column,
           char_pos = left_to_right ? col_val.find(delim_val, start_pos)
                                    : col_val.rfind(delim_val, 0, end_pos);
           if (char_pos == string_view::npos) return;
-          if (left_to_right)
-            start_pos = char_pos + delimiter_len;
-          else
-            end_pos = char_pos;
+          // Spark counts overlapping matches. Move past just the first character when
+          // searching forward, or exclude just the last character from rfind's range.
+          if (left_to_right) {
+            start_pos = char_pos + 1;
+          } else {
+            end_pos = char_pos + delimiter_len - 1;
+          }
         }
         if (left_to_right)
           end_char_pos[idx] = char_pos;
         else
-          start_char_pos[idx] = end_pos + delimiter_len;
+          start_char_pos[idx] = char_pos + delimiter_len;
       }
     });
 }
@@ -156,6 +161,15 @@ std::unique_ptr<column> substring_index(strings_column_view const& strings,
                                         cuda::mr::device_resource_ref mr)
 {
   SRJ_FUNC_RANGE();
+  if (count == std::numeric_limits<size_type>::min()) {
+    // Spark's UTF8String.subStringIndex negates the count in 32 bits. For INT_MIN it
+    // skips the search and allocates a byte array of length -1, even for an empty string.
+    if (strings.null_count() < strings.size() && delimiter.size() != 0 && delimiter.is_valid()) {
+      throw substring_index_overflow{};
+    }
+    // Only null or empty results remain. Avoid negating INT_MIN in the kernel.
+    count = 0;
+  }
   return detail::substring_index(strings,
                                  cudf::detail::make_pair_iterator<string_view>(delimiter),
                                  count,

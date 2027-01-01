@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024-2025, NVIDIA CORPORATION.
+ * Copyright (c) 2024-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -25,7 +25,47 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
 public class GpuSubstringIndexUtilsTest {
+    @Test
+    void minimumCountThrowsForNonNullStrings() {
+        try (Scalar delimiter = Scalar.fromString("a")) {
+            for (String[] values : new String[][]{{null, ""}, {null, "a"}, {"a"}}) {
+                try (ColumnVector input = ColumnVector.fromStrings(values)) {
+                    NegativeArraySizeException error = assertThrows(NegativeArraySizeException.class,
+                            () -> GpuSubstringIndexUtils.substringIndex(
+                                    input, delimiter, Integer.MIN_VALUE).close());
+                    assertEquals("-1", error.getMessage());
+                }
+            }
+        }
+    }
+
+    @Test
+    void minimumCountShortCircuits() {
+        try (Scalar delimiter = Scalar.fromString("aa");
+             Scalar empty = Scalar.fromString("");
+             ColumnVector noRows = ColumnVector.fromStrings();
+             ColumnVector allNull = ColumnVector.fromStrings((String) null);
+             ColumnVector input = ColumnVector.fromStrings(null, "aaa");
+             ColumnVector expected = ColumnVector.fromStrings(null, "");
+             ColumnVector noRowsResult = GpuSubstringIndexUtils.substringIndex(
+                     noRows, delimiter, Integer.MIN_VALUE);
+             ColumnVector nullResult = GpuSubstringIndexUtils.substringIndex(
+                     allNull, delimiter, Integer.MIN_VALUE);
+             ColumnVector emptyResult = GpuSubstringIndexUtils.substringIndex(
+                     input, empty, Integer.MIN_VALUE);
+             ColumnVector adjacentResult = GpuSubstringIndexUtils.substringIndex(
+                     input, delimiter, Integer.MIN_VALUE + 1)) {
+            AssertUtils.assertColumnsAreEqual(noRows, noRowsResult);
+            AssertUtils.assertColumnsAreEqual(allNull, nullResult);
+            AssertUtils.assertColumnsAreEqual(expected, emptyResult);
+            AssertUtils.assertColumnsAreEqual(input, adjacentResult);
+        }
+    }
+
     @Test
     void gpuSubstringIndexTest(){
         Table.TestBuilder tb = new Table.TestBuilder();

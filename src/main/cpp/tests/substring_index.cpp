@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2019-2024, NVIDIA CORPORATION.
+ * Copyright (c) 2019-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -29,6 +29,7 @@
 
 #include <substring_index.hpp>
 
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -50,4 +51,49 @@ TEST_F(SubstringIndexTests, ScalarDelimiter)
 
   auto results = cudf_spark_jni::substring_index(strings_column_view{col0}, string_scalar("."), 3);
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(*results, exp_results);
+}
+
+TEST_F(SubstringIndexTests, OverlappingDelimiters)
+{
+  struct test_case {
+    std::string input;
+    std::string delimiter;
+    size_type count;
+    std::string expected;
+  };
+  test_case const cases[] = {
+    {"aaa", "aa", 2, "a"},
+    {"aaa", "aa", -2, "a"},
+    {"aaaa", "aa", 3, "aa"},
+    {"aaaa", "aa", -3, "aa"},
+    {"abababa", "aba", 2, "ab"},
+    {"abababa", "aba", -2, "ba"},
+    {"||||||", "|||", 3, "||"},
+    {"||||||", "|||", -4, "|||"},
+    {"€€€", "€€", 2, "€"},
+    {"€€€", "€€", -2, "€"},
+    {"aaa", "aa", 3, "aaa"},
+    {"aaa", "aa", -3, "aaa"},
+  };
+
+  for (auto const& [input, delimiter, count, expected] : cases) {
+    SCOPED_TRACE(::testing::Message() << input << ", " << delimiter << ", " << count);
+    auto const strings = test::strings_column_wrapper{input};
+    auto const result  = cudf_spark_jni::substring_index(
+      strings_column_view{strings}, string_scalar{delimiter}, count);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*result, test::strings_column_wrapper{expected});
+  }
+}
+
+TEST_F(SubstringIndexTests, MinimumCountWithInvalidDelimiter)
+{
+  auto const strings = test::strings_column_wrapper{"a", "abc"};
+  string_scalar const delimiter{"a", false};
+  ASSERT_EQ(delimiter.size(), 1);
+  ASSERT_FALSE(delimiter.is_valid());
+
+  auto const result = cudf_spark_jni::substring_index(
+    strings_column_view{strings}, delimiter, std::numeric_limits<size_type>::min());
+  auto const expected = test::strings_column_wrapper{"", ""};
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*result, expected);
 }
