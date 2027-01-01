@@ -124,8 +124,8 @@ char const* as_str(thread_state state)
 
 class spark_resource_adaptor_logger {
  public:
-  spark_resource_adaptor_logger(std::shared_ptr<spdlog::logger> logger, bool is_log_enabled)
-    : logger(logger), is_log_enabled(is_log_enabled)
+  spark_resource_adaptor_logger(std::shared_ptr<spdlog::logger> logger_, bool is_log_enabled_)
+    : logger(std::move(logger_)), is_log_enabled(is_log_enabled_)
   {
     logger->flush_on(spdlog::level::info);
     logger->set_pattern("%v");
@@ -496,12 +496,12 @@ struct oom_state_type {
  */
 class full_thread_state {
  public:
-  full_thread_state(thread_state const state, long const thread_id)
-    : state(state), thread_id(thread_id)
+  full_thread_state(thread_state const state_, long const thread_id_)
+    : state(state_), thread_id(thread_id_)
   {
   }
-  full_thread_state(thread_state const state, long const thread_id, long const task_id)
-    : state(state), thread_id(thread_id), task_id(task_id)
+  full_thread_state(thread_state const state_, long const thread_id_, long const task_id_)
+    : state(state_), thread_id(thread_id_), task_id(task_id_)
   {
   }
   thread_state state;
