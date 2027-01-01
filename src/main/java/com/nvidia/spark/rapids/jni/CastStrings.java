@@ -451,16 +451,22 @@ public class CastStrings {
    * truncation to microseconds. Patterns using only the original parts retain their
    * existing width and repeated-field behavior.
    * Space matches exactly one space. Pattern literals must be ASCII. Under CORRECTED and
-   * EXCEPTION, non-year digit fields require exactly two digits. In LEGACY mode, non-year
-   * digit fields accept 1 or 2 digits unless adjacent to another digit field (which forces
-   * exact width for boundary disambiguation). In LEGACY, a numeric-ended pattern accepts EOF or a
-   * non-digit suffix, while a text- or literal-ended pattern accepts any suffix, matching
-   * {@code SimpleDateFormat}'s partially consumed parse. Without an offset token, parsed values
-   * are wall-clock UTC and timezone rebasing remains the caller's responsibility. With an offset
-   * token, the result is already UTC.
+   * EXCEPTION, non-year digit fields require exactly two digits, and {@code yyy} is rejected.
+   * In LEGACY mode, a field
+   * immediately followed by another numeric field uses a raw input window of its pattern width,
+   * including any skipped space or tab, and the window must fit within the input. Other fields
+   * skip space or tab and accept one or more digits, including arbitrary leading zeroes, keeping
+   * the low 32 bits of the value like {@code SimpleDateFormat}'s {@code Number.intValue()}. One- and
+   * two-letter year patterns are rejected under every policy because their two-digit year
+   * interpretation is not implemented. LEGACY marks dates after the timestamp range invalid; for
+   * years up to 292278994, Spark CPU fails the query instead. LEGACY reads only ASCII digits,
+   * while {@code SimpleDateFormat} reads any Unicode decimal digit. LEGACY ignores any text after
+   * the pattern, while CORRECTED requires the input to end with it.
+   * Without an offset token, parsed values are wall-clock UTC and timezone rebasing remains
+   * the caller's responsibility. With an offset token, the result is already UTC.
    *
    * <p>This compatibility overload is retained for existing callers. New callers should use
-   * {@link #parseTimestampWithFormat(ColumnView, String, int)}.
+   * {@link #parseTimestampWithFormat(ColumnView, String, int, boolean)}.
    *
    * @param input the input string column.
    * @param format Spark format pattern (e.g. {@code "yyyy-MM-dd HH:mm:ss"}).
@@ -482,18 +488,49 @@ public class CastStrings {
    *                         {@link #TIME_PARSER_POLICY_LEGACY}, or
    *                         {@link #TIME_PARSER_POLICY_EXCEPTION}.
    * @throws CastException if CORRECTED rejects a row that LEGACY accepts under EXCEPTION policy.
+   *                       Rows with a multi-byte character are never reported; see
+   *                       {@link #parseTimestampWithFormat(ColumnView, String, int, boolean)}.
    * @throws IllegalArgumentException if {@code timeParserPolicy} is invalid.
    * @throws ai.rapids.cudf.CudfException if the format is unsupported for the selected policy.
    * @return a timestamp_us column where invalid rows have nulls.
    */
   public static ColumnVector parseTimestampWithFormat(ColumnView input, String format,
       int timeParserPolicy) {
+    return parseTimestampWithFormat(input, format, timeParserPolicy, false);
+  }
+
+  /**
+   * Parse a string column using the selected time parser policy and invalid-input behavior.
+   * {@link #parseTimestampWithFormat(ColumnView, String, boolean)} describes the supported
+   * patterns and how each policy parses them. With {@code failOnError}, a LEGACY date after the
+   * timestamp range is invalid input and throws.
+   *
+   * @param input the input string column.
+   * @param format Spark format pattern (e.g. {@code "yyyy-MM-dd HH:mm:ss"}).
+   * @param timeParserPolicy one of {@link #TIME_PARSER_POLICY_CORRECTED},
+   *                         {@link #TIME_PARSER_POLICY_LEGACY}, or
+   *                         {@link #TIME_PARSER_POLICY_EXCEPTION}.
+   * @param failOnError whether a non-null input that cannot be parsed should throw.
+   * @throws CastException for invalid non-null input when {@code failOnError} is true, or when
+   *                       CORRECTED rejects a row that LEGACY accepts under EXCEPTION policy.
+   *                       Rows with a multi-byte UTF-8 character, that is, a continuation byte,
+   *                       are never reported as disagreements, because {@code SimpleDateFormat}
+   *                       reads any Unicode decimal digit; for such a row
+   *                       {@link CastException#isTimeParserPolicyDisagreement()} is false.
+   *                       Callers must check those rows on the JVM. They are exactly the rows
+   *                       whose byte count differs from their character count.
+   * @throws IllegalArgumentException if {@code timeParserPolicy} is invalid.
+   * @throws ai.rapids.cudf.CudfException if the format is unsupported for the selected policy.
+   * @return a timestamp_us column where invalid rows have nulls when {@code failOnError} is false.
+   */
+  public static ColumnVector parseTimestampWithFormat(ColumnView input, String format,
+      int timeParserPolicy, boolean failOnError) {
     if (timeParserPolicy < TIME_PARSER_POLICY_CORRECTED ||
         timeParserPolicy > TIME_PARSER_POLICY_EXCEPTION) {
       throw new IllegalArgumentException("Invalid time parser policy: " + timeParserPolicy);
     }
     return new ColumnVector(
-        parseTimestampWithFormat(input.getNativeView(), format, timeParserPolicy,
+        parseTimestampWithFormat(input.getNativeView(), format, timeParserPolicy, failOnError,
             OPTIONAL_OFFSET_SECONDS, EMPTY_FRACTION, ADJACENT_SINGLE_FRACTION));
   }
 
@@ -626,8 +663,8 @@ public class CastStrings {
   private static native long parseDateStringsToDate(long input);
 
   private static native long parseTimestampWithFormat(
-      long input, String format, int timeParserPolicy, boolean allowOffsetSeconds,
-      boolean allowEmptyFraction, boolean adjacentSingleFraction);
+      long input, String format, int timeParserPolicy, boolean failOnError,
+      boolean allowOffsetSeconds, boolean allowEmptyFraction, boolean adjacentSingleFraction);
 
   private static native long parseTimestampWithFormatChecked(
       long input, String format, boolean allowOffsetSeconds, boolean allowEmptyFraction,

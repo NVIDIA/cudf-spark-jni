@@ -39,12 +39,18 @@ struct cast_error : public std::runtime_error {
   /**
    * @brief Constructs a cast_error with the error message.
    *
-   * @param message Message to be associated with the exception
+   * @param row_number Row containing the value that could not be cast.
+   * @param string_with_error Value that could not be cast.
+   * @param time_parser_policy_disagreement Whether CORRECTED rejected the value while LEGACY
+   *                                        accepted it.
    */
-  cast_error(cudf::size_type row_number, std::string const& string_with_error)
+  cast_error(cudf::size_type row_number,
+             std::string const& string_with_error,
+             bool time_parser_policy_disagreement = false)
     : std::runtime_error("casting error"),
       _row_number(row_number),
-      _string_with_error(string_with_error)
+      _string_with_error(string_with_error),
+      _time_parser_policy_disagreement(time_parser_policy_disagreement)
   {
   }
 
@@ -62,9 +68,18 @@ struct cast_error : public std::runtime_error {
    */
   [[nodiscard]] std::string const& get_string_with_error() const { return _string_with_error; }
 
+  /**
+   * @brief Whether the error is a CORRECTED/LEGACY parser-policy disagreement.
+   */
+  [[nodiscard]] bool is_time_parser_policy_disagreement() const
+  {
+    return _time_parser_policy_disagreement;
+  }
+
  private:
   cudf::size_type _row_number;
   std::string _string_with_error;
+  bool _time_parser_policy_disagreement;
 };
 
 /**
@@ -348,17 +363,22 @@ struct timestamp_parse_timezone {
  * are compared before truncating to microseconds. Patterns using only the original parts
  * preserve their existing width and repeated-field behavior.
  * Pattern literals must be ASCII. Under CORRECTED and EXCEPTION, non-year digit
- * fields require exactly two digits. In LEGACY
- * mode, non-year digit fields are 1 or 2 digits unless adjacent to another
- * digit field (in which case widths are exact to disambiguate). Parsed values
- * are wall-clock UTC; timezone rebasing remains the caller's responsibility.
- * In LEGACY mode a numeric-ended pattern silently accepts a trailing non-digit
- * suffix, while a text- or literal-ended pattern accepts any suffix, matching
- * SimpleDateFormat's partially consumed parse. Callers must not infer a UTC
- * offset from a trailing 'Z'.
+ * fields require exactly two digits, and `yyy` is rejected. In LEGACY mode, space and tab are
+ * skipped before every numeric field. A field followed by another numeric field uses a raw input
+ * window of its pattern width, including skipped whitespace, and that window must fit within the
+ * input; terminal and delimited fields accept variable width digits narrowed like Java's
+ * `Number.intValue()`. Every policy rejects `y` and `yy` patterns because their two-digit year
+ * interpretation is unsupported. LEGACY marks dates after the timestamp range invalid; for
+ * years up to 292278994, Spark CPU fails the query instead. LEGACY reads only ASCII digits, while
+ * SimpleDateFormat reads any Unicode decimal digit. Parsed values are wall-clock UTC; timezone
+ * rebasing remains the caller's responsibility — LEGACY accepts and discards any suffix,
+ * including 'Z', so callers must not infer a UTC offset from a trailing 'Z'.
  *
  * @throws cudf_spark_jni::cast_error If CORRECTED rejects a row that LEGACY accepts while
- *                                       exception policy is enabled.
+ *                                     exception policy is enabled, or any non-null row fails
+ *                                     when fail_on_error is enabled. Its disagreement flag is
+ *                                     false for a row with a multi-byte character, which the
+ *                                     caller must still check.
  * @throws std::invalid_argument If legacy and exception policies are both enabled, or the
  *                              format is unsupported for the selected policy.
  *
@@ -366,11 +386,31 @@ struct timestamp_parse_timezone {
  * @param format Spark format pattern (e.g. `"yyyy-MM-dd HH:mm:ss"`).
  * @param legacy True for `LegacyTimeParserPolicy`, false for CORRECTED/EXCEPTION.
  * @param exception_policy If true, throw `cast_error` when CORRECTED rejects a row that LEGACY
- *                         accepts.
+ *                         accepts. Rows with a multi-byte UTF-8 character, that is, a
+ *                         continuation byte, are never reported as disagreements: Spark's
+ *                         LEGACY parser reads any Unicode decimal digit, so callers must check
+ *                         those rows with SimpleDateFormat. They are exactly the rows whose byte
+ *                         count differs from their character count.
+ * @param fail_on_error If true, throw `cast_error` for any invalid non-null input.
  * @param options Compatibility options resolved from the caller's JDK formatter behavior.
  * @param stream Stream on which to operate.
  * @param mr Memory resource for the returned column.
  * @return A timestamp_us column, with nulls for invalid inputs.
+ */
+[[nodiscard]] std::unique_ptr<cudf::column> parse_timestamp_strings_with_format(
+  cudf::strings_column_view const& input,
+  std::string const& format,
+  bool legacy,
+  bool exception_policy,
+  bool fail_on_error,
+  timestamp_format_parse_options options,
+  cuda::stream_ref stream          = cudf::get_default_stream(),
+  cuda::mr::device_resource_ref mr = cudf::get_current_device_resource_ref());
+
+/**
+ * @brief Overload that leaves invalid rows null unless EXCEPTION reports a disagreement.
+ *
+ * Same as the overload above with `fail_on_error` set to false.
  */
 [[nodiscard]] std::unique_ptr<cudf::column> parse_timestamp_strings_with_format(
   cudf::strings_column_view const& input,
