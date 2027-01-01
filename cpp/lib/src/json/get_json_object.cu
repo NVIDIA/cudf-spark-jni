@@ -19,6 +19,7 @@
 #include "get_json_object_detail.hpp"
 #include "json_parser.cuh"
 #include "nvtx_ranges.hpp"
+#include "utilities.hpp"
 
 #include <cudf/column/column_device_view.cuh>
 #include <cudf/column/column_factories.hpp>
@@ -3173,24 +3174,12 @@ std::vector<std::unique_ptr<cudf::column>> get_json_object_from_paths(
     input, paths, memory_budget_bytes, parallel_override, stream, mr);
   if (paths.size() == json_paths.size()) { return results; }
   auto const rows = input.size();
-  JNI_EXPECTS(rows < INT32_MAX, "Too many string offsets", std::overflow_error);
   std::vector<std::unique_ptr<cudf::column>> out(json_paths.size());
   for (std::size_t i = 0; i < positions.size(); ++i) {
     out[positions[i]] = std::move(results[i]);
   }
   for (auto& col : out) {
-    if (col) { continue; }
-    if (input.is_empty()) {
-      col = cudf::make_empty_column(cudf::type_id::STRING);
-      continue;
-    }
-    auto offsets = cudf::make_numeric_column(
-      cudf::data_type{cudf::type_id::INT32}, rows + 1, cudf::mask_state::UNALLOCATED, stream, mr);
-    JNI_CUDA_TRY(cudaMemsetAsync(
-      offsets->mutable_view().data<int32_t>(), 0, (rows + 1) * sizeof(int32_t), stream.get()));
-    auto mask = cudf::create_null_mask(rows, cudf::mask_state::ALL_NULL, stream, mr);
-    col       = cudf::make_strings_column(
-      rows, std::move(offsets), cuda::device_buffer<char>{stream, mr}, rows, std::move(mask));
+    if (!col) { col = make_all_null_strings_column(rows, stream, mr); }
   }
   return out;
 }

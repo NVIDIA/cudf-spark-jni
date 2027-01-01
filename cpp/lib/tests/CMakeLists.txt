@@ -53,6 +53,7 @@ endfunction()
 
 ConfigureNativeTest(CASE_WHEN PUBLIC_HEADERS_ONLY case_when.cpp)
 ConfigureNativeTest(CUDF_SPARK_LIB PUBLIC_HEADERS_ONLY cudf_spark_lib.cpp)
+ConfigureNativeTest(DICTIONARY_STRINGS PUBLIC_HEADERS_ONLY dictionary_strings.cpp)
 ConfigureNativeTest(GET_JSON_OBJECT PUBLIC_HEADERS_ONLY get_json_object.cpp)
 # Tests use internal route observers and CUDA error checks.
 target_link_libraries(GET_JSON_OBJECT PRIVATE cudf_spark::internal_support)

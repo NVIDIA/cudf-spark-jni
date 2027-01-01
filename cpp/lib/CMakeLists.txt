@@ -187,6 +187,7 @@ add_library(
   src/conditionals/case_when.cu
   src/json/get_json_object.cu
   src/json/json_path.cpp
+  src/strings/dictionary_strings.cu
   src/utilities/cuda_memcpy.cu
   src/utilities/exception_with_row_index_utilities.cu
   src/utilities/utilities.cu
@@ -200,6 +201,7 @@ target_sources(
          FILES
            "${CUDF_SPARK_LIB_SOURCE_DIR}/include/cudf_spark/case_when.hpp"
            "${CUDF_SPARK_LIB_SOURCE_DIR}/include/cudf_spark/decimal_utils.hpp"
+           "${CUDF_SPARK_LIB_SOURCE_DIR}/include/cudf_spark/dictionary_strings.hpp"
            "${CUDF_SPARK_LIB_SOURCE_DIR}/include/cudf_spark/exception_with_row_index.hpp"
            "${CUDF_SPARK_LIB_SOURCE_DIR}/include/cudf_spark/exception_with_row_index_utilities.hpp"
            "${CUDF_SPARK_LIB_SOURCE_DIR}/include/cudf_spark/get_json_object.hpp"

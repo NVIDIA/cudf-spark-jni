@@ -17,6 +17,8 @@
 #include "definitions.hpp"
 #include "utilities.hpp"
 
+#include <cudf/column/column.hpp>
+#include <cudf/column/column_factories.hpp>
 #include <cudf/detail/utilities/vector_factories.hpp>
 #include <cudf/null_mask.hpp>
 #include <cudf/types.hpp>
@@ -28,9 +30,18 @@
 #include <rmm/device_vector.hpp>
 #include <rmm/exec_policy.hpp>
 
+#include <cuda/buffer>
 #include <cuda/functional>
 #include <cuda/memory_resource>
+#include <cuda/std/limits>
 #include <cuda/stream>
+#include <cuda_runtime_api.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <stdexcept>
+#include <utility>
 
 namespace cudf_spark_jni {
 
@@ -81,6 +92,29 @@ std::unique_ptr<cuda::device_buffer<cudf::bitmask_type>> bitmask_bitwise_or(
                       }));
 
   return out;
+}
+
+std::unique_ptr<cudf::column> make_all_null_strings_column(cudf::size_type num_rows,
+                                                           cuda::stream_ref stream,
+                                                           cuda::mr::device_resource_ref mr)
+{
+  JNI_EXPECTS(num_rows >= 0, "Column size cannot be negative");
+  if (num_rows == 0) { return cudf::make_empty_column(cudf::type_id::STRING); }
+  JNI_EXPECTS(num_rows < cuda::std::numeric_limits<cudf::size_type>::max(),
+              "Too many string offsets",
+              std::overflow_error);
+  auto offsets = cudf::make_numeric_column(
+    cudf::data_type{cudf::type_id::INT32}, num_rows + 1, cudf::mask_state::UNALLOCATED, stream, mr);
+  JNI_CUDA_TRY(cudaMemsetAsync(offsets->mutable_view().data<int32_t>(),
+                               0,
+                               static_cast<std::size_t>(num_rows + 1) * sizeof(int32_t),
+                               stream.get()));
+  auto null_mask = cudf::create_null_mask(num_rows, cudf::mask_state::ALL_NULL, stream, mr);
+  return cudf::make_strings_column(num_rows,
+                                   std::move(offsets),
+                                   cuda::device_buffer<char>{stream, mr},
+                                   num_rows,
+                                   std::move(null_mask));
 }
 
 }  // namespace cudf_spark_jni
