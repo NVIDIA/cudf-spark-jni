@@ -17,10 +17,13 @@
 #include "definitions.hpp"
 
 #include <cudf_test/base_fixture.hpp>
+#include <cudf_test/column_utilities.hpp>
 #include <cudf_test/column_wrapper.hpp>
+#include <cudf_test/memory_resource_utilities.hpp>
 
 #include <cudf/column/column_factories.hpp>
 #include <cudf/concatenate.hpp>
+#include <cudf/detail/utilities/vector_factories.hpp>
 #include <cudf/groupby.hpp>
 #include <cudf/reduction.hpp>
 #include <cudf/structs/structs_column_view.hpp>
@@ -30,6 +33,7 @@
 #include <cudf/utilities/span.hpp>
 
 #include <rmm/device_uvector.hpp>
+#include <rmm/mr/limiting_resource_adaptor.hpp>
 
 #include <cuda/memory_resource>
 #include <cuda/stream>
@@ -37,6 +41,9 @@
 #include <hyper_log_log_plus_plus.hpp>
 #include <hyper_log_log_plus_plus_host_udf.hpp>
 #include <utilities/iterator.cuh>
+
+#include <numeric>
+#include <vector>
 
 using doubles_col = cudf::test::fixed_width_column_wrapper<double>;
 using int64_col   = cudf::test::fixed_width_column_wrapper<int64_t>;
@@ -275,4 +282,33 @@ TEST_F(HyperLogLogPlusPlusUDFTest, Groupby)
   // each key in (1, 2, 3) has 9 distinct values: (1.0, 2.0, ..., 9.0)
   auto const expected = int64_col{9, 9, 9};
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *result);
+}
+
+TEST_F(HyperLogLogPlusPlusUDFTest, GroupMergeScratchPerSegment)
+{
+  // The last row starts a second 256-row segment in the same group.
+  constexpr int precision = 9;
+  constexpr int rows      = 257;
+  auto const stream       = cudf::get_default_stream();
+  auto const mr           = cudf::get_current_device_resource_ref();
+  std::vector<cudf::size_type> ids(rows);
+  std::iota(ids.begin(), ids.end(), 0);
+  auto const values  = int64_col(ids.begin(), ids.end());
+  auto const per_row = cudf::detail::make_device_uvector(ids, stream, mr);
+  std::vector<cudf::size_type> const zeros(rows, 0);
+  auto const one_group = cudf::detail::make_device_uvector(zeros, stream, mr);
+  auto const sketches =
+    cudf_spark_jni::group_hyper_log_log_plus_plus(values, rows, per_row, precision, stream, mr);
+  auto const expected =
+    cudf_spark_jni::group_hyper_log_log_plus_plus(values, 1, one_group, precision, stream, mr);
+
+  // Two 512-register segments need 4 KiB. Per-column replication would need 208 KiB.
+  rmm::mr::limiting_resource_adaptor temporary_mr{mr, 64 * 1024};
+  std::unique_ptr<cudf::column> merged;
+  {
+    cudf::test::scoped_current_device_resource current_scope{temporary_mr};
+    merged = cudf_spark_jni::group_merge_hyper_log_log_plus_plus(
+      *sketches, 1, one_group, precision, stream, mr);
+  }
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*expected, *merged);
 }
