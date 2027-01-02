@@ -607,8 +607,9 @@ std::unique_ptr<cudf::column> group_merge_hllpp(
   auto registers_output_cache =
     rmm::device_uvector<int32_t>(num_registers_per_sketch * num_groups, stream, default_mr);
   {
+    // Threads for different long columns write disjoint registers in the same segment.
     auto registers_thread_cache = rmm::device_uvector<int32_t>(
-      num_registers_per_sketch * num_threads_phase1, stream, default_mr);
+      num_registers_per_sketch * num_threads_per_col_phase1, stream, default_mr);
     auto group_labels_thread_cache =
       rmm::device_uvector<int32_t>(num_threads_per_col_phase1, stream, default_mr);
 
